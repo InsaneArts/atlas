@@ -93,9 +93,6 @@ extension SettingsPresenter {
     if let listed = snapshot.facts.status.overview.accounts {
       route = route.kept(accounts: Set(listed.map(\.id)))
     }
-    if let desktops = snapshot.desktops?.desktops {
-      route = route.kept(desktops: desktops.map(\.id))
-    }
     return route
   }
 

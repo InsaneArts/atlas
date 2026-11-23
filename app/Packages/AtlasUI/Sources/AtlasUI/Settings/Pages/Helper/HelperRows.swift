@@ -1,25 +1,21 @@
 import SwiftUI
 
-/// The Helper page: the helper's card with Switch to Helper…, a login Atlas can close while there is one, whether it
-/// is ready to act with Check Again, and Recover and Log Out for when something goes wrong. While another action runs,
-/// the buttons wait and a line with a spinner names it. While it is the one desktop, Add a Desktop… stands at its foot.
-/// When Check Again ends, VoiceOver hears it once.
-struct HelperPage: View {
-  /// What the page shows.
+/// Second Login's rows under its card on Desktops: a login Atlas can close while there is one, whether the helper is
+/// ready to act with Check Again, and Switch, Recover and Log Out for when something goes wrong. While another action
+/// runs, the buttons wait and a line with a spinner names it. When Check Again ends, VoiceOver hears it once.
+struct HelperRows: View {
+  /// What the rows show.
   let state: SettingsHelperState
   /// Receives what the person does.
   let send: @MainActor (SettingsEvent) -> Void
 
   /// What it draws, from its state.
   var body: some View {
-    VStack(alignment: .leading, spacing: SettingsLayout.sectionGap) {
-      VStack(alignment: .leading, spacing: Spacing.m) {
-        HelperStatusCard(account: state.account, buttons: state.buttons, send: send)
-        if let row = state.closeLogin {
-          GroupedSection([row], notes: row.status.map { [.status(.working, $0)] } ?? []) { row in
-            ListRow(row.title, detail: row.detail, trailing: .button(row.button), size: .compact) { send(row.event) }
-              .disabled(!row.canRun)
-          }
+    VStack(alignment: .leading, spacing: SettingsLayout.desktopsSectionGap) {
+      if let row = state.closeLogin {
+        GroupedSection([row], notes: row.status.map { [.status(.working, $0)] } ?? []) { row in
+          ListRow(row.title, detail: row.detail, trailing: .button(row.button), size: .compact) { send(row.event) }
+            .disabled(!row.canRun)
         }
       }
       VStack(alignment: .leading, spacing: SettingsLayout.titleGap) {
@@ -30,13 +26,8 @@ struct HelperPage: View {
       }
       // Check Again always lasts long enough to show, so its marks need no wait before their spinners.
       .environment(\.marksSwapAtOnce, true)
-      VStack(alignment: .trailing, spacing: Spacing.sPlus) {
-        GroupedSection(HelperRecovery.allCases, title: "When Something Goes Wrong", notes: notes) { action in
-          actionRow(action)
-        }
-        if state.addsDesktop {
-          AddDesktopButton(send: send)
-        }
+      GroupedSection(HelperRecovery.allCases, title: "When Something Goes Wrong", notes: notes) { action in
+        actionRow(action)
       }
     }
     .onChange(of: state.buttons.isChecking) { _, isChecking in
@@ -44,12 +35,20 @@ struct HelperPage: View {
     }
   }
 
-  /// Recover… or Log Out…, each with what it does, waiting while it cannot run; Log Out… in the destructive tint.
+  /// Switch…, Recover… or Log Out…, each with what it does, waiting while it cannot run; Log Out… in the destructive
+  /// tint.
   ///
   /// - Parameter action: The row.
   /// - Returns: The row.
   @ViewBuilder private func actionRow(_ action: HelperRecovery) -> some View {
     switch action {
+    case .switchToHelper:
+      ListRowBody("Switch to the helper", detail: "Shows its login on this screen", size: .compact) {
+        Button("Switch…") { send(.askSwitch) }
+          .buttonStyle(.capsule(.secondary, size: .row))
+          .help(state.buttons.switchHelp)
+      }
+      .disabled(!state.buttons.canSwitch)
     case .recover:
       ListRow(
         "Recover the helper",
@@ -88,16 +87,16 @@ struct HelperPage: View {
 }
 
 #if DEBUG
-  #Preview("Helper") {
-    SettingsPageSample { HelperPage(state: PreviewStates.settingsHelper.helper) { _ in } }
+  #Preview("Second Login") {
+    SettingsPageSample { HelperRows(state: PreviewStates.settingsHelper.helper) { _ in } }
   }
 
-  #Preview("Helper, a deleted account still logged in") {
-    SettingsPageSample { HelperPage(state: PreviewStates.settingsHelperLeftover.helper) { _ in } }
+  #Preview("Second Login, a deleted account still logged in") {
+    SettingsPageSample { HelperRows(state: PreviewStates.settingsHelperLeftover.helper) { _ in } }
   }
 
-  #Preview("Helper not ready, dark") {
-    SettingsPageSample { HelperPage(state: PreviewStates.settingsHelperNotReady.helper) { _ in } }
+  #Preview("Second Login not ready, dark") {
+    SettingsPageSample { HelperRows(state: PreviewStates.settingsHelperNotReady.helper) { _ in } }
       .environment(\.colorScheme, .dark)
   }
 #endif

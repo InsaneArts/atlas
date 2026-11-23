@@ -21,6 +21,8 @@ struct SettingsSession: Equatable {
   var checking = false
   /// Whether Atlas closes a login now, under the person's approval.
   var closing = false
+  /// The desktop selected on Desktops, by its ID, while the window is open; nil for the default one.
+  var selectedDesktop: String?
   /// The desktop whose command runs now, by its ID, so its page's buttons wait; nil while none runs.
   var desktopWorking: String?
   /// What the desktop's command running now waits on, in words, which its page shows with a spinner.

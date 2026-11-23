@@ -1,17 +1,16 @@
 import AtlasCommands
 
-/// The Helper page's words: how the helper stands, the helper's line, a login Atlas can close, and what a check of it
-/// found.
+/// Second Login's words: how the helper stands, a login Atlas can close, and what a check of it found.
 extension SettingsWords {
-  /// The Helper row's line while Atlas waits for the service.
+  /// How the helper stands, under Desktops and on Second Login's card, while Atlas waits for the service.
   static let helperConnecting = "Connecting"
-  /// The Helper row's line while the helper is logged out.
+  /// How the helper stands, under Desktops and on Second Login's card, while the helper is logged out.
   static let helperLoggedOut = "Logged out"
-  /// The Helper row's line while the helper needs recovering.
+  /// How the helper stands, under Desktops and on Second Login's card, while the helper needs recovering.
   static let helperNeedsYou = "Needs you"
-  /// The Helper row's line while a readiness check fails.
+  /// How the helper stands, under Desktops and on Second Login's card, while a readiness check fails.
   static let helperNeedsSetup = Words.needsSetup
-  /// The Helper row's line while the helper can act.
+  /// How the helper stands, under Desktops and on Second Login's card, while the helper can act.
   static let helperReady = "Ready"
 
   /// A deleted account's login is still open.
@@ -30,15 +29,6 @@ extension SettingsWords {
   static let closing = "Closing…"
   /// Once it closed.
   static let closed = "Closed. You can go on."
-
-  /// What the helper's account is, with its display when known.
-  ///
-  /// - Parameter display: Its display, such as "2560 × 1440", when known.
-  /// - Returns: "The hidden helper login · 2560 × 1440".
-  static func helperLine(display: String?) -> String {
-    let line = "The hidden helper login"
-    return display.map { "\(line) · \($0)" } ?? line
-  }
 
   /// What Check Again's diagnosis found: ready, what to do first, or that it could not check.
   ///

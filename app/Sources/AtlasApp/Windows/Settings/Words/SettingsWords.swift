@@ -8,10 +8,10 @@ enum SettingsWords {
   /// A page's title, in the sidebar, the bar and the window's title.
   ///
   /// - Parameter page: The page.
-  /// - Returns: "Helper", "General", "Activity", "Accounts", "Privacy", "Integrations" or "About".
+  /// - Returns: "Desktops", "General", "Activity", "Accounts", "Privacy", "Integrations" or "About".
   static func page(_ page: SettingsPage) -> String {
     switch page {
-    case .helper: "Helper"
+    case .helper: desktops
     case .general: "General"
     case .activity: "Activity"
     case .accounts: "Accounts"

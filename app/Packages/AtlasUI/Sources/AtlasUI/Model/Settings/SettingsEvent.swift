@@ -5,9 +5,9 @@ public enum SettingsEvent: Equatable, Sendable {
   case select(SettingsPage)
   /// Shows the page of the account with this id.
   case openAccount(String)
-  /// Shows the page of the desktop with this ID.
-  case openDesktop(String)
-  /// Opens the setup window on its choice of a desktop to add.
+  /// Selects the desktop with this ID on Desktops, so its rows show under the cards.
+  case selectDesktop(String)
+  /// Opens the setup window to add a VM, as the "VM · Not set up" card's Set Up… does.
   case addDesktop
   /// Starts the VM with this ID.
   case startVM(String)

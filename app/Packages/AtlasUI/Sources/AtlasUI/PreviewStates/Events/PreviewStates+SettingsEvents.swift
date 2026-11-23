@@ -85,8 +85,8 @@
         next.signIn = nil
       case .forgetAccount, .resetBrowser, .signOutAccount:
         break
-      case .openDesktop(let id):
-        next.route = .desktop(id)
+      case .selectDesktop(let id):
+        next.desktops.selected = id
         next.vm = id == settingsVMPane.id ? settingsVMPane : nil
       case .askStopVM:
         next.alert = settingsStopVM.alert

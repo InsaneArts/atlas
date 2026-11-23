@@ -1,6 +1,7 @@
 /// A page of the Settings window, as its sidebar lists them, in order.
 public enum SettingsPage: String, CaseIterable, Hashable, Sendable {
-  /// The helper: its status, whether it is ready to act, and what to do when something goes wrong.
+  /// Desktops: a card for each desktop, and under them the selected one's rows, Second Login's being the helper's:
+  /// whether it is ready to act, and what to do when something goes wrong.
   case helper
   /// How Atlas starts, how the helper's screen shows and sounds, and when Atlas notifies the person.
   case general

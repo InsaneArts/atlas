@@ -18,7 +18,7 @@ After a Mac restart, the helper needs one login before it can run tasks. Log in 
 
 If the helper is currently on screen, return to your own account. Atlas refuses automated input while the helper is the foreground login. If a command was interrupted by the switch, inspect its effects before continuing.
 
-A `not-ready` message during switching can mean an old login has not closed or another login is still starting. Read the message and let that transition finish. For a deleted account whose login remains open, Atlas's **Settings > Helper** offers the supported close step with your approval. Do not retry account switching in a loop.
+A `not-ready` message during switching can mean an old login has not closed or another login is still starting. Read the message and let that transition finish. For a deleted account whose login remains open, Atlas's **Settings > Desktops**, with Second Login selected, offers the supported close step with your approval. Do not retry account switching in a loop.
 
 ## macOS names another account at your screen
 

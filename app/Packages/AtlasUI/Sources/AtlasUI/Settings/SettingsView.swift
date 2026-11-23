@@ -63,7 +63,7 @@ public struct SettingsView: View {
     .onChange(of: state.signIn?.refusal) { _, refusal in if let refusal { announce(refusal) } }
     .onChange(of: state.helper.waiting) { _, waiting in if let waiting { announce(waiting) } }
     .onChange(of: state.helper.notice) { _, notice in if let notice { announce(notice.text) } }
-    .onChange(of: state.desktops?.notice) { _, notice in if let notice { announce(notice.text) } }
+    .onChange(of: state.desktops.notice) { _, notice in if let notice { announce(notice.text) } }
     .onChange(of: state.vm?.waiting) { _, waiting in if let waiting { announce(waiting) } }
     .onChange(of: state.vm?.notice) { _, notice in if let notice { announce(notice.text) } }
     .onChange(of: state.general.notice) { _, notice in if let notice { announce(notice.text) } }
@@ -76,7 +76,7 @@ public struct SettingsView: View {
 }
 
 #if DEBUG
-  #Preview("Helper") {
+  #Preview("Desktops") {
     SettingsView(state: PreviewStates.settingsHelper, edit: { _ in }, send: { _ in })
       .frame(width: SettingsLayout.width, height: SettingsLayout.height)
   }

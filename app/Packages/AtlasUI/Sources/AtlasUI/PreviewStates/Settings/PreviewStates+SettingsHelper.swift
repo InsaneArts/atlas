@@ -1,10 +1,9 @@
 #if DEBUG
   extension PreviewStates {
-    /// The Helper page: the helper idle at 2560 × 1440, every check ready, every button free.
+    /// Second Login's rows: the helper idle at 2560 × 1440, every check ready, every button free.
     static let settingsHelperPane = SettingsHelperState(
       account: SettingsHelperAccount(
         name: "Atlas",
-        line: "The hidden helper login · 2560 × 1440",
         status: StatusSummary(label: "Ready", tone: .ready, mark: .dot)
       ),
       ready: [
@@ -26,9 +25,11 @@
     @MainActor static let settingsHelperNotReady: SettingsState = {
       var state = selecting(.helper)
       state.helper.account.status = StatusSummary(label: "Needs you", tone: .attention, mark: .dot)
+      state.desktops.cards[0].line = "Needs you · 2560 × 1440"
+      state.desktops.cards[0].tone = .attention
       state.sidebar.rows[0] = SettingsSidebarRow(
         page: .helper,
-        title: "Helper",
+        title: "Desktops",
         subtitle: "Needs you",
         tone: .attention
       )
@@ -82,9 +83,11 @@
     @MainActor static let settingsHelperStale: SettingsState = {
       var state = selecting(.helper)
       state.helper.account.status = StatusSummary(label: "Needs you", tone: .attention, mark: .dot)
+      state.desktops.cards[0].line = "Needs you · 2560 × 1440"
+      state.desktops.cards[0].tone = .attention
       state.sidebar.rows[0] = SettingsSidebarRow(
         page: .helper,
-        title: "Helper",
+        title: "Desktops",
         subtitle: "Needs you",
         tone: .attention
       )

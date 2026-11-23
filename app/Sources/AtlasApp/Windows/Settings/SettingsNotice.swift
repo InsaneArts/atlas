@@ -4,6 +4,9 @@ import AtlasUI
 struct SettingsNotice: Equatable {
   /// The route it shows on: a page, or an account's page.
   var route: SettingsRoute
+  /// The desktop on Desktops whose rows it shows under, by its ID, or under the cards once that desktop is no longer
+  /// listed; nil for none, as Second Login's rows, which are the helper's, and every other page.
+  var desktop: String?
   /// The line.
   var text: String
   /// How the line reads: quiet, waiting on something that runs, or a problem.

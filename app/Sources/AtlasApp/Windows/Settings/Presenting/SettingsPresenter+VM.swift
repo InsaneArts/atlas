@@ -3,22 +3,13 @@ import AtlasStatus
 import AtlasUI
 
 extension SettingsPresenter {
-  /// The page of the VM shown: one opened from Desktops, or the one desktop on the page in Helper's place. Its card
-  /// with its dot and screen's size, then the rows AtlasStatus decides it can show, in their sections; each button
-  /// waits while one of its commands or an alert runs. Nil while no VM's page shows.
+  /// The rows of the VM selected on Desktops: the rows AtlasStatus decides it can show, in their sections; each button
+  /// waits while one of its commands or an alert runs. Nil while Second Login is selected, or none was read.
   ///
   /// - Parameter snapshot: What the controller holds and reads.
-  /// - Returns: The page, or nil.
-  static func vmPage(_ snapshot: SettingsSnapshot) -> SettingsVMState? {
-    guard let listed = snapshot.desktops?.desktops else { return nil }
-    let shown = route(snapshot)
-    let entry: DesktopList.Entry? =
-      switch shown {
-      case .desktop(let id): listed.first { $0.id == id && $0.kind == .vm }
-      case .page(.helper) where listed.count == 1: listed.first { $0.kind == .vm }
-      default: nil
-      }
-    guard let entry else { return nil }
+  /// - Returns: The rows, or nil.
+  static func vmRows(_ snapshot: SettingsSnapshot) -> SettingsVMState? {
+    guard let entry = selectedDesktop(snapshot), entry.kind == .vm else { return nil }
     let session = snapshot.session
     let working = session.desktopWorking == entry.id
     let idle = !working && !session.alertRunning
@@ -34,13 +25,9 @@ extension SettingsPresenter {
       }
     return SettingsVMState(
       id: entry.id,
-      title: Words.title(of: entry),
-      line: SettingsWords.vmLine(display: Words.size(entry.facts?.display)),
-      tone: tone(DesktopStanding.of(entry)),
       sections: sections,
       waiting: working ? session.desktopWaiting : nil,
-      notice: notice(snapshot, on: shown, busy: working),
-      addsDesktop: listed.count == 1
+      notice: notice(snapshot, on: .page(.helper), busy: working, desktop: entry.id)
     )
   }
 
@@ -56,12 +43,12 @@ extension SettingsPresenter {
     }
   }
 
-  /// One of a VM page's rows, worded, its button sending what it does for the VM `vm`.
+  /// One of a VM's rows, worded, its button sending what it does for the VM `vm`.
   ///
   /// - Parameters:
   ///   - row: The row AtlasStatus decided.
   ///   - vm: The VM's ID.
-  ///   - idle: Whether nothing on its page runs now, so its buttons can.
+  ///   - idle: Whether nothing on its rows runs now, so its buttons can.
   /// - Returns: The row.
   static func row(of row: VMPageRow, vm: String, idle: Bool) -> SettingsVMRow {
     switch row {

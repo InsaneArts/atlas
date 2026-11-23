@@ -27,7 +27,7 @@ extension Words {
   ///
   /// - Parameter title: What the app calls it.
   /// - Returns: "Second Login", "VM", "VM 2", or its name.
-  private static func title(_ title: DesktopTitle) -> String {
+  static func title(_ title: DesktopTitle) -> String {
     switch title {
     case .secondLogin: "Second Login"
     case .numberedVM(1): "VM"

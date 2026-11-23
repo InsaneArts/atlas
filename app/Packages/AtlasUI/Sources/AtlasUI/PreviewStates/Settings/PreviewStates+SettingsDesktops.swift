@@ -1,32 +1,29 @@
 #if DEBUG
   extension PreviewStates {
-    /// The sidebar with two desktops: its first row says Desktops, all ready.
-    static let settingsDesktopsSidebar: SettingsSidebarState = {
-      var sidebar = settingsSidebar
-      sidebar.rows[0] = SettingsSidebarRow(page: .helper, title: "Desktops", subtitle: "Ready", tone: .ready)
-      return sidebar
-    }()
-
-    /// Second Login, the default, and the VM work, running.
-    static let settingsDesktopsPane = SettingsDesktopsState(
-      rows: [
-        SettingsDesktopRow(
-          id: "user-id",
-          title: "Second Login",
-          detail: "A hidden second login on this Mac",
-          isDefault: true,
-          isVM: false
-        ),
-        SettingsDesktopRow(id: "vm-id", title: "work", detail: "A virtual Mac on this Mac · Running", isVM: true),
-      ]
+    /// Second Login's card: ready, its screen 2560 × 1440.
+    static let settingsSecondLoginCard = SettingsDesktopCard(
+      id: "user-id",
+      title: "Second Login",
+      line: "Ready · 2560 × 1440",
+      tone: .ready,
+      isVM: false
     )
 
-    /// work's page while it runs: Stop…, Open…, its disk, a newer macOS, its Atlas up to date, and Remove….
-    static let settingsVMPane = SettingsVMState(
+    /// The VM work's card while it runs.
+    static let settingsWorkCard = SettingsDesktopCard(
       id: "vm-id",
       title: "work",
-      line: "A virtual Mac on this Mac · 1920 × 1200",
+      line: "VM · Running · 1920 × 1200",
       tone: .ready,
+      isVM: true
+    )
+
+    /// Second Login alone, selected, with no VM to set up: every sample's cards unless it says otherwise.
+    static let settingsDesktopsAlone = SettingsDesktopsState(cards: [settingsSecondLoginCard], selected: "user-id")
+
+    /// work's rows while it runs: Stop…, Open…, its disk, a newer macOS, its Atlas up to date, and Remove….
+    static let settingsVMPane = SettingsVMState(
+      id: "vm-id",
       sections: [
         SettingsVMSection(
           title: "Power and Maintenance",
@@ -52,7 +49,7 @@
             SettingsVMRow(
               id: "macos",
               title: "macOS 27.2.1",
-              detail: "macOS 27.3 is available. Open the VM for maintenance and update it in Software Update."
+              detail: "macOS 27.3 is available. Open for maintenance to update it."
             ),
             SettingsVMRow(id: "atlas", title: "Atlas in the VM", value: "Up to date"),
           ]
@@ -70,34 +67,28 @@
       ]
     )
 
-    /// Settings with two desktops, on Desktops.
-    @MainActor static let settingsDesktops: SettingsState = {
+    /// One desktop: Second Login selected, its rows under it, and a VM to set up beside it.
+    @MainActor static let settingsDesktopsOne: SettingsState = {
       var state = selecting(.helper)
-      state.sidebar = settingsDesktopsSidebar
-      state.desktops = settingsDesktopsPane
+      state.desktops.offersVM = true
       return state
     }()
 
-    /// The Helper page while Second Login is the one desktop: Add a Desktop… at its foot.
-    @MainActor static let settingsHelperAddsDesktop: SettingsState = {
-      var state = selecting(.helper)
-      state.helper.addsDesktop = true
-      return state
-    }()
-
-    /// work's page, opened from Desktops, while it runs.
+    /// Two desktops, the VM work selected while it runs, its rows under the cards.
     @MainActor static let settingsVM: SettingsState = {
-      var state = settingsDesktops
-      state.route = .desktop("vm-id")
+      var state = selecting(.helper)
+      state.desktops = SettingsDesktopsState(cards: [settingsSecondLoginCard, settingsWorkCard], selected: "vm-id")
       state.vm = settingsVMPane
       return state
     }()
 
-    /// work's page while the person has it open for maintenance: End…, Stop… waiting, the dot blue.
+    /// work selected while the person has it open for maintenance: its card says so with a blue dot, End… stands in
+    /// Open…'s place and Stop… waits.
     @MainActor static let settingsVMMaintenance: SettingsState = {
       var state = settingsVM
+      state.desktops.cards[1].line = "VM · In maintenance"
+      state.desktops.cards[1].tone = .link
       var vm = settingsVMPane
-      vm.tone = .link
       vm.sections[0].rows[0].button?.isEnabled = false
       vm.sections[0].rows[1] = SettingsVMRow(
         id: "maintenance",
@@ -109,7 +100,7 @@
       return state
     }()
 
-    /// Stop… asked on work's page.
+    /// Stop… asked on work's rows.
     @MainActor static let settingsStopVM: SettingsState = {
       var state = settingsVM
       state.alert = AlertCardState(

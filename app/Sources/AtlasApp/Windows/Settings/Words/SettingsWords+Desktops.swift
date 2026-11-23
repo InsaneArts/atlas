@@ -2,18 +2,16 @@ import AtlasService
 import AtlasStatus
 import Foundation
 
-/// The words of the desktops: Desktops in Helper's place, each desktop's title and what it is, a VM's page, its Stop
-/// alert and what its commands say. A VM is never "the helper".
+/// The words of the desktops: Desktops, each desktop's card, a VM's rows, its Stop alert and what its commands say.
+/// A VM is never "the helper".
 extension SettingsWords {
-  /// The page in Helper's place once more than one desktop is set up.
+  /// The first page, whatever the number of desktops.
   static let desktops = "Desktops"
-  /// What Second Login is, under its title.
-  static let secondLoginDetail = "A hidden second login on this Mac"
-  /// What a VM is, under its title and on its card.
-  static let vmDetail = "A virtual Mac on this Mac"
-  /// The VM page's first section: what the person does with it.
+  /// What a VM's card says it is, first on its line.
+  static let vmKind = "VM"
+  /// A VM's first section: what the person does with it.
   static let useSection = "Power and Maintenance"
-  /// The VM page's second section: what it holds.
+  /// A VM's second section: what it holds.
   static let aboutSection = "Disk and Software"
   /// What the power row says a VM does.
   static let startsByItself = "Starts by itself when an agent needs it"
@@ -50,15 +48,27 @@ extension SettingsWords {
   /// What a maintenance or a removal waits on while it runs.
   static let approving = "Allow it in the approval window to go on."
 
-  /// What a desktop is, with how it stands after it when there is a word for it.
+  /// Second Login's card line while Atlas shows another desktop, by how its newest status read stands.
+  ///
+  /// - Parameter standing: How it stands.
+  /// - Returns: "Ready", "Needs setup", or "Connecting" while none was read.
+  static func secondLoginLine(_ standing: DesktopStanding) -> String {
+    switch standing {
+    case .needsSetup: helperNeedsSetup
+    case .unknown: helperConnecting
+    case .ready, .running, .starting, .stopping, .stopped, .maintenance: helperReady
+    }
+  }
+
+  /// A VM's card line: that it is one, how it stands when there is a word for it, and its screen's size when it is
+  /// given.
   ///
   /// - Parameters:
-  ///   - entry: A desktop the service serves.
   ///   - standing: How it stands.
-  /// - Returns: "A virtual Mac on this Mac · Running", or "A hidden second login on this Mac".
-  static func detail(of entry: DesktopList.Entry, standing: DesktopStanding) -> String {
-    guard entry.kind == .vm else { return secondLoginDetail }
-    return [vmDetail, Words.standing(standing)]
+  ///   - display: Its screen's size, in words, such as "1920 × 1200"; nil for none.
+  /// - Returns: "VM · Running · 1920 × 1200", or "VM · In maintenance".
+  static func vmCardLine(standing: DesktopStanding, display: String?) -> String {
+    [vmKind, Words.standing(standing), display]
       .compactMap { $0 }
       .joined(separator: " · ")
   }
@@ -84,16 +94,6 @@ extension SettingsWords {
     "\(title) needs setup"
   }
 
-  /// A VM's card line: what it is, with its screen's size when it is known.
-  ///
-  /// - Parameter display: Its screen's size, in words, such as "1920 × 1200".
-  /// - Returns: "A virtual Mac on this Mac · 1920 × 1200"
-  static func vmLine(display: String?) -> String {
-    [vmDetail, display]
-      .compactMap { $0 }
-      .joined(separator: " · ")
-  }
-
   /// How much of a VM's disk is used, of the most it may grow to.
   ///
   /// - Parameters:
@@ -116,9 +116,9 @@ extension SettingsWords {
   /// What the macOS row says while a newer macOS is out.
   ///
   /// - Parameter version: The newer version.
-  /// - Returns: "macOS 27.3 is available. Open the VM for maintenance and update it in Software Update."
+  /// - Returns: "macOS 27.3 is available. Open for maintenance to update it."
   static func newerMacOS(_ version: String) -> String {
-    "macOS \(version) is available. Open the VM for maintenance and update it in Software Update."
+    "macOS \(version) is available. Open for maintenance to update it."
   }
 
   /// How a VM's Atlas stands, at its row's end.
@@ -143,7 +143,7 @@ extension SettingsWords {
     "Stop \(title)?"
   }
 
-  /// What a VM's page says while its Start runs.
+  /// What a VM's rows say while its Start runs.
   ///
   /// - Parameter title: The VM's title.
   /// - Returns: "Starting work…"
@@ -151,7 +151,7 @@ extension SettingsWords {
     "Starting \(title)…"
   }
 
-  /// What a VM's page says when its Start or Stop was refused.
+  /// What a VM's rows say when its Start or Stop was refused.
   ///
   /// - Parameters:
   ///   - title: The VM's title.
@@ -162,7 +162,7 @@ extension SettingsWords {
     "Atlas couldn't \(start ? "start" : "stop") \(title). \(Words.sentence(message))"
   }
 
-  /// What Desktops says once a VM was removed.
+  /// What Desktops says under the cards once a VM was removed.
   ///
   /// - Parameter title: The VM's title.
   /// - Returns: "work was removed."

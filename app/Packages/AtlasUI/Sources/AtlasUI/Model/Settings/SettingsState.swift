@@ -7,11 +7,11 @@ public struct SettingsState: Equatable, Sendable {
   public var sidebar: SettingsSidebarState
   /// The values of the General and Activity pages, which one binding edits.
   public var general: SettingsGeneralState
-  /// The Helper page.
+  /// Second Login's rows on Desktops, the helper's.
   public var helper: SettingsHelperState
-  /// The Desktops page, shown in Helper's place once more than one desktop is set up; nil while one is.
-  public var desktops: SettingsDesktopsState?
-  /// The page of the VM shown: one opened from Desktops, or the one desktop; nil while none shows.
+  /// The cards at the top of Desktops, one for each desktop.
+  public var desktops: SettingsDesktopsState
+  /// The rows of the VM selected on Desktops; nil while Second Login is, whose rows are the helper's.
   public var vm: SettingsVMState?
   /// The Accounts page.
   public var accounts: SettingsAccountsState
@@ -37,9 +37,9 @@ public struct SettingsState: Equatable, Sendable {
   ///   - route: The route shown.
   ///   - sidebar: The sidebar.
   ///   - general: The values of the General and Activity pages.
-  ///   - helper: The Helper page.
-  ///   - desktops: The Desktops page; none by default, while one desktop is set up.
-  ///   - vm: The page of the VM shown; none by default.
+  ///   - helper: Second Login's rows.
+  ///   - desktops: The cards at the top of Desktops.
+  ///   - vm: The rows of the VM selected; none by default.
   ///   - accounts: The Accounts page.
   ///   - account: The page of the account shown; none by default.
   ///   - accountNotice: What the last change asked from an account's page said; none by default.
@@ -53,7 +53,7 @@ public struct SettingsState: Equatable, Sendable {
     sidebar: SettingsSidebarState,
     general: SettingsGeneralState,
     helper: SettingsHelperState,
-    desktops: SettingsDesktopsState? = nil,
+    desktops: SettingsDesktopsState,
     vm: SettingsVMState? = nil,
     accounts: SettingsAccountsState,
     account: SettingsAccountPageState? = nil,
@@ -80,15 +80,12 @@ public struct SettingsState: Equatable, Sendable {
     self.signIn = signIn
   }
 
-  /// The title of the route shown, which the bar and the window's title show: its page's, its account's name, or its
-  /// desktop's title.
+  /// The title of the route shown, which the bar and the window's title show: its page's, or its account's name.
   public var title: String {
     switch route {
     case .page(let page): sidebar.title(of: page)
     case .account(let id):
       account.map(\.title) ?? accounts.rows?.first { $0.id == id }?.title ?? sidebar.title(of: .accounts)
-    case .desktop(let id):
-      desktops?.rows.first { $0.id == id }?.title ?? vm?.title ?? sidebar.title(of: .helper)
     }
   }
 }

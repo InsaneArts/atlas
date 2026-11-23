@@ -1,24 +1,20 @@
-/// The helper as an account, which the Helper page opens with: its name, what it is, and its status as a pill.
+/// The helper as an account: its name, which the Helper menu's items name, and its status.
 public struct SettingsHelperAccount: Equatable, Sendable, Identifiable {
   /// The helper as people know it, such as "Atlas".
   public var name: String
-  /// What the account is, such as "The hidden helper login · 2560 × 1440".
-  public var line: String
-  /// The helper's status, whose word and tone the pill shows.
+  /// The helper's status, as Second Login's card says it.
   public var status: StatusSummary
 
   /// Creates the account.
   ///
   /// - Parameters:
   ///   - name: The helper as people know it.
-  ///   - line: What the account is.
   ///   - status: The helper's status.
-  public init(name: String, line: String, status: StatusSummary) {
+  public init(name: String, status: StatusSummary) {
     self.name = name
-    self.line = line
     self.status = status
   }
 
-  /// The pane holds one account.
+  /// The rows hold one account.
   public var id: String { name }
 }

@@ -2,8 +2,8 @@ import AtlasStatus
 import AtlasUI
 
 extension SettingsPresenter {
-  /// The sidebar: a row for every page, Helper's saying how the helper stands with its dot's tone, or, once more than
-  /// one desktop is set up or the one is a VM, standing for the desktops (``desktopsRow(_:)``).
+  /// The sidebar: a row for every page, Desktops' saying how the helper stands with its dot's tone, or, once more than
+  /// one desktop is set up or the one is a VM, how the desktops stand (``desktopsRow(_:)``).
   ///
   /// - Parameter snapshot: What the controller holds and reads.
   /// - Returns: The sidebar.

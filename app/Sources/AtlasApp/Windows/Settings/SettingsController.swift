@@ -49,6 +49,11 @@ final class SettingsController {
   var desktops: DesktopList?
   /// Reads the desktops while the window shows.
   @ObservationIgnored var desktopsReading: Task<Void, Never>?
+  /// Whether another VM fits on this Mac, as setup's facts last said; not until they are read. Written only by the
+  /// controller's own files.
+  var vmFits = false
+  /// Whether setup's facts are being read for ``vmFits``, so never two readings run at once.
+  @ObservationIgnored var roomReading = false
 
   /// Creates the window's controller on the page last shown, with the person's saved choices.
   ///
@@ -96,6 +101,7 @@ final class SettingsController {
         version: dependencies.version
       ),
       desktops: desktops,
+      vmFits: vmFits,
       accountNoteRead: accountNoteRead,
       signIn: signIn,
       accountIcons: accountIcons
@@ -113,7 +119,7 @@ final class SettingsController {
     switch event {
     case .select(let page): select(page)
     case .openAccount(let id): go(to: .account(id))
-    case .openDesktop(let id): go(to: .desktop(id))
+    case .selectDesktop(let id): selectDesktop(id)
     case .addDesktop: dependencies.links.addDesktop()
     case .startVM(let id): Task { await start(id) }
     case .askStopVM(let id): ask(.stopVM(id))
@@ -185,11 +191,13 @@ final class SettingsController {
     }
   }
 
-  /// The window came forward: what the links read is read again, the desktops from then on while it shows, and the
-  /// agents, the projects, the helper's sound and the pictures of agent actions afresh.
+  /// The window came forward: what the links read is read again, the desktops from then on while it shows, whether
+  /// another VM fits, and the agents, the projects, the helper's sound and the pictures of agent actions afresh.
   func cameForward() {
     revision += 1
     followDesktops()
+    // Unstructured, as coming forward is synchronous: the reading runs beside it.
+    Task { await readRoom() }
     readAgents()
     // Unstructured, as coming forward is synchronous: the readings run beside it.
     Task { await readHelperSound() }
@@ -197,14 +205,15 @@ final class SettingsController {
     if session.route == .page(.privacy) { Task { await readFiles() } }
   }
 
-  /// The window closed: the agents reading under way stops. A command it started, such as a check for updates or a
-  /// Connect, runs on, and the app keeps this controller, so a window opened meanwhile waits for it rather than
-  /// starting another.
+  /// The window closed: the agents reading under way stops, and Desktops will open on the default desktop again. A
+  /// command it started, such as a check for updates or a Connect, runs on, and the app keeps this controller, so a
+  /// window opened meanwhile waits for it rather than starting another.
   func close() {
     agentsReading?.cancel()
     agentsReading = nil
     desktopsReading?.cancel()
     desktopsReading = nil
+    session.selectedDesktop = nil
   }
 
   /// One line about what a command just did, on the page that ran it; it stays until the next.
@@ -226,7 +235,16 @@ final class SettingsController {
   ///   - route: The route it shows on.
   ///   - kind: How it reads: quiet by default, a spinner while what it waits for runs, or the problem line.
   ///   - fromCheck: Whether Check Again said it; not by default.
-  func say(_ text: String?, on route: SettingsRoute, kind: SettingsNote.Kind = .quiet, fromCheck: Bool = false) {
-    session.notice = text.map { SettingsNotice(route: route, text: $0, kind: kind, fromCheck: fromCheck) }
+  ///   - desktop: The desktop on Desktops whose rows it shows under, by its ID; none by default, as Second Login's.
+  func say(
+    _ text: String?,
+    on route: SettingsRoute,
+    kind: SettingsNote.Kind = .quiet,
+    fromCheck: Bool = false,
+    desktop: String? = nil
+  ) {
+    session.notice = text.map {
+      SettingsNotice(route: route, desktop: desktop, text: $0, kind: kind, fromCheck: fromCheck)
+    }
   }
 }

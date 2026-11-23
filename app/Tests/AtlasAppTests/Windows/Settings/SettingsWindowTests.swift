@@ -53,7 +53,7 @@ struct SettingsWindowTests {
     #expect(window.styleMask.contains(.resizable))
     #expect(window.windowWillResize(window, to: NSSize(width: 450, height: 360)) == SettingsWindowFrame.smallest)
     #expect(window.windowWillResize(window, to: NSSize(width: 900, height: 700)) == NSSize(width: 900, height: 700))
-    #expect(window.title == "Helper")
+    #expect(window.title == "Desktops")
     controller.send(.select(.privacy))
     await afterQueuedWork()
     #expect(window.title == "Privacy")

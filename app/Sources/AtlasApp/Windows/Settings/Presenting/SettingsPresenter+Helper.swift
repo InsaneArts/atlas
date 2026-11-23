@@ -2,10 +2,11 @@ import AtlasStatus
 import AtlasUI
 
 extension SettingsPresenter {
-  /// The Helper page: the helper's account with how it stands, as the sidebar's Helper row says it, a login Atlas can close while there is one, its
-  /// readiness checks, and which commands can run now. Recover runs while the helper is there to recover, Log Out while its mode allows it, and each waits while it
-  /// runs from any window; while another window's command runs, Switch, Recover and Log Out all wait under a line
-  /// naming it. While Check Again reads, every check shows a spinner.
+  /// Second Login's rows: the helper's account with how it stands, as its card says it, a login Atlas can close while
+  /// there is one, its readiness checks, and which commands can run now. Recover runs while the helper is there to
+  /// recover, Log Out while its mode allows it, and each waits while it runs from any window; while another window's
+  /// command runs, Switch, Recover and Log Out all wait under a line naming it. While Check Again reads, every check
+  /// shows a spinner.
   ///
   /// - Parameter snapshot: What the controller holds and reads.
   /// - Returns: The pane.
@@ -22,11 +23,7 @@ extension SettingsPresenter {
       uniquingKeysWith: { first, _ in first }
     )
     return SettingsHelperState(
-      account: SettingsHelperAccount(
-        name: overview.title ?? Words.helper,
-        line: SettingsWords.helperLine(display: Words.size(overview.display)),
-        status: standing(facts)
-      ),
+      account: SettingsHelperAccount(name: overview.title ?? Words.helper, status: standing(facts)),
       closeLogin: closeLogin(snapshot, canRun: !alertRunning && !waits),
       ready: ready(
         reading.readinessItems + [reading.nativeDialogsItem].compactMap { $0 },
@@ -43,8 +40,7 @@ extension SettingsPresenter {
       ),
       waiting: waits ? HelperWords.running(running) : nil,
       readyNote: notice(snapshot, in: .helper, busy: false, fromCheck: true),
-      notice: notice(snapshot, in: .helper, busy: false),
-      addsDesktop: addsDesktop(snapshot)
+      notice: notice(snapshot, in: .helper, busy: false)
     )
   }
 
@@ -131,21 +127,25 @@ extension SettingsPresenter {
     notice(snapshot, on: .page(page), busy: busy, fromCheck: fromCheck)
   }
 
-  /// What the last command said, if it ran on `route`, such as an account's page.
+  /// What the last command said, if it ran on `route`, such as an account's page, and of the desktop asked for.
   ///
   /// - Parameters:
   ///   - snapshot: What the controller holds and reads.
   ///   - route: The route asking.
   ///   - busy: Whether what a waiting note waits on runs now.
   ///   - fromCheck: Whether the place asking is "Ready to Act"; not by default.
+  ///   - desktop: The desktop on Desktops whose rows ask, by its ID; none by default, as Second Login's rows.
   /// - Returns: The note, or nil.
   static func notice(
     _ snapshot: SettingsSnapshot,
     on route: SettingsRoute,
     busy: Bool,
-    fromCheck: Bool = false
+    fromCheck: Bool = false,
+    desktop: String? = nil
   ) -> SettingsNote? {
-    guard let notice = snapshot.session.notice, notice.route == route, notice.fromCheck == fromCheck else {
+    guard let notice = snapshot.session.notice, notice.route == route, notice.desktop == desktop,
+      notice.fromCheck == fromCheck
+    else {
       return nil
     }
     guard notice.kind != .working || busy else { return nil }

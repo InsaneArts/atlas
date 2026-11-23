@@ -5,7 +5,7 @@
     /// Every Settings window sample, in the order the previews list them.
     @MainActor public static var settings: [PreviewState<SettingsState>] {
       [
-        PreviewState(name: "Helper", value: settingsHelper),
+        PreviewState(name: "Desktops", value: settingsHelper),
         PreviewState(name: "General", value: settingsGeneral),
         PreviewState(name: "Activity", value: settingsActivity),
         PreviewState(name: "Accounts", value: settingsAccounts),
@@ -56,18 +56,17 @@
         PreviewState(name: "Account, a change failed, list unreadable", value: settingsAccountFailedUnreadable),
         PreviewState(name: "Account, a long name", value: settingsAccountLongName),
         PreviewState(name: "Accounts, pictures off", value: settingsAccountsPicturesOff),
-        PreviewState(name: "Desktops", value: settingsDesktops),
-        PreviewState(name: "Helper, Add a Desktop", value: settingsHelperAddsDesktop),
-        PreviewState(name: "A VM, running", value: settingsVM),
+        PreviewState(name: "Desktops, one", value: settingsDesktopsOne),
+        PreviewState(name: "Desktops, two, a VM running", value: settingsVM),
         PreviewState(name: "A VM in maintenance", value: settingsVMMaintenance),
         PreviewState(name: "Stop a VM", value: settingsStopVM),
       ]
     }
 
-    /// The sidebar: every page, Helper saying the helper is ready.
+    /// The sidebar: every page, Desktops saying they are ready.
     static let settingsSidebar = SettingsSidebarState(
       rows: [
-        SettingsSidebarRow(page: .helper, title: "Helper", subtitle: "Ready", tone: .ready),
+        SettingsSidebarRow(page: .helper, title: "Desktops", subtitle: "Ready", tone: .ready),
         SettingsSidebarRow(page: .general, title: "General"),
         SettingsSidebarRow(page: .activity, title: "Activity"),
         SettingsSidebarRow(page: .accounts, title: "Accounts"),
@@ -98,6 +97,7 @@
         notify: true
       ),
       helper: settingsHelperPane,
+      desktops: settingsDesktopsAlone,
       accounts: settingsAccountsPane,
       privacy: settingsFilesPrivate,
       agents: settingsAgentsPane,
@@ -113,7 +113,7 @@
       return state
     }()
 
-    /// The Helper page.
+    /// Desktops, Second Login alone.
     @MainActor static let settingsHelper: SettingsState = selecting(.helper)
 
     /// The Activity page.

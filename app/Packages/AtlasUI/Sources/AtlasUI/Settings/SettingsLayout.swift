@@ -50,6 +50,9 @@ public enum SettingsLayout {
   static let titleGap = Spacing.sPlus
   /// 30: between a page's sections.
   static let sectionGap: CGFloat = 30
+  /// 22: between Desktops' sections, its cards and the selected desktop's groups under them, closer than another
+  /// page's so more of the rows stand under the cards.
+  static let desktopsSectionGap: CGFloat = 22
   /// 56: the Helper page's status card.
   static let headerRowHeight: CGFloat = 56
   /// 38: the symbol over an empty card's headline.
