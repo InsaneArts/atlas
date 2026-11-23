@@ -13,6 +13,9 @@ struct StepRow: View {
   let detail: String
   /// Where the step stands.
   let state: StepState
+  /// How much of the step is done, drawn on its detail line as a thin bar and its percentage in place of its detail;
+  /// nil for none.
+  var meter: StepMeter?
   /// Where the step above stands, which colours the rail joining them; nil for the first step.
   var above: StepState?
   /// Whether a step follows, which the rail runs down to.
@@ -28,7 +31,20 @@ struct StepRow: View {
         Text(title)
           .textStyle(.body, weight: .medium)
           .foregroundStyle(state == .current ? Color.textPrimary : Color.textSecondary)
-        if !detail.isEmpty {
+        if let meter {
+          HStack(spacing: StepRowLayout.meterGap) {
+            MeterBar(fraction: meter.fraction, height: MeterBarLayout.thin)
+              .frame(maxWidth: StepRowLayout.meterWidth)
+            if let percentage = meter.percentage {
+              Text(verbatim: percentage)
+                .textStyle(.callout)
+                .monospacedDigit()
+                .foregroundStyle(Color.textSecondary)
+            }
+          }
+          .accessibilityElement(children: .ignore)
+          .accessibilityLabel(meter.percentage ?? "")
+        } else if !detail.isEmpty {
           Text(detail)
             .textStyle(.callout)
             .foregroundStyle(Color.textSecondary)

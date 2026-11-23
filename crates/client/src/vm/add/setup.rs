@@ -2,7 +2,8 @@
 //! on this Mac's screen with the person's input, for them to allow Atlas
 //! Screen & System Audio Recording and Accessibility as macOS asks in the
 //! guest. The add waits for both through the guest's own hello, read
-//! through its keeper, riding the restart that takes Screen Recording. Then
+//! through its keeper, riding the restart that takes Screen Recording, and
+//! tells the window's guide each time where they stand. Then
 //! its window-on is settled for good, its input is turned off, and the
 //! setup is done only on the proof the window gives. The VM is still being
 //! added all the while: no agent reaches it until the add's own Resume
@@ -14,7 +15,7 @@ use crate::vm::{
         Lifecycle,
         record::{Ended, Record, Setup, Step},
     },
-    runner::{Operation, Outcome, Reply, Window},
+    runner::{Guide, Operation, Outcome, Reply, Window},
     window::{self, Asked, AtlasVm, Proof},
 };
 use atlas_core::{
@@ -40,6 +41,15 @@ const AGAIN: &str = "Run atlas desktop add vm again to go on.";
 /// Atlas VM's word that it shows the administrator's name and password in
 /// a setup window.
 const WINDOW_SETUP: &str = "window-setup";
+/// Atlas VM's word that a setup window shows a guide beside the VM, told
+/// where the setup stands.
+const GUIDE: &str = "guide";
+/// What the add says while the guest's daemon restarts to take Screen
+/// Recording.
+const RESTARTING: &str =
+    "Atlas is restarting in the VM to use Screen Recording. Accessibility is next.";
+/// How long the guide shows both allowed before the window's input goes.
+const SETTLED_SHOWN: Duration = Duration::from_secs(2);
 
 /// The guest's own word that both are allowed: half an hour from the
 /// first look, however long each look takes, a look every 2 seconds.
@@ -201,17 +211,39 @@ impl<'a, M: Means> Adding<'a, M> {
     /// Recording, is waited for. The wait is bounded by the time gone by
     /// since its first look, on the means' monotonic clock, so slow replies
     /// never stretch it: no look starts once the next would be past it.
+    /// The window's guide is told each change, and shows both allowed a
+    /// moment before the window's input goes.
     fn allowed(&mut self) -> Result<()> {
         let selected = self.selected()?;
         let vm = self.vm();
         let began = self.means.now();
         loop {
-            if let Ok(posture) = self.means.posture(&selected, &vm) {
-                if posture.allowed() {
+            match self.means.posture(&selected, &vm) {
+                Ok(posture) if posture.allowed() => {
                     self.setup().waiting = None;
+                    if self.guided(guide_of(&posture)) {
+                        self.means.wait(SETTLED_SHOWN);
+                    }
                     return self.done(Step::Allowed);
                 }
-                self.seen(&posture)?;
+                Ok(posture) => {
+                    self.seen(&posture)?;
+                    self.guided(guide_of(&posture));
+                }
+                // Quiet since it said Screen Recording was not allowed: its
+                // daemon restarting to take it, as the switch's turning on
+                // restarts it.
+                Err(_) => {
+                    if let Some(known) = self.known.clone().filter(|known| !known.recording) {
+                        if !known.restarting {
+                            self.say(RESTARTING);
+                        }
+                        self.guided(Guide {
+                            restarting: true,
+                            ..known
+                        });
+                    }
+                }
             }
             if self.window_shown() == Some(false) {
                 return Err(Error::new(
@@ -230,6 +262,35 @@ impl<'a, M: Means> Adding<'a, M> {
             Code::NotReady,
             format!("Atlas is not allowed in the VM yet; its window stays open. {AGAIN}"),
         ))
+    }
+
+    /// Know `guide`, and tell it to the setup window's guide when it is not
+    /// what was last told and Atlas VM draws one: whether the guide shows
+    /// it. A tell not taken is told again at the next look; only the add's
+    /// window-on names the window, so no other client's is.
+    fn guided(&mut self, guide: Guide) -> bool {
+        self.known = Some(guide.clone());
+        if self.told.as_ref() == Some(&guide) {
+            return true;
+        }
+        let guides = self.hello.as_ref().is_some_and(|hello| hello.can(GUIDE));
+        let Some(window) = self.setup().open.clone().filter(|_| guides) else {
+            return false;
+        };
+        let told = self
+            .means
+            .read(
+                &self.record.id,
+                &Operation::Guide {
+                    window,
+                    guide: guide.clone(),
+                },
+            )
+            .is_ok_and(|reply| reply.ok);
+        if told {
+            self.told = Some(guide);
+        }
+        told
     }
 
     /// Keep which of the two the guest says `posture` allows, and keep and
@@ -409,4 +470,13 @@ fn another_run() -> Error {
         "Atlas VM ran again since it opened the VM's window, and whether that window is gone \
          cannot be told yet. Run atlas desktop add vm again later to go on.",
     )
+}
+
+/// Where the setup stands, as the guest's `posture` says.
+fn guide_of(posture: &Posture) -> Guide {
+    Guide {
+        recording: posture.recording == Some(true),
+        accessibility: posture.accessibility == Some(true),
+        restarting: false,
+    }
 }

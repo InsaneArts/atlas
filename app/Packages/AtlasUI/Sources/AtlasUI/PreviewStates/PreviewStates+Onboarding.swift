@@ -10,6 +10,7 @@
         PreviewState(name: "Desktop, no VM", value: onboardingDesktopNoVM),
         PreviewState(name: "VM download", value: onboardingVMDownload),
         PreviewState(name: "VM install", value: onboardingVMInstall),
+        PreviewState(name: "VM installing macOS", value: onboardingVMInstalling),
         PreviewState(name: "VM allow", value: onboardingVMAllow),
         PreviewState(name: "VM stopped", value: onboardingVMStopped),
         PreviewState(name: "VM failed", value: onboardingVMFailed),

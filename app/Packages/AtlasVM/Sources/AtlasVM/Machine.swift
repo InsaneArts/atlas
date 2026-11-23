@@ -258,15 +258,22 @@ final class Machine {
     }
   }
 
-  /// Open its window, with input: for its setup when `setup`, showing its
-  /// second administrator's name and password, read only from the Keychain
-  /// item its creation kept.
+  /// Open its window, with input: for its setup when `setup`, with the guide
+  /// beside the VM and its second administrator in it, read only from the
+  /// Keychain item its creation kept.
   func openWindow(setup: Bool) throws {
     guard let running, running.state == .running else { throw AtlasVMError.notRunning }
     if let window, window.isOpen, window.shows(running) { return }
     closeWindow()
-    let hint = AdminHint(setup: setup, password: setup ? GuestPassword.shownAdmin(desktop) : nil)
-    window = VMWindow(machine: running, title: "Atlas VM", hint: hint)
+    let admin = AdminHint(setup: setup, password: setup ? GuestPassword.shownAdmin(desktop) : nil)
+    window = VMWindow(machine: running, title: "Atlas VM", setup: setup, admin: admin)
+  }
+
+  /// Draw where its setup stands, as Atlas told it now, in its window's
+  /// guide: whether a setup window open now drew it.
+  func guide(_ guide: SetupGuide) -> Bool {
+    guard let window, window.isOpen else { return false }
+    return window.show(guide)
   }
 
   /// Close its window.

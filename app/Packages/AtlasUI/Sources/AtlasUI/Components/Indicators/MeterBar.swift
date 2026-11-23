@@ -7,6 +7,8 @@ struct MeterBar: View {
   let fraction: Double?
   /// Whether the work is held: the bar keeps its length in grey.
   var isHeld = false
+  /// How high the bar is: a screen's, or a thin one on a step's detail line.
+  var height = MeterBarLayout.height
   @Environment(\.motionReduced) private var reduceMotion
 
   /// The track, and the bar over it from its leading edge.
@@ -21,7 +23,7 @@ struct MeterBar: View {
         }
       }
       .clipShape(Capsule())
-      .frame(height: MeterBarLayout.height)
+      .frame(height: height)
       .animation(
         Motion.animation(Motion.indicator, reduceMotion: reduceMotion, reduced: Motion.reduced),
         value: fraction

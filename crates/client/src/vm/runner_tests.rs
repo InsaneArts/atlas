@@ -95,6 +95,34 @@ fn each_operation_is_asked_as_atlas_vm_reads_it() {
             Operation::InstallResume(install.clone()),
             json!({"op": "install-resume", "change": install}),
         ),
+        (
+            // What the add knows of the setup, naming the window-on, and
+            // no password: Atlas VM reads its own.
+            Operation::Guide {
+                window: change.clone(),
+                guide: Guide {
+                    recording: true,
+                    accessibility: false,
+                    restarting: false,
+                },
+            },
+            json!({"op": "guide", "window": change,
+                   "steps": {"recording": true, "accessibility": false},
+                   "restarting": false}),
+        ),
+        (
+            Operation::Guide {
+                window: change.clone(),
+                guide: Guide {
+                    recording: false,
+                    accessibility: false,
+                    restarting: true,
+                },
+            },
+            json!({"op": "guide", "window": change,
+                   "steps": {"recording": false, "accessibility": false},
+                   "restarting": true}),
+        ),
     ];
     for (operation, request) in cases {
         assert_eq!(operation.request(), request, "{}", operation.name());
@@ -275,4 +303,42 @@ fn a_reply_that_is_not_one_is_refused() {
     let refused = read(&fake, &socket(&vms, &desktop()), &Operation::Hello).unwrap_err();
 
     assert!(refused.error.contains("not a reply"), "{}", refused.error);
+}
+
+#[test]
+fn a_guide_is_no_change_so_it_is_asked_as_a_read_and_never_kept() {
+    let guide = Operation::Guide {
+        window: Token::new(),
+        guide: Guide {
+            recording: false,
+            accessibility: false,
+            restarting: false,
+        },
+    };
+
+    assert_eq!(guide.change(), None);
+    assert!(refuse_change(&guide).is_ok());
+}
+
+#[test]
+fn a_guide_says_its_steps_and_restart_alone_and_nothing_of_the_guests_keyboard() {
+    let guide = Operation::Guide {
+        window: Token::new(),
+        guide: Guide {
+            recording: true,
+            accessibility: true,
+            restarting: false,
+        },
+    };
+
+    let request = guide.request();
+
+    let mut keys: Vec<&str> = request
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["op", "restarting", "steps", "window"]);
 }

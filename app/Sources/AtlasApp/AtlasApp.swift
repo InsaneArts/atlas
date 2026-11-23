@@ -40,6 +40,7 @@ enum AtlasApp {
         drawPreviews(dark: dark) { appearance in
           OnboardingRender.draw(to: folder, appearance: appearance)
             && DockedRender.draw(to: folder, appearance: appearance)
+            && VMGuideRender.draw(to: folder, appearance: appearance)
         }
       case .renderViewer(let folder, let dark):
         drawPreviews(dark: dark) { appearance in

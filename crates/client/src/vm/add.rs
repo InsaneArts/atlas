@@ -28,7 +28,7 @@ use super::{
         grant,
         record::{Record, State, Step},
     },
-    runner::{Hello, Install, Operation, Outcome, Power, Reply},
+    runner::{Guide, Hello, Install, Operation, Outcome, Power, Reply},
 };
 use crate::station::enrolment::{Enrolling, Enrolments};
 use atlas_core::{
@@ -331,6 +331,8 @@ fn add_with(
         say,
         hello: None,
         granted: &granted,
+        known: None,
+        told: None,
     };
     match adding.steps() {
         Ok(()) => {
@@ -602,6 +604,10 @@ struct Adding<'a, M> {
     hello: Option<Hello>,
     /// The grant this run took, which its own Resume needs.
     granted: &'a Granted,
+    /// Where the setup stands, as this run last knew it, and what it last
+    /// told the setup window's guide of it.
+    known: Option<Guide>,
+    told: Option<Guide>,
 }
 
 impl<M: Means> Adding<'_, M> {

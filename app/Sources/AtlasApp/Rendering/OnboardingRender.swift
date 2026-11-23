@@ -49,6 +49,7 @@
       ("16-vm-download", PreviewStates.onboardingVMDownload),
       ("16-vm-stopped", PreviewStates.onboardingVMStopped),
       ("17-vm-install", PreviewStates.onboardingVMInstall),
+      ("17-vm-installing", PreviewStates.onboardingVMInstalling),
       ("17-vm-failed", PreviewStates.onboardingVMFailed),
       ("18-vm-allow", PreviewStates.onboardingVMAllow),
       ("19-vm-finishing", PreviewStates.onboardingVMFinishing),

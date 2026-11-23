@@ -36,6 +36,8 @@ public struct OnboardingFooterAction: Equatable, Sendable {
     case showInFinder
     /// Switch Back, in the helper.
     case switchBack
+    /// Show the VM's Window, on the VM's permissions: brings the window that guides them to the front.
+    case showVMWindow
 
     /// Whether the screen drew this button itself before every main action moved to the footer: the buttons the
     /// footer hands back to the screen while ``SwiftUICore/EnvironmentValues/mainActionInFooter`` is off.
@@ -43,7 +45,7 @@ public struct OnboardingFooterAction: Equatable, Sendable {
       switch self {
       case .getStarted, .lockAndSwitch, .tryAgain, .checkAgain, .allow, .switchBack: true
       case .back, .chooseAnother, .continue, .createAccount, .done, .closeIt, .notNow, .allowPermission,
-        .showInFinder, .goOn:
+        .showInFinder, .goOn, .showVMWindow:
         false
       }
     }

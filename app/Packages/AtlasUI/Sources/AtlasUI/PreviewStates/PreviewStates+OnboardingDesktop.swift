@@ -34,10 +34,21 @@
       note: .none
     )
 
-    /// The person allowing Atlas in the VM's window, Screen & System Audio Recording allowed.
+    /// Atlas making the VM, macOS 77% installed into it.
+    @MainActor public static let onboardingVMInstalling = OnboardingState(
+      content: .screen(.vmInstall(onboardingVMInstallingScreen)),
+      footer: onboardingVMFooter(3),
+      note: .none
+    )
+
+    /// The person allowing Atlas in the VM's window, Screen & System Audio Recording to do there first, and Show the
+    /// VM's Window to bring it to the front.
     @MainActor public static let onboardingVMAllow = OnboardingState(
       content: .screen(.vmAllow(onboardingVMAllowScreen)),
-      footer: onboardingVMFooter(4),
+      footer: OnboardingFooterState(
+        next: OnboardingFooterAction(title: .showVMWindow, event: .showVMWindow, isEnabled: true, isDefault: true),
+        track: onboardingTrack(4, of: 8)
+      ),
       note: .none
     )
 
@@ -142,14 +153,20 @@
       steps: [.done, .current, .waiting, .waiting]
     )
 
+    /// macOS 77% installed into the VM.
+    @MainActor static let onboardingVMInstallingScreen = OnboardingVMInstallScreenState(
+      steps: [.current, .waiting, .waiting, .waiting],
+      installed: 0.77
+    )
+
     /// Making the VM failed at its first step.
     @MainActor static let onboardingVMFailedScreen = OnboardingVMInstallScreenState(
       steps: [.current, .waiting, .waiting, .waiting],
       problem: "Atlas couldn’t make the VM: the VM’s disk could not be made."
     )
 
-    /// Screen & System Audio Recording allowed, Accessibility next.
-    @MainActor static let onboardingVMAllowScreen = OnboardingVMAllowScreenState(steps: [.done, .current])
+    /// Screen & System Audio Recording to do first, in the VM's window.
+    @MainActor static let onboardingVMAllowScreen = OnboardingVMAllowScreenState(steps: [.current, .waiting])
 
     /// The VM's check under way.
     @MainActor static let onboardingVMFinishingScreen = OnboardingFinishingScreenState(

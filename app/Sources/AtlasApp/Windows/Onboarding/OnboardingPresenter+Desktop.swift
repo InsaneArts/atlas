@@ -37,14 +37,17 @@ extension OnboardingPresenter {
     )
   }
 
-  /// Making the VM: its four steps as the add has done them, with why it is held.
+  /// Making the VM: its four steps as the add has done them, how much of macOS is installed while it goes on, with
+  /// why it is held.
   ///
   /// - Parameter snapshot: What the controller holds.
   /// - Returns: The install's screen.
   static func vmInstall(_ snapshot: OnboardingSnapshot) -> OnboardingVMInstallScreenState {
-    OnboardingVMInstallScreenState(
+    let problem = vmProblem(snapshot)
+    return OnboardingVMInstallScreenState(
       steps: (snapshot.vm ?? VMFacts()).makingSteps.map(\.stepState),
-      problem: vmProblem(snapshot)
+      installed: problem == nil ? snapshot.vm?.progress?.installed : nil,
+      problem: problem
     )
   }
 
@@ -94,8 +97,9 @@ extension OnboardingPresenter {
     )
   }
 
-  /// The VM's footer while its add works: Continue dimmed until the VM is made, Go On once its process ended, Try
-  /// Again once it failed. Back goes to the choice only from a download before anything of the VM was made.
+  /// The VM's footer while its add works: Continue dimmed until the VM is made, or on the permissions Show the VM's
+  /// Window, which brings the window that guides them to the front; Go On once its process ended, Try Again once it
+  /// failed. Back goes to the choice only from a download before anything of the VM was made.
   ///
   /// - Parameters:
   ///   - snapshot: What the controller holds.
@@ -105,6 +109,8 @@ extension OnboardingPresenter {
     let add = snapshot.vmAdd
     let next =
       switch add {
+      case .running where step == .allowVM:
+        OnboardingFooterAction(title: .showVMWindow, event: .showVMWindow, isEnabled: true, isDefault: true)
       case .running:
         OnboardingFooterAction(title: .continue, event: .continueFinishing, isEnabled: false, isDefault: false)
       case .stopped: OnboardingFooterAction(title: .goOn, event: .goOnAdding, isEnabled: true, isDefault: true)

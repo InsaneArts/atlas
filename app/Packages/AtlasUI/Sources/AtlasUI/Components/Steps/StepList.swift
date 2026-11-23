@@ -13,6 +13,7 @@ struct StepList: View {
         title: placed.step.title,
         detail: placed.step.detail,
         state: placed.step.state,
+        meter: placed.step.meter,
         above: placed.above,
         continues: placed.continues
       )

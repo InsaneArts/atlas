@@ -18,10 +18,11 @@ use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
 use tokio::time::Instant;
 
 /// How often a grant is looked for while the person is likely at the
-/// VM's window, just asked: every 2 s, for the first minute.
+/// VM's window, just asked: every 2 s, for as long as the add waits for
+/// them there, so the restart follows the switch at once.
 const EAGER: Duration = Duration::from_secs(2);
-/// For how long the daemon looks so often.
-const EAGERLY: Duration = Duration::from_secs(60);
+/// For how long the daemon looks so often: half an hour.
+const EAGERLY: Duration = Duration::from_secs(30 * 60);
 /// How often a grant is looked for after that: every minute.
 const LATER: Duration = Duration::from_secs(60);
 /// The longest one look takes: a fresh process asked, killed past it.
@@ -41,6 +42,8 @@ pub(super) trait Recording: Send + Sync {
     fn seen(&self) -> impl Future<Output = Option<bool>> + Send;
     /// Ask macOS for it, with its prompt in the VM's window.
     fn request(&self);
+    /// Open its page of System Settings in the VM's window.
+    fn open_settings(&self);
     /// Restart the daemon to take it, its Stop saved first: whether it
     /// restarts.
     fn restart(&self) -> impl Future<Output = bool> + Send;
@@ -172,7 +175,8 @@ pub(super) async fn watch(guest: &impl Recording, record: &Record) {
 }
 
 /// Note capture held, then ask macOS for Screen Recording once for this
-/// guest, as macOS shows its prompt only once: never before the hold is
+/// guest, its System Settings page opened at once beside the prompt, as
+/// macOS shows its prompt only once: never before the hold is
 /// kept, which tells a daemon that starts again that a grant came. A record
 /// that cannot be read asks again.
 async fn ask(guest: &impl Recording, record: &Record) {
@@ -188,6 +192,7 @@ async fn ask(guest: &impl Recording, record: &Record) {
     };
     if record.keep(held) && !asked {
         guest.request();
+        guest.open_settings();
     }
 }
 
@@ -205,6 +210,13 @@ impl Recording for Own {
 
     fn request(&self) {
         atlas_native::native::capture::request();
+    }
+
+    fn open_settings(&self) {
+        // It waits on `open`, so it runs off the runtime.
+        tokio::task::spawn_blocking(|| {
+            crate::daemon::consent::open_settings("Privacy_ScreenCapture");
+        });
     }
 
     fn restart(&self) -> impl Future<Output = bool> + Send {

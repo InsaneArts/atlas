@@ -159,6 +159,16 @@ actor FakeHost: VMHost {
     heldWindow = nil
   }
 
+  /// Each guide the setup window open now showed, in order.
+  var guides: [SetupGuide] = []
+
+  func guide(_ guide: SetupGuide) async -> Bool {
+    // Only a setup window shows one.
+    guard windowIsOpen, setups.last == true else { return false }
+    guides.append(guide)
+    return true
+  }
+
   func closeWindow() async throws {
     try call("closeWindow")
     windowIsOpen = windowSticks

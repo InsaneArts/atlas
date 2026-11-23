@@ -131,6 +131,7 @@
     /// - Parameters:
     ///   - steps: The steps of its add done.
     ///   - phase: What making it does now, with 12.4 GB of 25.6 GB down.
+    ///   - fraction: How much of that phase is done, as Atlas VM says.
     ///   - running: Whether its add's process runs.
     ///   - allowed: Which permissions the guest allows in the setup window.
     ///   - failure: Why its add stopped short.
@@ -139,6 +140,7 @@
     func vm(
       steps: [String] = [],
       phase: String? = nil,
+      fraction: Double = 0.48,
       running: Bool = true,
       allowed: (Bool, Bool)? = nil,
       failure: String? = nil,
@@ -150,7 +152,7 @@
       ]
       if !added { vm["adder"] = ["running": running] }
       if let phase {
-        vm["progress"] = ["phase": phase, "received": 12_400_000_000, "total": 25_600_000_000, "fraction": 0.48]
+        vm["progress"] = ["phase": phase, "received": 12_400_000_000, "total": 25_600_000_000, "fraction": fraction]
       }
       if let allowed { vm["allowed"] = ["screenCapture": allowed.0, "accessibility": allowed.1] }
       if let failure { vm["failure"] = failure }
@@ -283,7 +285,8 @@
         "Desktop, no VM": noVM,
         "VM download": loaded(try onVM(vm(phase: "downloading"))),
         "VM install": loaded(try onVM(vm(steps: ["agent", "created"], phase: "done"))),
-        "VM allow": loaded(try onVM(vm(steps: made + ["shown"], allowed: (true, false)))),
+        "VM installing macOS": loaded(try onVM(vm(steps: ["agent"], phase: "installing", fraction: 0.77))),
+        "VM allow": loaded(try onVM(vm(steps: made + ["shown"], allowed: (false, false)))),
         "VM stopped": loaded(try onVM(vm(phase: "downloading", running: false))),
         "VM failed": loaded(
           try onVM(vm(phase: "installing", running: false, failure: "The VM’s disk could not be made."))

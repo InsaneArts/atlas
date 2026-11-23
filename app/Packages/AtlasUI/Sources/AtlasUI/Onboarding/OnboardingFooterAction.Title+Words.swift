@@ -18,6 +18,7 @@ extension OnboardingFooterAction.Title {
     case .allowPermission(let permission): "Allow \(permission)…"
     case .showInFinder: "Show in Finder"
     case .switchBack: "Switch Back"
+    case .showVMWindow: "Show the VM’s Window"
     }
   }
 }

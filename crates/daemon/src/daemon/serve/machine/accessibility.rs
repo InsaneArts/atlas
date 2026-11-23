@@ -1,7 +1,7 @@
 //! A machine desktop's Accessibility, which its person allows in the VM's
-//! own window, asked as Second Login asks it: macOS's prompt, then its
-//! System Settings page should the person not have allowed it a while
-//! later. Nothing is allowed here; the person decides, in the normal way.
+//! own window: macOS's prompt, with its System Settings page opened at
+//! once, so its switch is there as the VM's window says. Nothing is
+//! allowed here; the person decides, in the normal way.
 //!
 //! macOS shows one prompt at a time, so it is asked only once this daemon
 //! may record its screen: Screen Recording is asked first, and its grant
@@ -14,10 +14,6 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 
 /// How often Screen Recording, then Accessibility, is looked at.
 const LOOK: Duration = Duration::from_secs(2);
-/// How many looks after the prompt its System Settings page is opened, the
-/// person not having allowed it yet.
-const SETTINGS_AFTER: u32 = 15;
-
 /// The longest the record may be.
 const LIMIT: u64 = 4096;
 
@@ -73,8 +69,8 @@ impl Record {
 }
 
 /// Ask for Accessibility once for the guest, once this daemon may record
-/// its screen, unless it is allowed, and open its System Settings page a
-/// while later should the person not have allowed it by then.
+/// its screen, unless it is allowed, its System Settings page opened at
+/// once beside macOS's prompt.
 pub(super) async fn watch(guest: &impl Trust, record: &Record) {
     while !guest.recording() {
         if guest.trusted() {
@@ -88,12 +84,6 @@ pub(super) async fn watch(guest: &impl Trust, record: &Record) {
         return;
     }
     guest.request();
-    for _ in 0..SETTINGS_AFTER {
-        tokio::time::sleep(LOOK).await;
-        if guest.trusted() {
-            return;
-        }
-    }
     guest.open_settings();
 }
 

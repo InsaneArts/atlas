@@ -101,4 +101,12 @@ struct OnboardingControllerHelperScreensTests {
     controller.send(.showInFinder)
     #expect(opened.urls == [controller.dependencies.app])
   }
+
+  @Test("Show the VM's Window asks for the window of the VM being added, by its ID, and nothing else")
+  func showVMWindowNamesTheVMBeingAdded() {
+    let opened = OpenedURLs()
+    let controller = OnboardingController.scripted(ScriptedCommands([:]), opened: opened)
+    controller.send(.showVMWindow)
+    #expect(opened.urls.map(\.absoluteString) == ["vm:none"], "no VM followed yet: none named")
+  }
 }

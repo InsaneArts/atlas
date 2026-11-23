@@ -19,8 +19,11 @@ public protocol VMHost: Sendable {
   /// Stop the VM.
   func stop() async throws
   /// Open the VM's window, with input: for a new VM's setup when `setup`,
-  /// its administrator's name and password shown in it.
+  /// with a guide beside the VM and its administrator for macOS's prompt.
   func openWindow(setup: Bool) async throws
+  /// Tell the setup window open now where its setup stands, for the guide
+  /// beside the VM: whether one showed it.
+  func guide(_ guide: SetupGuide) async -> Bool
   /// Close the VM's window, returning once it is gone.
   func closeWindow() async throws
   /// Whether the VM's window is open now.

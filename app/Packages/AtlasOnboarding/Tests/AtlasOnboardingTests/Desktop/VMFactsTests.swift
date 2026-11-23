@@ -31,6 +31,15 @@ struct VMFactsTests {
     #expect(VMFacts.Progress(phase: .downloading, fraction: 1.5).downloaded == 1)
   }
 
+  @Test("how much of macOS is installed is Atlas VM's own fraction while it installs, and none in any other phase")
+  func theInstallsShare() {
+    #expect(VMFacts.Progress(phase: .installing, fraction: 0.77).installed == 0.77)
+    #expect(VMFacts.Progress(phase: .installing, fraction: 1.5).installed == 1)
+    #expect(VMFacts.Progress(phase: .installing).installed == nil)
+    #expect(VMFacts.Progress(phase: .downloading, fraction: 0.5).installed == nil)
+    #expect(VMFacts.Progress(phase: .done, fraction: 1).installed == nil)
+  }
+
   @Test("making the VM's four steps are done in order, the first not done the current one")
   func theMakingSteps() throws {
     let starting = try #require(try onVM(vm(steps: ["agent", "created"])).vm)

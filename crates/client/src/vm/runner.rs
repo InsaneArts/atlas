@@ -106,6 +106,22 @@ pub enum Operation {
     /// when it has. No change of its own, so it is asked as a read is, as
     /// often as needed.
     Void(Token),
+    /// Tell a new VM's setup window where its two permissions stand, for
+    /// the guide beside the VM: it names the window-on that opened it,
+    /// which only the add knows, and Atlas VM draws only what it was last
+    /// told. No change of its own, so it is asked as a read is.
+    Guide { window: Token, guide: Guide },
+}
+
+/// Where a new VM's setup stands, as its add knows it from the guest's
+/// own word: whether each permission is allowed, and whether its daemon is
+/// restarting to take Screen Recording. Nothing of the guest's keyboard:
+/// Atlas VM types Fill In for the U.S. layout, whatever a guest says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Guide {
+    pub recording: bool,
+    pub accessibility: bool,
+    pub restarting: bool,
 }
 
 impl Operation {
@@ -127,6 +143,7 @@ impl Operation {
             Self::Closed { .. } => "closed",
             Self::Forget(_) => "forget",
             Self::Void(_) => "void",
+            Self::Guide { .. } => "guide",
         }
     }
 
@@ -134,7 +151,12 @@ impl Operation {
     #[must_use]
     pub fn change(&self) -> Option<&Token> {
         match self {
-            Self::Hello | Self::State | Self::Latest | Self::Outcome(_) | Self::Void(_) => None,
+            Self::Hello
+            | Self::State
+            | Self::Latest
+            | Self::Outcome(_)
+            | Self::Void(_)
+            | Self::Guide { .. } => None,
             Self::Create(change)
             | Self::Start(change)
             | Self::Stop(change)
@@ -193,6 +215,12 @@ impl Operation {
                 input,
                 setup: true,
             } => json!({"op": op, "change": change, "input": input, "setup": true}),
+            Self::Guide { window, guide } => json!({
+                "op": op,
+                "window": window,
+                "steps": {"recording": guide.recording, "accessibility": guide.accessibility},
+                "restarting": guide.restarting,
+            }),
             Self::Install { change, install } => json!({
                 "op": op,
                 "change": change,

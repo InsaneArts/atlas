@@ -1,42 +1,42 @@
-/// What a new VM's setup window says of its second administrator while it
-/// takes the person's input: the name and the password to type when macOS
-/// asks for an administrator in the VM, the password hidden until the
-/// person shows it. Atlas never types it, and never says it anywhere else.
+/// A new VM's second administrator, as its setup window's guide holds it
+/// while the window takes the person's input: the name and the password
+/// macOS asks for at each switch in the VM, read only from the Keychain
+/// item the VM's creation kept. The password is shown only once the person
+/// shows it, and typed into the VM only when they press Fill In; it is
+/// never said anywhere else.
 public struct AdminHint: Equatable, Sendable {
   /// The administrator's account name in the guest.
   public static let name = "atlas-admin"
-  /// What the window says before the password.
-  public static let words = "If macOS asks for an administrator, use \(name) and this password:"
-  /// What it says after it: its groups are set apart only to be read.
-  public static let typing = "Type it without spaces."
-  /// The mark each hidden letter is shown as.
-  private static let hidden: Character = "\u{2022}"
 
   private let password: String
   /// Whether the person shows the password now.
   public private(set) var revealed = false
 
-  /// The hint of a window opened for a new VM's setup, `setup`, whose
-  /// administrator's password is `password`, as the VM's creation kept it;
-  /// none for any other window, or with no password kept.
+  /// The administrator of a window opened for a new VM's setup, `setup`,
+  /// whose password is `password`, as the VM's creation kept it; none for
+  /// any other window, or with no password kept.
   public init?(setup: Bool, password: String?) {
     guard setup, let password, !password.isEmpty else { return nil }
     self.password = password
   }
 
-  /// The password as the window shows it now, in its groups: each letter a
-  /// dot until it is revealed.
-  public var shown: [String] {
-    AdminPassphrase.grouped(password)
-      .map { group in revealed ? group : String(repeating: Self.hidden, count: group.count) }
+  /// The password in the groups it is shown in, while the person shows it;
+  /// none while it is hidden.
+  public var shown: [String]? {
+    revealed ? AdminPassphrase.grouped(password) : nil
   }
-
-  /// The button's title: what pressing it does.
-  public var button: String { revealed ? "Hide" : "Show" }
 
   /// Show the password, or hide it again.
   public mutating func toggle() {
     revealed.toggle()
+  }
+
+  /// The keys that type the name, Tab, then the password into the VM, by
+  /// the U.S. layout's key codes, the only layout a VM Atlas just made has,
+  /// and never Return: none when a character has no key there, so nothing
+  /// is typed in part. Nothing the guest says chooses the keys.
+  public var strokes: [KeyStroke]? {
+    AdminTyping.strokes(name: Self.name, password: password, on: .us)
   }
 }
 

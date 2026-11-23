@@ -64,4 +64,6 @@ public enum OnboardingEvent: Hashable, Sendable {
   case closePanel
   /// Switch Back, in the helper.
   case switchBack
+  /// Show the VM's Window, on the VM's permissions: Atlas VM's window, which guides them, to the front.
+  case showVMWindow
 }

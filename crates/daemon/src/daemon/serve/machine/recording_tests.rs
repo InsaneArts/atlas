@@ -55,6 +55,10 @@ impl Recording for Fake {
         self.note("request");
     }
 
+    fn open_settings(&self) {
+        self.note("settings");
+    }
+
     fn restart(&self) -> impl Future<Output = bool> + Send {
         self.note("restart");
         std::future::ready(true)
@@ -74,7 +78,7 @@ async fn watched_for(guest: &Fake, record: &Record, long: Duration) {
 }
 
 #[tokio::test(start_paused = true)]
-async fn macos_is_asked_once_for_the_guest_once_capture_is_noted_held() {
+async fn macos_is_asked_once_for_the_guest_once_capture_is_noted_held_its_page_opened_at_once() {
     let (_folder, record) = record();
     let guest = Fake::default();
 
@@ -82,7 +86,7 @@ async fn macos_is_asked_once_for_the_guest_once_capture_is_noted_held() {
     let again = Fake::default();
     watched_for(&again, &record, Duration::from_secs(10)).await;
 
-    assert_eq!(guest.did(), ["request"]);
+    assert_eq!(guest.did(), ["request", "settings"]);
     assert!(record.held());
     assert!(again.did().is_empty(), "asked again: {:?}", again.did());
 }
@@ -119,7 +123,7 @@ async fn a_grant_restarts_once_and_a_daemon_started_again_still_denied_never_res
     let replacement = Fake::granting();
     watched_for(&replacement, &record, Duration::from_secs(3600)).await;
 
-    assert_eq!(first.did(), ["request", "restart"]);
+    assert_eq!(first.did(), ["request", "settings", "restart"]);
     assert!(replacement.did().is_empty(), "{:?}", replacement.did());
 }
 
@@ -148,7 +152,7 @@ async fn a_restart_that_cannot_be_kept_is_never_made() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_grant_is_looked_for_every_two_seconds_for_a_minute_then_every_minute() {
+async fn a_grant_is_looked_for_every_two_seconds_for_half_an_hour_then_every_minute() {
     let (_folder, record) = record();
     let guest = Fake::default();
     let counting = async {
@@ -163,7 +167,10 @@ async fn a_grant_is_looked_for_every_two_seconds_for_a_minute_then_every_minute(
         counted = counting => counted,
     };
 
-    assert!((29..=31).contains(&eager), "{eager} in the first minute");
+    assert!(
+        (899..=901).contains(&eager),
+        "{eager} in the first half hour"
+    );
     assert!((9..=11).contains(&later), "{later} in the next ten minutes");
 }
 

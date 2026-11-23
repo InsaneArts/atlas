@@ -63,6 +63,30 @@ struct OnboardingPresenterDesktopTests {
     #expect(OnboardingPresenter.state(going).footer.back == nil)
   }
 
+  @Test("installing macOS carries Atlas VM's own share, and the permissions' main button shows the VM's window")
+  func installingAndAllowing() throws {
+    let installing: [String: Any] = [
+      "name": "vm", "lifecycle": "adding", "steps": ["agent"], "adder": ["running": true],
+      "progress": ["phase": "installing", "fraction": 0.77],
+    ]
+    let made = OnboardingSamples.snapshot(try facts(vm: installing))
+    var shown = installing
+    shown["steps"] = ["agent", "created", "started", "installed", "closed", "shown"]
+    shown["setup"] = "waiting"
+    let allowing = OnboardingSamples.snapshot(try facts(vm: shown))
+    var stopped = shown
+    stopped["adder"] = ["running": false]
+    let held = OnboardingSamples.snapshot(try facts(vm: stopped))
+
+    #expect(OnboardingPresenter.vmInstall(made).installed == 0.77)
+    #expect(OnboardingPresenter.vmInstall(made).steps == [.current, .waiting, .waiting, .waiting])
+    let next = OnboardingPresenter.state(allowing).footer.next
+    #expect(next?.title == .showVMWindow && next?.event == .showVMWindow)
+    #expect(next?.isEnabled == true && next?.isDefault == true)
+    #expect(OnboardingPresenter.vmAllow(allowing).steps == [.current, .waiting])
+    #expect(OnboardingPresenter.state(held).footer.next?.event == .goOnAdding, "Go On once its process ended")
+  }
+
   @Test("a failure's reason follows the colon in lower case, never a name or a word in capitals")
   func aReasonIsAClause() {
     #expect(OnboardingWords.clause("The VM's disk could not be made.") == "the VM's disk could not be made.")

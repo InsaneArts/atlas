@@ -608,6 +608,8 @@ impl super::super::recording::Recording for Asking {
         self.requested.notify_one();
     }
 
+    fn open_settings(&self) {}
+
     fn restart(&self) -> impl Future<Output = bool> + Send {
         std::future::ready(false)
     }

@@ -17,8 +17,8 @@ public enum ControlOperation: Equatable, Sendable {
   /// Stop the VM.
   case stop(ChangeID)
   /// Open the VM's window with input, or close it. One opened for a new
-  /// VM's setup shows its administrator's name and password while it takes
-  /// input.
+  /// VM's setup shows a guide beside the VM while it takes input, with its
+  /// administrator for macOS's prompt there.
   case window(ChangeID, input: Bool, setup: Bool = false)
   /// Put Atlas inside the VM's guest.
   case install(ChangeID, InstallRequest)
@@ -40,11 +40,16 @@ public enum ControlOperation: Equatable, Sendable {
   /// asked is kept as refused, so a request of it that comes later is never
   /// done, and one asked is answered as what it came to.
   case void(ChangeID)
+  /// Tell the new VM's setup window the window-on `window` opened where
+  /// its setup stands, for the guide beside the VM. No change of its own:
+  /// it is drawn, never kept, and taken only while that window is open in
+  /// the run that opened it.
+  case guide(window: ChangeID, SetupGuide)
 
   /// The change it is; none for a read.
   public var change: ChangeID? {
     switch self {
-    case .hello, .state, .latest, .outcome:
+    case .hello, .state, .latest, .outcome, .guide:
       nil
     case .create(let change), .start(let change), .stop(let change), .window(let change, _, _),
       .install(let change, _), .installResume(let change), .paired(let change, _, _), .closed(let change, _),
@@ -70,6 +75,7 @@ public enum ControlOperation: Equatable, Sendable {
     case .closed: "closed"
     case .forget: "forget"
     case .void: "void"
+    case .guide: "guide"
     }
   }
 
@@ -114,6 +120,15 @@ extension ControlOperation: Codable {
     case secret
     case install
     case setup
+    case window
+    case steps
+    case restarting
+  }
+
+  /// The two permissions of a guide, as it names them.
+  private enum Step: String, CodingKey {
+    case recording
+    case accessibility
   }
 
   /// Read from one request: its `op`, and the fields it needs.
@@ -167,6 +182,16 @@ extension ControlOperation: Codable {
         try fields.decode(ChangeID.self, forKey: .change),
         install: try fields.decode(ChangeID.self, forKey: .install)
       )
+    case "guide":
+      let steps = try fields.nestedContainer(keyedBy: Step.self, forKey: .steps)
+      self = .guide(
+        window: try fields.decode(ChangeID.self, forKey: .window),
+        SetupGuide(
+          recording: try steps.decode(Bool.self, forKey: .recording),
+          accessibility: try steps.decode(Bool.self, forKey: .accessibility),
+          restarting: try fields.decode(Bool.self, forKey: .restarting)
+        )
+      )
     default:
       throw DecodingError.dataCorruptedError(
         forKey: .op,
@@ -205,6 +230,12 @@ extension ControlOperation: Codable {
     case .closed(let change, let install):
       try fields.encode(change, forKey: .change)
       try fields.encode(install, forKey: .install)
+    case .guide(let window, let guide):
+      try fields.encode(window, forKey: .window)
+      var steps = fields.nestedContainer(keyedBy: Step.self, forKey: .steps)
+      try steps.encode(guide.recording, forKey: .recording)
+      try steps.encode(guide.accessibility, forKey: .accessibility)
+      try fields.encode(guide.restarting, forKey: .restarting)
     }
   }
 }

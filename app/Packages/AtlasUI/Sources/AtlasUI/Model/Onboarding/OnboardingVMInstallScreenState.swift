@@ -2,6 +2,8 @@
 public struct OnboardingVMInstallScreenState: Equatable, Sendable {
   /// Where each of the four steps stands, in order.
   public var steps: [StepState]
+  /// How much of macOS is installed into the VM, from 0 to 1, while it installs; nil while it is not known.
+  public var installed: Double?
   /// Why the add is held, under the steps; nil while it goes on.
   public var problem: String?
 
@@ -9,9 +11,11 @@ public struct OnboardingVMInstallScreenState: Equatable, Sendable {
   ///
   /// - Parameters:
   ///   - steps: Where each of the four steps stands, in order.
+  ///   - installed: How much of macOS is installed, from 0 to 1; nil, by default, while it is not known.
   ///   - problem: Why the add is held; nil, by default, while it goes on.
-  public init(steps: [StepState], problem: String? = nil) {
+  public init(steps: [StepState], installed: Double? = nil, problem: String? = nil) {
     self.steps = steps
+    self.installed = installed
     self.problem = problem
   }
 }

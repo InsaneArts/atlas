@@ -31,5 +31,12 @@ extension VMFacts {
       guard phase == .downloading, let fraction else { return nil }
       return min(max(fraction, 0), 1)
     }
+
+    /// How much of macOS is installed into the VM, from 0 to 1, as Atlas VM's own fraction says while it installs; nil
+    /// in any other phase, or when not known.
+    public var installed: Double? {
+      guard phase == .installing, let fraction, fraction.isFinite else { return nil }
+      return min(max(fraction, 0), 1)
+    }
   }
 }

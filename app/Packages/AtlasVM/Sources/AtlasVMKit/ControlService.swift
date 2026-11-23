@@ -28,6 +28,10 @@ public actor ControlService {
   /// What tells the station whether the window was opened between two of
   /// its states.
   private var fence = PictureFence()
+  /// The window-on that opened the new VM's setup window this run shows
+  /// now; none while it shows none. Only its add knows it, so only its add
+  /// tells the window's guide.
+  private var setupWindow: ChangeID?
 
   /// A runner serving `host` as `incarnation`, its changes kept in `ledger`.
   public init(ledger: ChangeLedger, host: any VMHost, incarnation: Incarnation) {
@@ -97,6 +101,8 @@ public actor ControlService {
       return await resume(install)
     case .void(let change):
       return await void(change)
+    case .guide(let window, let guide):
+      return await guided(window, guide)
     case .create, .start, .stop, .window, .install, .paired, .closed, .forget:
       return await change(operation)
     }
@@ -130,6 +136,23 @@ public actor ControlService {
     } catch {
       return .refused("The change could not be kept, so nothing was voided.", by: incarnation)
     }
+  }
+
+  /// Tell the setup window the window-on `window` opened where its setup
+  /// stands, as `guide` says: only while that window is open in this run,
+  /// so a client that does not hold its add's window-on is refused, and
+  /// one asked after the window went is too. Nothing is kept, and nothing
+  /// of the VM is touched.
+  private func guided(_ window: ChangeID, _ guide: SetupGuide) async -> ControlReply {
+    let name = ControlOperation.guide(window: window, guide).name
+    // Looked at again past the wait: another window may have opened.
+    guard setupWindow == window, await host.windowOpen(), setupWindow == window else {
+      return .refused("That is not the setup window open now.", by: incarnation)
+    }
+    guard await host.guide(guide) else {
+      return .refused("The window open now shows no guide.", by: incarnation)
+    }
+    return .served(name, by: incarnation)
   }
 
   /// What a change voided before it was asked came to.
@@ -341,7 +364,7 @@ public actor ControlService {
     }
     do {
       switch operation {
-      case .hello, .state, .latest, .outcome, .void:
+      case .hello, .state, .latest, .outcome, .void, .guide:
         return .refused("It is not a change.")
       case .create(let change):
         try await host.create(change)
@@ -349,12 +372,15 @@ public actor ControlService {
         try await host.start()
       case .stop:
         try await host.stop()
-      case .window(_, input: true, let setup):
+      case .window(let change, input: true, let setup):
         // Moved on before the window can take any input.
         fence.beginOpening()
         defer { fence.endOpening() }
+        setupWindow = nil
         try await host.openWindow(setup: setup)
+        setupWindow = setup ? change : nil
       case .window(_, input: false, _):
+        setupWindow = nil
         try await host.closeWindow()
       case .install(let change, let request):
         // Told by its own phases, and closed only on the station's word.
@@ -391,7 +417,7 @@ public actor ControlService {
   private func seen(_ operation: ControlOperation, failure: String?) async -> ChangeOutcome? {
     let refusal = ChangeOutcome.refused(failure ?? "It did not take effect.")
     switch operation {
-    case .hello, .state, .latest, .outcome:
+    case .hello, .state, .latest, .outcome, .guide:
       return refusal
     case .void:
       return Self.voided
@@ -436,7 +462,7 @@ public actor ControlService {
   /// there shows; none when it cannot be told.
   private func recovered(_ operation: ControlOperation, vmGone: Bool) async -> ChangeOutcome? {
     switch operation {
-    case .hello, .state, .latest, .outcome:
+    case .hello, .state, .latest, .outcome, .guide:
       return nil
     case .void:
       return Self.voided

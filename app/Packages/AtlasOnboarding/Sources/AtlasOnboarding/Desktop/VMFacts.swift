@@ -1,6 +1,8 @@
 /// The VM a first setup makes, as `atlas onboarding status` reports it from `atlas desktop list`: how far its add got
 /// and whether it still goes on, and whether the VM is ready for agents.
 public struct VMFacts: Equatable, Sendable {
+  /// Its desktop ID, which names its folder and the Atlas VM serving it.
+  public var id = ""
   /// Its name in the settings.
   public var name = ""
   /// Whether it is still being added; false once added.

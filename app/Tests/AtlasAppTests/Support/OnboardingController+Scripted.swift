@@ -1,5 +1,6 @@
 import AsyncSupportTesting
 import AtlasCommandsTesting
+import Foundation
 import Testing
 
 @testable import AtlasApp
@@ -44,6 +45,11 @@ extension OnboardingController {
         mark: mark,
         agentIcons: { [:] },
         accountPicture: { _ in nil },
+        showVMWindow: { vm in
+          if let url = URL(string: "vm:" + (vm ?? "none")) {
+            opened.urls.append(url)
+          }
+        },
         reveal: { opened.urls.append($0) }
       )
     )

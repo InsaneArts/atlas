@@ -29,6 +29,8 @@ extension VMFacts {
       let running: Bool?
     }
 
+    /// Its desktop ID.
+    let id: String?
     /// Its name in the settings.
     let name: String?
     /// `adding`, `created` or `removing`.
@@ -53,6 +55,7 @@ extension VMFacts {
   ///
   /// - Parameter reply: The VM as the status reply wrote it.
   init(_ reply: Reply) {
+    id = reply.id ?? ""
     name = reply.name ?? ""
     adding = reply.lifecycle == "adding"
     steps = Set((reply.steps ?? []).compactMap(Step.init(rawValue:)))

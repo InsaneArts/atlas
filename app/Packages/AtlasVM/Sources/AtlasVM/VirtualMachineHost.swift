@@ -42,6 +42,9 @@ final class VirtualMachineHost: VMHost {
   /// Open its window, its input the person's, for its setup when `setup`.
   func openWindow(setup: Bool) async throws { try await machine.openWindow(setup: setup) }
 
+  /// Draw where its setup stands in its setup window's guide.
+  func guide(_ guide: SetupGuide) async -> Bool { await machine.guide(guide) }
+
   /// Close its window.
   func closeWindow() async throws { await machine.closeWindow() }
 

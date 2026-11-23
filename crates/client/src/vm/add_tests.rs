@@ -142,6 +142,13 @@ struct Vm {
     claims: BTreeSet<String>,
     /// Whether Atlas VM shows the administrator in a setup window.
     shows_admin: bool,
+    /// Whether Atlas VM draws a guide beside a setup window's VM, and
+    /// what each guide it was told said, naming the window it was for.
+    guides: bool,
+    guided: Vec<(Token, Guide)>,
+    /// The keyboard layout the guest says it types with, which the add never
+    /// passes on.
+    layout: Option<&'static str>,
     /// The administrator's password, kept by Atlas VM alone, and what its
     /// setup window shows of it.
     admin_password: &'static str,
@@ -200,6 +207,9 @@ impl Vm {
             carried: 0,
             claims: BTreeSet::new(),
             shows_admin: true,
+            guides: true,
+            guided: Vec::new(),
+            layout: None,
             admin_password: "kept-by-atlas-vm-alone",
             shown: None,
             guest_run: Token::new(),
@@ -230,6 +240,7 @@ impl Vm {
             "permissions": {"screenCapture": self.recording, "accessibility": self.accessibility},
             "capture": if self.recording { json!({}) } else { json!({"held": RECORDING_HELD}) },
             "input": {"held": (!self.accessibility).then_some(ACCESSIBILITY_HELD)},
+            "keyboard": {"layout": self.layout},
             "stop": {"state": self.guest_stop, "why": self.guest_why,
                 "epoch": {"run": self.guest_run, "stops": self.guest_stops}},
         })
@@ -657,6 +668,9 @@ impl Means for World {
                 if vm.shows_admin {
                     capabilities.push("window-setup");
                 }
+                if vm.guides {
+                    capabilities.push("guide");
+                }
                 reply(json!({"ok": true, "op": "hello", "hello": {
                     "version": 1, "capabilities": capabilities,
                 }}))
@@ -680,6 +694,13 @@ impl Means for World {
                         ("void".to_owned(), Some(voided))
                     });
                 vm.outcome("void", change)
+            }
+            Operation::Guide { window, guide } => {
+                drop(vm);
+                let mut vm = self.vm.borrow_mut();
+                vm.guided.push((window.clone(), guide.clone()));
+                vm.events.push("guide");
+                reply(json!({"ok": true, "op": "guide", "incarnation": vm.incarnation()}))
             }
             other => panic!("an add never reads {other:?}"),
         })
@@ -1147,6 +1168,7 @@ fn a_guest_not_closed_is_closed_again_without_its_secret_before_atlas_vm_is_told
             "closed",
             "window-on",
             "posture",
+            "guide",
             "window-off",
             "posture",
             "resumed"
@@ -1443,6 +1465,111 @@ fn the_add_waits_for_both_permissions_through_a_guest_restart() {
     assert!(
         setup.recording && !setup.accessibility,
         "what the guest allowed was kept as it said it: {setup:?}"
+    );
+}
+
+#[test]
+fn the_setup_windows_guide_is_told_each_change_through_the_restart_and_both_allowed_before_its_input_goes()
+ {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.recording = false;
+        vm.accessibility = false;
+        vm.looks = VecDeque::from([
+            Look::Says {
+                recording: false,
+                accessibility: false,
+            },
+            Look::Says {
+                recording: false,
+                accessibility: false,
+            },
+            Look::Restarting,
+            Look::Restarting,
+            Look::Says {
+                recording: true,
+                accessibility: false,
+            },
+            Look::Says {
+                recording: true,
+                accessibility: true,
+            },
+        ]);
+    }
+
+    let (added, said) = world.add(Some("work"), Kill::Never);
+
+    added.unwrap();
+    let window = kept_window_on(&world).change;
+    let vm = world.vm.borrow();
+    let stood: Vec<(bool, bool, bool)> = vm
+        .guided
+        .iter()
+        .map(|(_, guide)| (guide.recording, guide.accessibility, guide.restarting))
+        .collect();
+    assert_eq!(
+        stood,
+        [
+            (false, false, false),
+            (false, false, true),
+            (true, false, false),
+            (true, true, false),
+        ],
+        "told once at each change, the quiet after Screen Recording as its restart"
+    );
+    assert!(
+        vm.guided.iter().all(|(named, _)| *named == window),
+        "each names the add's own window-on"
+    );
+    let last = vm.events.iter().rposition(|event| *event == "guide");
+    let off = vm.events.iter().position(|event| *event == "window-off");
+    assert!(last.is_some() && last < off, "{:?}", vm.events);
+    let restarting: Vec<&String> = said
+        .iter()
+        .filter(|line| line.starts_with("Atlas is restarting in the VM"))
+        .collect();
+    assert_eq!(restarting.len(), 1, "said once, as it began: {said:?}");
+}
+
+#[test]
+fn an_atlas_vm_that_draws_no_guide_is_told_none_and_the_add_goes_on() {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.guides = false;
+        vm.recording = false;
+        vm.looks = VecDeque::from([
+            Look::Restarting,
+            Look::Says {
+                recording: true,
+                accessibility: true,
+            },
+        ]);
+    }
+
+    let (added, _said) = world.add(Some("work"), Kill::Never);
+
+    assert_eq!(added.unwrap()["setup"], "done");
+    assert!(world.vm.borrow().guided.is_empty());
+    added_once(&world);
+}
+
+#[test]
+fn a_keyboard_layout_the_guest_says_reaches_nothing_the_add_tells_atlas_vm() {
+    let world = World::new();
+    world.vm.borrow_mut().layout = Some("com.apple.keylayout.French");
+
+    let (added, said) = world.add(Some("work"), Kill::Never);
+
+    added.unwrap();
+    let vm = world.vm.borrow();
+    assert!(!vm.guided.is_empty(), "the guide was told");
+    let told = format!("{:?}", vm.guided);
+    assert!(!told.contains("keylayout"), "{told}");
+    assert!(
+        said.iter().all(|line| !line.contains("keylayout")),
+        "{said:?}"
     );
 }
 
@@ -1925,6 +2052,13 @@ fn the_setup_window_is_asked_as_one_and_no_line_or_reply_of_the_add_names_a_pass
         assert!(!line.contains(canary), "{line}");
         assert!(!line.to_lowercase().contains("password"), "{line}");
         assert!(!line.contains("atlas-admin"), "{line}");
+    }
+    for (_, guide) in &world.vm.borrow().guided {
+        let told = format!("{guide:?}");
+        assert!(
+            !told.contains(canary) && !told.contains("atlas-admin"),
+            "{told}"
+        );
     }
     added_once(&world);
 }

@@ -70,28 +70,32 @@ async fn a_fresh_guest_is_asked_for_accessibility_only_after_the_restart_that_ta
 
     // Screen Recording granted, its daemon started again to take it.
     let after = Fake::recording();
-    let asked = watched_for(&after, &record, Duration::from_secs(1)).await;
+    let asked = watched_for(&after, &record, Duration::ZERO).await;
     let prompted = after.did();
     let fresh = Fake::recording();
     let opened = watched_for(&fresh, &Record::at("/nonexistent/a.json"), LOOK).await;
 
-    assert!(!asked, "it waits for the person after asking");
-    assert_eq!(prompted, ["request"], "macOS's prompt at once");
+    assert!(asked, "the rest is the person's, at once");
+    assert_eq!(
+        prompted,
+        ["request", "settings"],
+        "macOS's prompt and its page at once"
+    );
     assert!(record.asked(), "kept asked before it asked");
     assert!(opened && fresh.did().is_empty(), "nothing asked unkept");
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_guest_is_asked_for_accessibility_once_and_its_page_opened_once() {
+async fn a_guest_is_asked_for_accessibility_once_and_its_page_opened_with_the_prompt() {
     let (_folder, record) = record();
     let first = Fake::recording();
 
-    let ended = watched_for(&first, &record, LOOK * (SETTINGS_AFTER + 1)).await;
+    let ended = watched_for(&first, &record, Duration::ZERO).await;
     // A later daemon of the same guest, still not allowed it.
     let later = Fake::recording();
     let again = watched_for(&later, &record, LOOK).await;
 
-    assert!(ended, "it ends once its page is opened");
+    assert!(ended, "no wait between the prompt and its page");
     assert_eq!(first.did(), ["request", "settings"]);
     assert!(again, "it ends at once");
     assert!(
@@ -108,20 +112,11 @@ async fn a_guest_allowed_accessibility_is_never_asked() {
     guest.trusted.store(true, SeqCst);
     let before = Fake::default();
     before.trusted.store(true, SeqCst);
-    let asking = Fake::recording();
 
     let ended = watched_for(&guest, &record, Duration::from_secs(1)).await;
     let waited = watched_for(&before, &record, Duration::from_secs(1)).await;
-    let (_other, allowing) = self::record();
-    let watching = watch(&asking, &allowing);
-    tokio::pin!(watching);
-    let first = tokio::time::timeout(LOOK, &mut watching).await;
-    asking.trusted.store(true, SeqCst);
-    let allowed = tokio::time::timeout(LOOK * 2, &mut watching).await;
 
     assert!(ended && waited);
     assert!(guest.did().is_empty() && before.did().is_empty());
     assert!(!record.asked(), "nothing kept for a guest never asked");
-    assert!(first.is_err() && allowed.is_ok(), "it ends once allowed");
-    assert_eq!(asking.did(), ["request"], "no page once allowed");
 }
