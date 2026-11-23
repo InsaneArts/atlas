@@ -22,11 +22,13 @@
     }
 
     /// The states that make screens longest beyond the samples: the account form with its working line, the
-    /// longest a problem with a long name makes it, and the VM's screens with a long reason their add failed.
+    /// longest a problem with a long name makes it, and the VM's screens with a long reason their add failed: a refusal
+    /// with what to do next, longer than the 270 characters the window adds what to do next within.
     private static var longest: [PreviewState<OnboardingState>] {
       let reason =
-        "Atlas couldn’t make the VM: Atlas VM did not take the VM’s create: this Mac needs 70 GB free to make a VM, "
-        + "and the restore image could not be kept beside the VMs."
+        "Atlas couldn’t make the VM: the station's key was made by Atlas at another path, so this Atlas cannot use "
+        + "it and no VM is made. Run Atlas from where it was when its first VM was added, or remove every VM first. "
+        + "Open Atlas from where it was when its first VM was added. Try again."
       var download = PreviewStates.onboardingVMStopped
       var install = PreviewStates.onboardingVMFailed
       var allow = PreviewStates.onboardingVMAllow

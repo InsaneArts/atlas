@@ -22,6 +22,13 @@ struct VMFactsTests {
     #expect(VMAdd.of(nil, runningHere: false, failedHere: "Not allowed.") == .failed("Not allowed."))
   }
 
+  @Test("an add that failed with no words it could read takes the record's reason, else fails with none")
+  func anUnreadFailureTakesTheRecordsReason() throws {
+    let failed = try #require(try onVM(vm(adderRunning: false, failure: "The VM's disk could not be made.")).vm)
+    #expect(VMAdd.of(failed, runningHere: false, failedHere: "") == .failed("The VM's disk could not be made."))
+    #expect(VMAdd.of(nil, runningHere: false, failedHere: "") == .failed(""), "Try Again still shows")
+  }
+
   @Test("the download's share is its bytes received of the whole")
   func theDownloadsShare() throws {
     let downloading = try #require(try onVM(vm(progress: "downloading")).vm)

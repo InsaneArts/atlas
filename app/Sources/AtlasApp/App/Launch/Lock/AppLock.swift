@@ -2,7 +2,8 @@ import Darwin
 import Foundation
 
 /// The one running Atlas app of this account: a lock held for as long as the app runs, and a record beside it naming
-/// the app's process, so updates and removal find it with no service running.
+/// the app's process and the file it runs, so updates and removal find it with no service running, and an app
+/// started after an update finds the one from before it.
 nonisolated enum AppLock {
   /// The person's Atlas folder.
   static var folder: URL {
@@ -14,12 +15,22 @@ nonisolated enum AppLock {
   /// leaves the lock to the app started for it.
   static let handover: TimeInterval = 10
 
+  /// How long an older app asked to quit has to do so, in seconds, before it is ended: long enough to give its
+  /// control back.
+  static let leaving: TimeInterval = 5
+
+  /// How long an older app ended has to let go of the lock, in seconds.
+  static let ending: TimeInterval = 5
+
   /// Takes the lock for this app for as long as it runs, and records its process; false while another app holds it
-  /// past `waiting` seconds, or when it can't be recorded.
+  /// past `waiting` seconds, or when it can't be recorded. An older build holding it, one an update replaced, is
+  /// asked to quit, then ended, and this app takes its place, however short `waiting` is.
   ///
-  /// - Parameter waiting: How long to wait for another app to leave.
+  /// - Parameters:
+  ///   - executable: The file this app runs, as it started; nil when it could not be read.
+  ///   - waiting: How long to wait for another app to leave.
   /// - Returns: Whether this app is the one.
-  static func claim(waiting: TimeInterval = 0) -> Bool {
+  static func claim(running executable: ExecutableFile?, waiting: TimeInterval = 0) -> Bool {
     try? FileManager.default
       .createDirectory(
         at: folder,
@@ -28,9 +39,28 @@ nonisolated enum AppLock {
       )
     let lock = open(folder.appending(path: "app.lock").path, O_RDWR | O_CREAT | O_NOFOLLOW, 0o600)
     guard lock >= 0 else { return false }
-    let deadline = Date()
+    let path = folder.appending(path: "app.json")
+    var deadline = Date()
       .addingTimeInterval(waiting)
+    var asked: Date?
+    var ended = false
     while flock(lock, LOCK_EX | LOCK_NB) != 0 {
+      let record = (try? Data(contentsOf: path))
+        .flatMap(AppRecord.init)
+      if case .replaced(let older) = AppLockHolder.of(record, running: record?.isRunning == true, mine: executable) {
+        let now = Date()
+        if let asked {
+          if !ended, now >= asked.addingTimeInterval(leaving) {
+            ended = true
+            older.send(SIGKILL)
+          }
+        } else {
+          // Asked as the system asks an app to quit, so it gives its control back; ended once that wait passes.
+          asked = now
+          older.send(SIGTERM)
+          deadline = max(deadline, now.addingTimeInterval(leaving + ending))
+        }
+      }
       guard Date() < deadline else {
         close(lock)
         return false
@@ -39,14 +69,11 @@ nonisolated enum AppLock {
     }
     // Held open, and so locked, until the app exits. The record names this very process, its start included, so a
     // later process given the same number is never taken for it; one that can't be written leaves no app running.
-    guard let start = startTime() else {
+    guard let data = AppRecord.this(running: executable)?.data else {
       close(lock)
       return false
     }
-    let record: [String: Any] = ["pid": Int(getpid()), "start": [start.seconds, start.microseconds]]
-    let path = folder.appending(path: "app.json")
     do {
-      let data = try JSONSerialization.data(withJSONObject: record)
       try data.write(to: path, options: .atomic)
       try FileManager.default
         .setAttributes([.posixPermissions: 0o600], ofItemAtPath: path.path)
@@ -55,17 +82,5 @@ nonisolated enum AppLock {
       return false
     }
     return true
-  }
-
-  /// When this process started, as the kernel says.
-  ///
-  /// - Returns: Seconds and microseconds since 1970.
-  private static func startTime() -> (seconds: Int, microseconds: Int)? {
-    var info = kinfo_proc()
-    var size = MemoryLayout<kinfo_proc>.size
-    var name: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
-    guard sysctl(&name, 4, &info, &size, nil, 0) == 0 else { return nil }
-    let start = info.kp_proc.p_un.__p_starttime
-    return (Int(start.tv_sec), Int(start.tv_usec))
   }
 }

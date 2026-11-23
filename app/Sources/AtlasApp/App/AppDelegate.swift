@@ -6,6 +6,8 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
   /// Everything the running app built.
   let container: AppContainer
+  /// Whether the app was asked to leave for its replacement, so it is asked once.
+  private var leaving = false
 
   /// A delegate over the app's parts.
   ///
@@ -85,6 +87,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
   /// Standard input closed: the service is gone, so the app goes too.
   func parentClosed() {
+    NSApp.terminate(nil)
+  }
+
+  /// An update replaced the app, or the app started after it asks this one to quit: Atlas quits once, as from the
+  /// Dock, its control given back first and its windows left as they are, so the new app opens them again.
+  func leave() {
+    guard !leaving else { return }
+    leaving = true
     NSApp.terminate(nil)
   }
 

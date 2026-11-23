@@ -120,8 +120,9 @@ enum AtlasApp {
   }
 
   /// The app as its own process, attaching to the Atlas service beside it in its bundle and attaching again whenever
-  /// that service starts anew; it never quits because the service did. A second one finds the first running and
-  /// leaves.
+  /// that service starts anew; it never quits because the service did, unless an update replaced it. A second one
+  /// finds the first running and leaves, unless the first is the build from before an update, which it asks to quit
+  /// and replaces.
   ///
   /// - Parameters:
   ///   - configuration: What the app took from its environment.
@@ -134,7 +135,8 @@ enum AtlasApp {
     clock: any Clock<Duration>,
     executable: URL
   ) {
-    guard AppLock.claim(waiting: AppLock.handover) else { exit(0) }
+    let running = ExecutableFile.at(executable)
+    guard AppLock.claim(running: running, waiting: AppLock.handover) else { exit(0) }
     let connection = ServiceConnection()
     let app = NSApplication.shared
     DockIcon.settle(windowOpen: false)
@@ -155,11 +157,18 @@ enum AtlasApp {
         connection,
         service: service,
         settings: settings,
+        executable: running,
         received: { line in delegate.received(line) },
-        ended: { await delegate.serviceEnded() }
+        ended: { await delegate.serviceEnded() },
+        replaced: { delegate.leave() }
       )
     }
-    withExtendedLifetime(delegate) { app.run() }
+    // SIGTERM, as the app started after an update asks this one, quits as the Dock's Quit does, control given back.
+    signal(SIGTERM, SIG_IGN)
+    let terminated = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    terminated.setEventHandler { MainActor.assumeIsolated { delegate.leave() } }
+    terminated.resume()
+    withExtendedLifetime((delegate, terminated)) { app.run() }
   }
 
   #if DEBUG

@@ -2,6 +2,7 @@ import AsyncSupportTesting
 import AtlasCommands
 import AtlasCommandsTesting
 import AtlasOnboarding
+import AtlasService
 import AtlasUI
 import Foundation
 import Testing
@@ -39,6 +40,13 @@ private let setUp = """
    "helper": {"exists": true, "uid": 502, "name": "atlas", "paired": true, "answering": true, "hidden": true,
               "permissions": {"screenCapture": true, "accessibility": true}}}
   """
+
+/// What `atlas desktop add vm` said on the person's run: a progress line, then its refusal.
+private let identityRefusal =
+  #"{"progress":"Asking you in Atlas.app to allow adding the VM “vm”."}"# + "\n"
+  + #"{"code":"identity","error":"The station's key was made by Atlas at another path, so this Atlas cannot use "#
+  + #"it and no VM is made. Run Atlas from where it was when its first VM was added, or remove every VM first.","#
+  + #""next":"Open Atlas from where it was when its first VM was added.","ok":false,"uncertain":false}"# + "\n"
 
 @Suite("OnboardingController desktop")
 struct OnboardingControllerDesktopTests {
@@ -175,5 +183,52 @@ struct OnboardingControllerDesktopTests {
       #expect(commands.ran.contains(Action.openMenuBar.arguments))
       #expect(controller.closeRequested)
     }
+  }
+
+  @Test("a refused add shows its error's words and what to do next, never its JSON or its progress")
+  func aRefusedAddShowsItsWords() async throws {
+    let commands = ScriptedCommands(["onboarding status": freshWithRoom, "desktop add": identityRefusal])
+    let controller = OnboardingController.scripted(commands)
+    try await controller.whileOpen { _ in
+      try await controller.untilLoaded()
+      controller.send(.begin)
+      controller.send(.pickDesktop(.vm))
+      controller.send(.continueDesktop)
+      try await settle("the add never ended") { controller.snapshot.addFailure != nil }
+      let problem = try #require(OnboardingPresenter.vmProblem(controller.snapshot))
+      #expect(
+        problem
+          == "Atlas couldn’t make the VM: the station's key was made by Atlas at another path, so this Atlas cannot "
+          + "use it and no VM is made. Run Atlas from where it was when its first VM was added, or remove every VM "
+          + "first. Open Atlas from where it was when its first VM was added."
+      )
+      #expect(!problem.contains("{") && !problem.contains("progress"))
+      #expect(controller.state.footer.next?.event == .retryAdding)
+    }
+  }
+
+  @Test("an add whose output can't be read says Atlas couldn't make the VM, with Try Again")
+  func anUnreadAddSaysItCouldNotMakeTheVM() async throws {
+    let progress = #"{"progress":"Asking you in Atlas.app to allow adding the VM “vm”."}"#
+    let commands = ScriptedCommands(["onboarding status": freshWithRoom, "desktop add": progress])
+    let controller = OnboardingController.scripted(commands)
+    try await controller.whileOpen { _ in
+      try await controller.untilLoaded()
+      controller.send(.begin)
+      controller.send(.pickDesktop(.vm))
+      controller.send(.continueDesktop)
+      try await settle("the add never ended") { controller.snapshot.addFailure != nil }
+      #expect(OnboardingPresenter.vmProblem(controller.snapshot) == "Atlas couldn’t make the VM.")
+      #expect(controller.state.footer.next?.event == .retryAdding)
+    }
+  }
+
+  @Test("what to do next is left out when the line has no room for it")
+  func nextIsLeftOutWithoutRoom() {
+    let error = String(repeating: "The VM could not be made here. ", count: 7) + "It stopped."
+    let outcome = Outcome(ok: false, reply: Data("{}".utf8), message: error, next: "Free some space.")
+    #expect(OnboardingWords.addReason(outcome) == error)
+    let short = Outcome(ok: false, reply: Data("{}".utf8), message: "The disk is full.", next: "Free some space.")
+    #expect(OnboardingWords.addReason(short) == "The disk is full. Free some space.")
   }
 }

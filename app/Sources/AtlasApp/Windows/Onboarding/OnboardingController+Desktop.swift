@@ -35,7 +35,8 @@ extension OnboardingController {
       adding = nil
       guard !closed, !Task.isCancelled else { return }
       snapshot.addingHere = false
-      if !outcome.ok { snapshot.addFailure = outcome.message }
+      // Its error's words, never its output: an add that said none Atlas could read fails with the window's line.
+      if !outcome.ok { snapshot.addFailure = OnboardingWords.addReason(outcome) }
       // Once added, the VM is no longer one being added: the window follows it by the name the add gave it.
       if outcome.ok, snapshot.choices.adding {
         snapshot.choices.added = outcome.decode(DesktopAdded.self)?.name ?? name ?? snapshot.vm?.name
