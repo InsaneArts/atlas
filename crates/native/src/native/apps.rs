@@ -74,6 +74,21 @@ pub fn name(pid: i64) -> Option<String> {
     })
 }
 
+/// Ask every running app whose bundle identifier is `bundle` to quit, as
+/// its own Quit does: how many were asked. An app may take a moment to go,
+/// or refuse, and none is ever ended by force. Called on worker threads, so
+/// it drains its own autorelease pool.
+pub fn quit(bundle: &str) -> usize {
+    objc2::rc::autoreleasepool(|_| {
+        let bundle = objc2_foundation::NSString::from_str(bundle);
+        NSRunningApplication::runningApplicationsWithBundleIdentifier(&bundle)
+            .iter()
+            .filter(|app| app.processIdentifier() > 0)
+            .filter(|app| app.terminate())
+            .count()
+    })
+}
+
 fn bundle_id_with(pid: i64, lookup: impl FnOnce(libc::pid_t) -> Option<String>) -> Option<String> {
     let pid = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0)?;
     lookup(pid)

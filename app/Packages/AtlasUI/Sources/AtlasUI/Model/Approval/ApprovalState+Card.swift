@@ -1,7 +1,8 @@
 extension ApprovalState {
   /// The alert the window draws: what is asked as its title, who asked and what it means as its message, Allow and
   /// Don't Allow as its buttons, and where the answer stands in place. A destructive request asks as a destructive
-  /// alert does, Don't Allow its default. Once nothing is left to answer, its one way out closes the window.
+  /// alert does, Don't Allow its default. Once nothing is left to answer, its one way out closes the window. An
+  /// allowed add never shows as done (``showsAnswer``): its card stays as while the answer was kept.
   public var card: AlertCardState<ApprovalChoice> {
     switch phase {
     case .loading:
@@ -13,25 +14,9 @@ extension ApprovalState {
     case .asking:
       asked
     case .answering(let choice):
-      AlertCardState(
-        title: asked.title,
-        message: asked.message,
-        buttons: asked.buttons,
-        phase: .running(label: choice == .allow ? "Allowing…" : "Not Allowing…")
-      )
+      keeping(choice)
     case .answered(let allowed):
-      AlertCardState(
-        title: asked.title,
-        message: asked.message,
-        buttons: asked.buttons.map { button in
-          button.id == .refuse ? AlertCardButton(id: .close, title: button.title, role: button.role) : button
-        },
-        phase: .done(
-          title: allowed ? "Allowed" : "Not allowed",
-          message: allowed ? goingOn : "Nothing changes.",
-          button: "Done"
-        )
-      )
+      showsAnswer ? kept(allowed: allowed) : keeping(.allow)
     case .answeredEarlier(let answer):
       AlertCardState(
         title: asked.title,
@@ -52,6 +37,46 @@ extension ApprovalState {
         phase: .refused(message: reason)
       )
     }
+  }
+
+  /// Whether the answer just kept shows, with its check and Done, for a moment before the window closes: every kept
+  /// answer but an allowed add. Allowing an add only begins it, and making the VM takes long after, so a check and
+  /// Done here would read as the VM made; its window closes at once, and where the add was asked says how far it is.
+  public var showsAnswer: Bool {
+    guard case .answered(let allowed) = phase else { return false }
+    return !(allowed && operation == .add)
+  }
+
+  /// The alert while the answer `choice` is kept: its buttons wait, the one that answers holding a spinner.
+  ///
+  /// - Parameter choice: The answer being kept.
+  /// - Returns: The alert.
+  private func keeping(_ choice: ApprovalChoice) -> AlertCardState<ApprovalChoice> {
+    AlertCardState(
+      title: asked.title,
+      message: asked.message,
+      buttons: asked.buttons,
+      phase: .running(label: choice == .allow ? "Allowing…" : "Not Allowing…")
+    )
+  }
+
+  /// The alert once an answer is kept: what was answered and what follows, with one Done that closes the window.
+  ///
+  /// - Parameter allowed: Whether the person allowed it.
+  /// - Returns: The alert.
+  private func kept(allowed: Bool) -> AlertCardState<ApprovalChoice> {
+    AlertCardState(
+      title: asked.title,
+      message: asked.message,
+      buttons: asked.buttons.map { button in
+        button.id == .refuse ? AlertCardButton(id: .close, title: button.title, role: button.role) : button
+      },
+      phase: .done(
+        title: allowed ? "Allowed" : "Not allowed",
+        message: allowed ? goingOn : "Nothing changes.",
+        button: "Done"
+      )
+    )
   }
 
   /// What an answer given before the window opened again says.
@@ -138,7 +163,7 @@ extension ApprovalState {
     ]
   }
 
-  /// What happens next once allowed.
+  /// What happens next once allowed, under "Allowed". An allowed add never shows its line: its window closes at once.
   private var goingOn: String {
     switch operation {
     case .add, nil: "Atlas goes on adding “\(desktop)”."

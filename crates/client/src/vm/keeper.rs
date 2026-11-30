@@ -136,6 +136,11 @@ pub fn label(vm: &DesktopId) -> String {
 ///
 /// Fails when no keeper of the VM keeps one, or it is not this account's.
 pub fn resume_capability(vm: &DesktopId) -> Result<String> {
+    // A test's Atlas keeps its station in the test's own folder.
+    #[cfg(any(test, feature = "test-support"))]
+    if let Some(home) = crate::station::test_home() {
+        return resume_capability_in(&home, vm);
+    }
     resume_capability_in(&atlas_core::config::home()?, vm)
 }
 

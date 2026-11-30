@@ -22,23 +22,46 @@ extension OnboardingPresenter {
     )
   }
 
-  /// The download: how much of macOS is down, held in grey with why once the add stopped or failed.
+  /// The download: how much of macOS is down, held in grey with why once the add stopped or failed. While the add goes
+  /// on, the line under the meter always says something (``downloadCaption(_:)``), so the meter never sits empty
+  /// without words.
   ///
   /// - Parameter snapshot: What the controller holds.
   /// - Returns: The download's screen.
   static func vmDownload(_ snapshot: OnboardingSnapshot) -> OnboardingVMDownloadScreenState {
-    let progress = snapshot.vm?.progress
     let problem = vmProblem(snapshot)
     return OnboardingVMDownloadScreenState(
-      fraction: progress?.downloaded,
-      amount: OnboardingWords.downloaded(progress),
+      fraction: snapshot.vm?.progress?.downloaded,
+      caption: problem == nil ? downloadCaption(snapshot) : OnboardingWords.downloaded(snapshot.vm?.progress),
       isHeld: problem != nil,
       problem: problem
     )
   }
 
-  /// Making the VM: its four steps as the add has done them, how much of macOS is installed while it goes on, with
-  /// why it is held.
+  /// What the line under the download's meter says while the add goes on: that Atlas waits for the person's answer
+  /// until the add this window asked for has left the approval window; then how much is down of the whole; and before
+  /// any is, what Atlas does, as Atlas VM says it.
+  ///
+  /// - Parameter snapshot: What the controller holds.
+  /// - Returns: The line.
+  static func downloadCaption(_ snapshot: OnboardingSnapshot) -> String {
+    if let waiting = vmWaiting(snapshot) { return waiting }
+    let progress = snapshot.vm?.progress
+    return OnboardingWords.downloaded(progress) ?? OnboardingWords.beforeDownload(progress?.phase)
+  }
+
+  /// What Atlas waits for before the add goes on, said in one line on each of the VM's screens: the person's answer in
+  /// the approval window, from this window asking for the add, or asking it to go on, until that add has left the
+  /// approval window. Nil while it waits for nothing.
+  ///
+  /// - Parameter snapshot: What the controller holds.
+  /// - Returns: The line, or nil.
+  static func vmWaiting(_ snapshot: OnboardingSnapshot) -> String? {
+    snapshot.awaitsAnswer ? OnboardingWords.vmAwaitingAnswer : nil
+  }
+
+  /// Making the VM: its four steps as the add has done them, how much of macOS is installed while it goes on, what
+  /// Atlas waits for once the add is asked again, and why it is held.
   ///
   /// - Parameter snapshot: What the controller holds.
   /// - Returns: The install's screen.
@@ -47,19 +70,35 @@ extension OnboardingPresenter {
     return OnboardingVMInstallScreenState(
       steps: (snapshot.vm ?? VMFacts()).makingSteps.map(\.stepState),
       installed: problem == nil ? snapshot.vm?.progress?.installed : nil,
+      waiting: vmWaiting(snapshot),
       problem: problem
     )
   }
 
-  /// The permissions in the VM's window, as the guest says it allows them, with why the add is held.
+  /// The permissions in the VM's window, as the guest says it allows them, what their ticks do not say of that window
+  /// meanwhile (``vmInWindow(_:)``), and why the add is held.
   ///
   /// - Parameter snapshot: What the controller holds.
   /// - Returns: The allow screen.
   static func vmAllow(_ snapshot: OnboardingSnapshot) -> OnboardingVMAllowScreenState {
-    OnboardingVMAllowScreenState(
-      steps: (snapshot.vm ?? VMFacts()).allowSteps.map(\.stepState),
+    let vm = snapshot.vm ?? VMFacts()
+    return OnboardingVMAllowScreenState(
+      steps: vm.allowSteps.map(\.stepState),
+      // Asked to go on from here, nothing happens in the VM's window until the person answers: that comes first.
+      asking: vmWaiting(snapshot) ?? vmInWindow(vm),
       problem: vmProblem(snapshot)
     )
+  }
+
+  /// What the two permissions' ticks do not say of the VM's window, so the screen never sits on two ticks with nothing
+  /// said: what macOS asks once more there, else that Atlas is checking the VM's screen once both are on; nil while
+  /// neither.
+  ///
+  /// - Parameter vm: The VM's facts.
+  /// - Returns: The line, or nil.
+  static func vmInWindow(_ vm: VMFacts) -> String? {
+    if vm.asksAgain { return OnboardingWords.vmAsksAgain }
+    return vm.checksScreen ? OnboardingWords.vmChecksScreen : nil
   }
 
   /// Why the VM's add is held: its process ended, or it failed and why; nil while it goes on.

@@ -46,7 +46,7 @@ struct OnboardingPresenterDesktopTests {
       OnboardingPresenter.vmDownload(stopped)
         == .init(
           fraction: 12.4 / 25.6,
-          amount: "12.4 GB of 25.6 GB",
+          caption: "12.4 GB of 25.6 GB",
           isHeld: true,
           problem: "Setting up the VM stopped."
         )

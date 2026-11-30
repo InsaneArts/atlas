@@ -104,6 +104,8 @@ fn each_operation_is_asked_as_atlas_vm_reads_it() {
                     recording: true,
                     accessibility: false,
                     restarting: false,
+                    asking: false,
+                    checking: false,
                 },
             },
             json!({"op": "guide", "window": change,
@@ -117,6 +119,8 @@ fn each_operation_is_asked_as_atlas_vm_reads_it() {
                     recording: false,
                     accessibility: false,
                     restarting: true,
+                    asking: false,
+                    checking: false,
                 },
             },
             json!({"op": "guide", "window": change,
@@ -313,6 +317,8 @@ fn a_guide_is_no_change_so_it_is_asked_as_a_read_and_never_kept() {
             recording: false,
             accessibility: false,
             restarting: false,
+            asking: false,
+            checking: false,
         },
     };
 
@@ -328,6 +334,8 @@ fn a_guide_says_its_steps_and_restart_alone_and_nothing_of_the_guests_keyboard()
             recording: true,
             accessibility: true,
             restarting: false,
+            asking: false,
+            checking: false,
         },
     };
 
@@ -341,4 +349,29 @@ fn a_guide_says_its_steps_and_restart_alone_and_nothing_of_the_guests_keyboard()
         .collect();
     keys.sort_unstable();
     assert_eq!(keys, ["op", "restarting", "steps", "window"]);
+}
+
+#[test]
+fn a_guide_says_macos_asks_once_more_and_that_the_guest_is_checking_only_while_each_holds() {
+    let told = |asking, checking| {
+        Operation::Guide {
+            window: Token::new(),
+            guide: Guide {
+                recording: true,
+                accessibility: true,
+                restarting: false,
+                asking,
+                checking,
+            },
+        }
+        .request()
+    };
+
+    assert_eq!(told(true, false)["asking"], true);
+    assert_eq!(told(false, true)["checking"], true);
+    let plain = told(false, false);
+    assert!(
+        plain.get("asking").is_none() && plain.get("checking").is_none(),
+        "a guide with nothing asked or checked reads as it did before: {plain}"
+    );
 }

@@ -205,6 +205,11 @@ fn with_vm_report(mut status: Value, ready: bool) -> Value {
     if let Some(being_made) = crate::client::under_way(&name, &status["station"]["unresolved"]) {
         warnings.push(json!(being_made));
     }
+    warnings.extend(
+        vm_screen_warnings(&name, &status)
+            .into_iter()
+            .map(Value::from),
+    );
     status["ready"] = json!(ready);
     status["canObserve"] = json!(observe);
     status["capabilities"] = json!({
@@ -218,6 +223,31 @@ fn with_vm_report(mut status: Value, ready: bool) -> Value {
     status["nextSteps"] = json!(next_steps);
     status["warnings"] = json!(warnings);
     status
+}
+
+/// What the guest of the VM `name`, whose status is `status`, says of its
+/// screen that a picture of it would not: an alert of macOS's open over it,
+/// which only the person answers, and a display asleep. Nothing from a
+/// guest that does not say, or is not proven.
+fn vm_screen_warnings(name: &str, status: &Value) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if status["ok"] != true || status["proven"] != true {
+        return warnings;
+    }
+    let guest = &status["guest"];
+    if guest["permissions"]["asking"] == true {
+        warnings.push(format!(
+            "macOS is asking something in {name}, in an alert over part of its screen. Ask the \
+             person to open {name}'s window with atlas desktop maintain {name} and answer it \
+             there; never answer it for them."
+        ));
+    }
+    if guest["display"]["asleep"] == true {
+        warnings.push(format!(
+            "{name}'s display is asleep. Atlas wakes it before a picture."
+        ));
+    }
+    warnings
 }
 
 /// Doctor's word on native dialogs on the VM `name` before its record is

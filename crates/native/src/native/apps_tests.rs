@@ -45,3 +45,8 @@ fn invalid_process_ids_never_reach_the_bundle_id_lookup() {
         assert_eq!(bundle_id_with(pid, |_| panic!("looked up {pid}")), None);
     }
 }
+
+#[test]
+fn asking_an_app_that_is_not_running_to_quit_asks_none() {
+    assert_eq!(quit("com.example.atlas.no-such-app"), 0);
+}

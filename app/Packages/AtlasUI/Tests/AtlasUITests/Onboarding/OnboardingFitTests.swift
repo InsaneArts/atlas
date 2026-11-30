@@ -33,7 +33,7 @@
       var install = PreviewStates.onboardingVMFailed
       var allow = PreviewStates.onboardingVMAllow
       download.content = .screen(
-        .vmDownload(.init(fraction: 0.5, amount: "12.4 GB of 25.6 GB", isHeld: true, problem: reason))
+        .vmDownload(.init(fraction: 0.5, caption: "12.4 GB of 25.6 GB", isHeld: true, problem: reason))
       )
       install.content = .screen(.vmInstall(.init(steps: [.current, .waiting, .waiting, .waiting], problem: reason)))
       allow.content = .screen(.vmAllow(.init(steps: [.done, .current], problem: reason)))

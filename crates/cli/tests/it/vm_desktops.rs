@@ -29,7 +29,7 @@ fn on_the_vm(path: &Path, home: &Path, command: &str) -> Value {
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("HOME", home)
-            .env(atlas_client::host_session::desktops::TEST_HOME, home)
+            .env(atlas_client::station::TEST_HOME, home)
             .env("ATLAS_JSON", "1")
             .args([
                 "--config",

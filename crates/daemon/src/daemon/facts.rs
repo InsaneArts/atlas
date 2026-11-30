@@ -160,8 +160,11 @@ pub(super) const CAPTURE_HELD: &str = "Allow Atlas in Privacy & Security, Screen
 /// which permissions, in which boot of which machine, and what it declares
 /// (`declared`), never the hidden login's capabilities; whether agents are
 /// admitted now, apart from the Stop its disk keeps, and why their pictures
-/// wait; and what work may still run there. What the station proves it by
-/// is all here, beside its proof.
+/// wait; what its screen shows that a picture would not say, a display
+/// asleep, an alert of macOS's open (`permissions.asking`), its first
+/// setup settled and whether macOS asks in the alert that setup's picture
+/// raised (`setup`); and what work may still run there. What the station
+/// proves it by is all here, beside its proof.
 pub(super) fn machine_hello(
     manager: &str,
     declared: &atlas_session::compatibility::Declared,
@@ -177,17 +180,21 @@ pub(super) fn machine_hello(
     } else {
         json!({"held": CAPTURE_HELD})
     };
+    let mut display = display();
+    display["asleep"] = json!(itself.showing.asleep);
     json!({
         "ok": true,
         "op": "hello",
         "user": user(),
         "session": {"managerName": manager, "onConsole": console_state()},
-        "display": display(),
+        "display": display,
         "permissions": {
             "accessibility": accessibility(),
             "postEvents": objc2_core_graphics::CGPreflightPostEventAccess(),
             "screenCapture": itself.recording,
+            "asking": itself.showing.alert,
         },
+        "setup": {"settled": itself.showing.settled, "asking": itself.showing.asking},
         "capture": capture,
         "machine": {"mode": "machine", "boot": itself.boot, "virtual": itself.virtual_machine},
         "system": itself.system,
@@ -219,7 +226,7 @@ pub(super) fn machine_hello(
 /// What a machine desktop's daemon says of the machine it runs on and of
 /// itself: the boot, whether the machine is a virtual one, each none when
 /// it cannot be told, its macOS, the digest of the executable it started
-/// from, and whether it may record its screen.
+/// from, whether it may record its screen, and what that screen shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Itself {
     pub(super) boot: Option<String>,
@@ -227,18 +234,33 @@ pub(super) struct Itself {
     pub(super) system: atlas_core::process::System,
     pub(super) build: Option<String>,
     pub(super) recording: bool,
+    pub(super) showing: Showing,
+}
+
+/// What a machine desktop's screen shows that a picture of it would not
+/// say: whether its display is asleep; whether macOS is asking the person
+/// something in an alert of its own, whoever raised it (`alert`); whether
+/// its first setup is settled, its desktop left empty; and whether macOS
+/// asks in the alert that setup's own picture raised (`asking`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Showing {
+    pub(super) asleep: bool,
+    pub(super) alert: bool,
+    pub(super) settled: bool,
+    pub(super) asking: bool,
 }
 
 impl Itself {
     /// As this daemon, started from `build`, finds itself now, `recording`
-    /// or not.
-    pub(super) fn now(build: Option<String>, recording: bool) -> Self {
+    /// or not, its screen `showing` this.
+    pub(super) fn now(build: Option<String>, recording: bool, showing: Showing) -> Self {
         Self {
             boot: atlas_core::process::boot().ok(),
             virtual_machine: atlas_core::process::in_virtual_machine(),
             system: atlas_core::process::System::now(),
             build,
             recording,
+            showing,
         }
     }
 }

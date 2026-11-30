@@ -222,13 +222,37 @@ fn what_the_guest_allows_in_the_setup_window_is_listed_from_the_adds_record() {
     });
     assert_eq!(
         allowed(&adding),
-        json!({"screenCapture": true, "accessibility": false})
+        json!({"screenCapture": true, "accessibility": false, "asking": false, "checking": false})
+    );
+
+    // Both on, the guest still checking its screen: never read as done.
+    adding.setup = Some(crate::vm::lifecycle::record::Setup {
+        recording: true,
+        accessibility: true,
+        checking: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        allowed(&adding),
+        json!({"screenCapture": true, "accessibility": true, "asking": false, "checking": true})
+    );
+
+    // Both on, and macOS asks once more: said until the add finds it done.
+    adding.setup = Some(crate::vm::lifecycle::record::Setup {
+        recording: true,
+        accessibility: true,
+        asking: true,
+        ..Default::default()
+    });
+    assert_eq!(
+        allowed(&adding),
+        json!({"screenCapture": true, "accessibility": true, "asking": true, "checking": false})
     );
 
     adding.done(Step::Allowed);
     assert_eq!(
         allowed(&adding),
-        json!({"screenCapture": true, "accessibility": true})
+        json!({"screenCapture": true, "accessibility": true, "asking": false, "checking": false})
     );
     assert_eq!(allowed(&record(State::Created)), Value::Null, "added");
 }

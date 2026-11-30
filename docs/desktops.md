@@ -66,11 +66,12 @@ Without `--name`, the VM is called `vm`, then `vm-2` and so on. Adding takes a w
 1. Atlas.app asks you to allow it. The request says which app asked and that Atlas downloads macOS from Apple, makes a VM and opens its window once. Allow it only if you asked for this.
 2. Atlas VM checks this Mac, downloads macOS, installs it and starts the VM, then puts Atlas in it. `atlas desktop list --json` shows the progress.
 3. The VM's window opens on your screen, with a guide beside the VM. In the VM, System Settings opens at each page by itself: turn on Atlas for **Screen & System Audio Recording**, then **Accessibility**. Atlas in the VM restarts once after the first, and the guide says so. If macOS asks for an administrator, click the Name field in the VM, then **Fill In** in the guide: Atlas VM types the name and password into the VM for you, and never presses Return. Only your press types it. **Show the password** shows them to type yourself, without spaces; they are shown nowhere else. `atlas --desktop work status` says what it waits for.
-4. Once both are allowed, the window stops taking your keyboard and mouse, and the add lets agents go on in the VM itself, under the same approval: "Setup is done. Agents can use the VM now."
+4. macOS asks once more in the VM, whether Atlas may record the screen without asking each time: click **Allow**. The guide says so while macOS asks, hides Fill In meanwhile, and the window stays open until you answered. If you click **Open System Settings** instead, nothing was allowed and macOS asks again a moment later; after that second time the setup goes on, and macOS asks again later, when an agent first takes a screenshot.
+5. Then Atlas in the VM asks System Settings and the prompts macOS left open to quit, so the VM's desktop is empty; one that stays is yours to close. The window stops taking your keyboard and mouse, and the add lets agents go on in the VM itself, under the same approval: "Setup is done. Agents can use the VM now."
 
-If you stopped agents meanwhile, or the VM's Atlas waits for your Resume for another reason, the add says instead: "Setup is done. Resume agents from the Atlas menu bar to let them use the VM." Then choose **Resume** in the Atlas menu bar. `atlas desktop list --json` says where the setup stands in `setup`: `waiting` for the permissions (and `waiting` names them), `resuming`, then `done`.
+If you stopped agents meanwhile, or the VM's Atlas waits for your Resume for another reason, the add says instead: "Setup is done. Resume agents from the Atlas menu bar to let them use the VM." Then choose **Resume** in the Atlas menu bar. `atlas desktop list --json` says where the setup stands in `setup`: `waiting` for the permissions (and `waiting` names them), `resuming`, then `done`. While it waits, `allowed` says which of the two permissions are on, and `allowed.asking` is true while macOS asks once more.
 
-If the add is cut short, run the same command again: it goes on from where it got, and a cut download resumes. If you close the VM's window before both permissions are allowed, the add stops; run it again to open the window again. The add waits for the permissions for about half an hour, then stops with the window open.
+If the add is cut short, run the same command again: it goes on from where it got, and a cut download resumes. If you close the VM's window before both permissions are allowed, the add stops; run it again to open the window again. The add waits for the permissions, and for your answer to what macOS asks, for about half an hour, then stops with the window open.
 
 Atlas.app's Resume is for the desktop it shows. When the new VM isn't the default, make it the default to resume it, then change the default back if you like. Agents that name no desktop use the default too.
 
@@ -81,6 +82,12 @@ Agents never use a VM until it is resumed there. A new VM is resumed by its add 
 ## Watch and control a VM
 
 A VM's live picture and control are for Atlas.app alone. With the VM as the shown desktop, Atlas.app's viewer shows it live, and **Take Control** gives you its keyboard and mouse, even while agents are stopped. Take Control is refused while an agent's command runs there. Other programs, agents among them, cannot read a VM's live picture or take control of it. Agents still take their own screenshots. `atlas --desktop work monitor --terminal` shows a VM in a terminal pane, without control, and stops when the VM's screen is not for agents to see, such as during maintenance.
+
+## A VM's display stays awake
+
+A VM's display never sleeps: a display asleep would give agents black pictures. Atlas sets a new VM never to sleep its display, itself or its disks, and its screen saver never to start by itself. Atlas in the VM also keeps the display awake while it runs, whatever the VM's settings say, and wakes it before a picture. If the display still doesn't wake, a screenshot fails and says so, never a black picture: open the VM's window with `atlas desktop maintain work` and click in it.
+
+If macOS asks something in a VM later, in an alert over its screen, `atlas --desktop work doctor` says so. Open the VM's window with `atlas desktop maintain work` and answer it yourself; agents never answer it for you.
 
 ## Sign in on a VM
 

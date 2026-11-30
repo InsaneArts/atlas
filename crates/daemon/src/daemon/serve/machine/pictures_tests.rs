@@ -1,4 +1,5 @@
 use super::*;
+use crate::daemon::awake::{ASLEEP, Display};
 use atlas_core::buffer::Buffer;
 use atlas_native::native::capture::RawShot;
 use atlas_session::{
@@ -900,4 +901,241 @@ fn without_epoch(stop: &Value) -> Value {
         assert!(stop.remove("epoch").is_some(), "its epoch is said");
     }
     stop
+}
+
+/// How long a test's display is waited for once told to wake.
+const WAKING: Duration = Duration::from_millis(200);
+
+#[tokio::test]
+async fn a_machines_daemon_holds_its_display_awake_and_wakes_it_as_it_starts_serving() {
+    static HELD: AtomicUsize = AtomicUsize::new(0);
+    static WOKEN: AtomicUsize = AtomicUsize::new(0);
+    let served = Served::seeing(records(), |daemon| {
+        daemon.screen.display = Display {
+            asleep: || false,
+            wake: || WOKEN.fetch_add(1, SeqCst) == 0,
+            hold: || HELD.fetch_add(1, SeqCst) == 0,
+            waking: WAKING,
+        };
+    })
+    .await;
+
+    // Serving: a generation is taken only once it started.
+    let (_controlling, desktop) = served.control().await;
+    hello_of(&desktop).await;
+
+    assert_eq!(HELD.load(SeqCst), 1, "held once, for as long as it runs");
+    assert_eq!(WOKEN.load(SeqCst), 1, "woken once, as it starts");
+}
+
+#[tokio::test]
+async fn a_picture_of_a_sleeping_display_wakes_it_first_and_is_taken_once_it_is_awake() {
+    static ASLEEP_NOW: AtomicBool = AtomicBool::new(true);
+    static WOKEN: AtomicUsize = AtomicUsize::new(0);
+    static TAKEN_ASLEEP: AtomicUsize = AtomicUsize::new(0);
+    let served = Served::seeing(records(), |daemon| {
+        daemon.screen.display = Display {
+            asleep: || ASLEEP_NOW.load(SeqCst),
+            // Told to wake as a picture is asked, never as it starts.
+            wake: || {
+                if WOKEN.fetch_add(1, SeqCst) > 0 {
+                    ASLEEP_NOW.store(false, SeqCst);
+                }
+                true
+            },
+            hold: || true,
+            waking: WAKING,
+        };
+        daemon.screen.capture = |display, area, limit| {
+            if ASLEEP_NOW.load(SeqCst) {
+                TAKEN_ASLEEP.fetch_add(1, SeqCst);
+            }
+            synthetic(display, area, limit)
+        };
+    })
+    .await;
+    let (controlling, desktop) = served.control().await;
+
+    let opened = picture(&desktop, &json!({"op": "screenshot", "session": session()})).await;
+    let mut reading = Reading::of(opened, &controlling, Duration::ZERO);
+    let shot = reading.line().await;
+
+    assert_eq!(shot["ok"], true, "{shot}");
+    assert_eq!(WOKEN.load(SeqCst), 2, "at its start, then for the picture");
+    assert_eq!(
+        TAKEN_ASLEEP.load(SeqCst),
+        0,
+        "no picture of a display asleep"
+    );
+}
+
+#[tokio::test]
+async fn a_picture_of_a_display_that_stays_asleep_is_refused_in_plain_words_and_never_taken() {
+    static CAPTURES: AtomicUsize = AtomicUsize::new(0);
+    let served = Served::seeing(records(), |daemon| {
+        daemon.screen.display = Display {
+            asleep: || true,
+            wake: || true,
+            hold: || true,
+            waking: WAKING,
+        };
+        daemon.screen.raw_capture = |display, side| {
+            CAPTURES.fetch_add(1, SeqCst);
+            wide(display, side)
+        };
+        daemon.screen.capture = |display, area, limit| {
+            CAPTURES.fetch_add(1, SeqCst);
+            synthetic(display, area, limit)
+        };
+    })
+    .await;
+    let (controlling, desktop) = served.control().await;
+
+    for request in [
+        frame(),
+        json!({"op": "stream", "maxDimension": 1600, "session": session()}),
+    ] {
+        let opened = picture(&desktop, &request).await;
+        let mut reading = Reading::of(opened, &controlling, Duration::ZERO);
+        let refused = reading.framed_header().await;
+        assert_eq!(refused["ok"], false, "{request} {refused}");
+        assert_eq!(refused["code"], "capture", "{request} {refused}");
+        assert_eq!(refused["error"], ASLEEP, "{request}");
+        assert!(reading.ends().await, "{request}");
+    }
+    let opened = picture(&desktop, &json!({"op": "screenshot", "session": session()})).await;
+    let mut reading = Reading::of(opened, &controlling, Duration::ZERO);
+    let refused = reading.line().await;
+
+    assert_eq!(refused["ok"], false, "never an ok black picture: {refused}");
+    assert_eq!(refused["code"], "capture", "{refused}");
+    assert_eq!(refused["error"], ASLEEP);
+    assert_eq!(CAPTURES.load(SeqCst), 0, "nothing captured");
+
+    // A read reads files, not the screen: served, the display left asleep.
+    let missing = tempfile::tempdir_in("/private/tmp").unwrap();
+    let path = missing.path().join("notes");
+    let opened = picture(
+        &desktop,
+        &json!({"op": "read", "path": path, "maxSize": 1, "session": session()}),
+    )
+    .await;
+    let mut reading = Reading::of(opened, &controlling, Duration::ZERO);
+    let read = reading.line().await;
+    assert_eq!(read["reason"], "missing", "{read}");
+
+    let hello = hello_of(&desktop).await;
+    assert_eq!(hello["display"]["asleep"], true, "{hello}");
+}
+
+#[tokio::test]
+async fn a_picture_without_screen_recording_never_wakes_the_display() {
+    static WOKEN: AtomicUsize = AtomicUsize::new(0);
+    let served = Served::seeing(records(), |daemon| {
+        daemon.screen.recording = || false;
+        daemon.screen.display = Display {
+            asleep: || true,
+            wake: || WOKEN.fetch_add(1, SeqCst) == 0,
+            hold: || true,
+            waking: WAKING,
+        };
+    })
+    .await;
+    let (controlling, desktop) = served.control().await;
+    let woken = WOKEN.load(SeqCst);
+
+    let opened = picture(&desktop, &json!({"op": "screenshot", "session": session()})).await;
+    let mut reading = Reading::of(opened, &controlling, Duration::ZERO);
+    let refused = reading.line().await;
+
+    assert_eq!(refused["code"], "permission", "{refused}");
+    assert_eq!(
+        WOKEN.load(SeqCst),
+        woken,
+        "refused before anything is woken"
+    );
+}
+
+/// A window of the app `owner`, as the window list gives one.
+fn window_of(owner: &str) -> atlas_core::screen::windows::Window {
+    atlas_core::screen::windows::Window {
+        number: 7,
+        pid: 0,
+        owner: Some(owner.to_owned()),
+        title: None,
+        layer: 8,
+        alpha: 1.0,
+        bounds: atlas_core::screen::windows::Bounds {
+            x: 830.0,
+            y: 220.0,
+            width: 260.0,
+            height: 356.0,
+        },
+        system: None,
+    }
+}
+
+#[tokio::test]
+async fn the_hello_says_macos_is_asking_only_while_an_alert_of_its_own_is_open() {
+    let asking = Served::seeing(records(), |daemon| {
+        daemon.screen.windows = || {
+            Ok(vec![
+                window_of("System Settings"),
+                window_of("UserNotificationCenter"),
+            ])
+        };
+    })
+    .await;
+    // The first prompt, left open behind System Settings once its switch
+    // is on, is no alert.
+    let quiet = Served::seeing(records(), |daemon| {
+        daemon.screen.windows = || {
+            Ok(vec![
+                window_of("System Settings"),
+                window_of("universalAccessAuthWarn"),
+            ])
+        };
+    })
+    .await;
+
+    let (_asking, desktop) = asking.control().await;
+    let asked = hello_of(&desktop).await;
+    let (_quiet, desktop) = quiet.control().await;
+    let unasked = hello_of(&desktop).await;
+
+    assert_eq!(asked["permissions"]["asking"], true, "{asked}");
+    assert_eq!(
+        asked["setup"]["asking"], false,
+        "an alert its setup did not raise is never said as its own: {asked}"
+    );
+    assert_eq!(unasked["permissions"]["asking"], false, "{unasked}");
+    assert_eq!(unasked["display"]["asleep"], false, "{unasked}");
+}
+
+#[tokio::test]
+async fn the_hello_says_its_first_setup_is_settled_only_once_it_is_and_declares_that_it_says_so() {
+    let served = Served::start().await;
+    let (controlling, desktop) = served.control().await;
+
+    let before = hello_of(&desktop).await;
+    // Its setup's own picture raised an alert, open still.
+    served.machine.setup.asking.store(true, SeqCst);
+    let asking = hello_of(&desktop).await;
+    served.machine.setup.asking.store(false, SeqCst);
+    served.machine.setup.settled.store(true, SeqCst);
+    let after = hello_of(&desktop).await;
+
+    let setup = |settled: bool, asking: bool| json!({"settled": settled, "asking": asking});
+    assert_eq!(before["setup"], setup(false, false), "{before}");
+    assert_eq!(asking["setup"], setup(false, true), "{asking}");
+    assert_eq!(after["setup"], setup(true, false), "{after}");
+    assert!(
+        controlling
+            .declared
+            .capabilities
+            .iter()
+            .any(|name| name == atlas_session::compatibility::SETUP_SETTLED),
+        "{:?}",
+        controlling.declared
+    );
 }

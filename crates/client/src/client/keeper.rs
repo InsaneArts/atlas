@@ -128,7 +128,10 @@ impl Client {
         let Chosen::Vm(config) = &self.selected.desktop else {
             return None;
         };
-        crate::vm::handover::unfinished(&self.selected.name, &config.id)
+        // Its station is in the home its lifecycle is in: this account's,
+        // and none when that cannot be found.
+        let lifecycle = self.lifecycle.as_ref()?;
+        crate::vm::handover::unfinished(lifecycle, &self.selected.name, &config.id)
     }
 
     /// What this VM's lifecycle record says of the person's maintenance of

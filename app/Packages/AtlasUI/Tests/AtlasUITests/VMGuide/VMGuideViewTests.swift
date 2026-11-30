@@ -54,6 +54,84 @@
       #expect(state.isDone && !state.isAllowing && !state.isRestarting)
     }
 
+    @Test("once both are allowed the guide says Atlas is checking the VM's screen, never yet that the window closes")
+    func checking() {
+      let state = PreviewStates.vmGuideChecking
+
+      #expect(VMGuideView.steps(state).map(\.detail) == ["Allowed", "Allowed"])
+      #expect(state.saying == .checking)
+      #expect(state.isChecking && !state.isDone && !state.isAsking && !state.isAllowing)
+      #expect(VMGuideView.checking == "Atlas is checking the VM’s screen.")
+      #expect(VMGuideView.done.line == "This window closes by itself.")
+    }
+
+    @Test("both on, then checking, then macOS asks, then done: each is said in turn, and done only last")
+    func orderWithMacOSAsking() {
+      let both: [VMGuideStanding] = [.allowed, .allowed]
+      let order = [
+        VMGuideState(standings: [.allowed, .current]),
+        VMGuideState(standings: both, checking: true),
+        VMGuideState(standings: both, asking: true),
+        VMGuideState(standings: both),
+      ]
+
+      #expect(order.map(\.saying) == [.allowing, .checking, nil, .done])
+      #expect(order.map(\.isAsking) == [false, false, true, false])
+      #expect(order.map(\.isDone) == [false, false, false, true])
+    }
+
+    @Test("both on, then checking, then done when macOS asks nothing")
+    func orderWithNothingAsked() {
+      let both: [VMGuideStanding] = [.allowed, .allowed]
+      let order = [
+        VMGuideState(standings: [.allowed, .current]),
+        VMGuideState(standings: both, checking: true),
+        VMGuideState(standings: both),
+      ]
+
+      #expect(order.map(\.saying) == [.allowing, .checking, .done])
+      #expect(order.allSatisfy { !$0.isAsking })
+    }
+
+    @Test("a guide told nothing of a check is done once both are allowed, as an Atlas that does not check tells it")
+    func orderWithoutACheck() {
+      let order = [
+        VMGuideState(standings: [.allowed, .current]),
+        VMGuideState(standings: [.allowed, .allowed]),
+      ]
+
+      #expect(order.map(\.saying) == [.allowing, .done])
+    }
+
+    @Test("while macOS asks once more in the VM, the guide says so and what to click, and is not done")
+    func asking() {
+      let state = PreviewStates.vmGuideAsking
+
+      let steps = VMGuideView.steps(state)
+
+      #expect(steps.map(\.detail) == ["Allowed", "Allowed"])
+      #expect(state.isAsking && !state.isDone, "the window does not close by itself yet")
+      #expect(state.saying == nil, "what macOS asks is said alone")
+      #expect(!state.isAllowing && !state.isRestarting)
+      #expect(VMGuideView.asking.title == "macOS asks once more.")
+      #expect(
+        VMGuideView.asking.line == "Click Allow in the VM, so Atlas can see the screen without asking each time."
+      )
+      #expect(!PreviewStates.vmGuideDone.isAsking && PreviewStates.vmGuideDone.isDone)
+    }
+
+    @Test("macOS asking while Accessibility is still to turn on is said with that step, its card hidden until answered")
+    func askingBeforeAccessibility() {
+      let state = PreviewStates.vmGuideAskingSecond
+
+      let steps = VMGuideView.steps(state)
+
+      #expect(steps.map(\.state) == [.done, .current])
+      #expect(state.isAsking && state.saying == .allowing && !state.isDone)
+      #expect(state.admin != nil && state.card == nil)
+      #expect(PreviewStates.vmGuideAllowing.card != nil, "the card is back once nothing is asked")
+    }
+
     @Test("Fill In that found a character it could not type says so in the card, and asks to type it by hand")
     func cannotFill() {
       let admin = PreviewStates.vmGuideCannotFill.admin

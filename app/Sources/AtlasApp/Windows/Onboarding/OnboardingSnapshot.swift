@@ -29,6 +29,9 @@ struct OnboardingSnapshot {
   var addingHere = false
   /// Why the VM's add this window ran last failed; nil when it did not, or none ran.
   var addFailure: String?
+  /// Whether the last list of desktops read showed the VM being added as this account's only VM; false until one
+  /// has, and once the window follows no add. Only then is the add followed closely.
+  var addAlone = false
   /// The new helper account's form.
   var form = OnboardingAccountForm()
   /// Where the end-to-end check stands.
@@ -94,6 +97,23 @@ struct OnboardingSnapshot {
 
   /// How the VM's add stands, from this window's own run and the facts.
   var vmAdd: VMAdd { VMAdd.of(vm, runningHere: addingHere, failedHere: addFailure) }
+
+  /// Whether the facts alone say the VM's add runs: its record names a process that makes it. An add names its
+  /// process only once the person allowed it, so an add this window asked for has left the approval window by then.
+  var addRunsByFacts: Bool { VMAdd.of(vm, runningHere: false, failedHere: nil) == .running }
+
+  /// Whether the add this window asked for still waits for the person's answer in the approval window: it runs here,
+  /// and the facts do not say its process makes the VM yet. So on a first add, and on Go On or Try Again from any of
+  /// the VM's screens.
+  var awaitsAnswer: Bool { addingHere && !addRunsByFacts }
+
+  /// How closely follow readings keep up with the VM's add (``AtlasOnboarding/VMAdd/work(of:answered:alone:)``):
+  /// closely only while it moves by itself and its VM is the only one, more slowly while it waits for the person or
+  /// another VM is listed beside it, and not at all once none goes on.
+  var addWork: ReadingPace.Work? { vmAdd.work(of: vm, answered: !awaitsAnswer, alone: addAlone) }
+
+  /// Whether the VM's own window in Atlas VM is where the person goes on, or may be: this window then stays behind it.
+  var vmWindowMayBeOpen: Bool { vm?.windowMayBeOpen ?? false }
 
   /// The account picked, while the choice shows it: never an account it does not list, nor a new one it does not
   /// offer.

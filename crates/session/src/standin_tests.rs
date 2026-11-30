@@ -803,7 +803,7 @@ async fn a_change_the_stand_in_carried_out_is_named_at_each_hello_until_the_stat
 }
 
 #[tokio::test]
-async fn a_stand_in_declares_what_a_machine_guest_serving_everything_does_native_check_last() {
+async fn a_stand_in_declares_what_a_machine_guest_serving_everything_does_setup_settled_last() {
     let link = Link::new(Conditions::default());
     let (standin, station) = (
         StandIn::new(desktop(), Duration::ZERO),
@@ -817,7 +817,7 @@ async fn a_stand_in_declares_what_a_machine_guest_serving_everything_does_native
         crate::compatibility::MACHINE
     );
     let declared = &controlling.declared.capabilities;
-    let last: Vec<&str> = declared[declared.len() - 3..]
+    let last: Vec<&str> = declared[declared.len() - 4..]
         .iter()
         .map(String::as_str)
         .collect();
@@ -826,7 +826,8 @@ async fn a_stand_in_declares_what_a_machine_guest_serving_everything_does_native
         [
             crate::compatibility::PICTURES,
             crate::compatibility::INSTALLED,
-            crate::compatibility::NATIVE_CHECK
+            crate::compatibility::NATIVE_CHECK,
+            crate::compatibility::SETUP_SETTLED
         ]
     );
 }

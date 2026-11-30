@@ -16,6 +16,20 @@ use std::path::{Path, PathBuf};
 /// Where the station's folders are in a home.
 const FOLDER: &str = "Library/Application Support/Atlas/Station";
 
+/// Where a test's Atlas keeps what the station keeps in this account's
+/// home: its folders, its VMs and their lifecycle, and its sessions'
+/// bindings. A test names a folder of its own here, so nothing it runs
+/// reads the records of the person running it.
+#[cfg(any(test, feature = "test-support"))]
+pub const TEST_HOME: &str = "ATLAS_TEST_HOME";
+
+/// The folder a test names in place of this account's home, when it names
+/// one.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn test_home() -> Option<PathBuf> {
+    std::env::var_os(TEST_HOME).map(PathBuf::from)
+}
+
 /// The station's folders in one account's home.
 #[derive(Clone, Debug)]
 pub struct Station {
@@ -29,6 +43,11 @@ impl Station {
     ///
     /// Fails when this account's home cannot be found.
     pub fn own() -> Result<Self> {
+        // A test's Atlas keeps its station in the test's own folder.
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(home) = test_home() {
+            return Ok(Self::under(&home));
+        }
         Ok(Self::under(&atlas_core::config::home()?))
     }
 

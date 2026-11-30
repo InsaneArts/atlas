@@ -66,5 +66,22 @@
       #expect(footer.next?.event == .showVMWindow)
       #expect(footer.next?.isEnabled == true)
     }
+
+    @Test("the allow screen says what happens in the VM's window in one line under the steps, and why it is held first")
+    func allowNote() {
+      let words = "macOS asks once more. Click Allow in the VM’s window."
+      let asking = OnboardingVMAllowScreenState(steps: [.done, .done], asking: words)
+      let stopped = "Setting up the VM stopped."
+      let held = OnboardingVMAllowScreenState(steps: [.done, .done], asking: words, problem: stopped)
+      let quiet = OnboardingVMAllowScreenState(steps: [.done, .current])
+
+      let line = VMAllowScreen.line(asking)
+
+      #expect(line?.kind == .working && line?.text == words, "never two ticks with nothing said")
+      #expect(VMAllowScreen.line(held)?.kind == .problem)
+      #expect(VMAllowScreen.line(held)?.text == stopped)
+      #expect(VMAllowScreen.line(quiet) == nil)
+      #expect(VMAllowScreen.steps(asking).map(\.detail) == ["", ""])
+    }
   }
 #endif

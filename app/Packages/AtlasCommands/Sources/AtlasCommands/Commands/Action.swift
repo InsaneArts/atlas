@@ -33,6 +33,9 @@ public enum Action: Sendable, Equatable {
   /// Add a VM desktop, or go on with the add of the one named; the person allows it in the approval window. It runs
   /// for as long as macOS takes to download and install, so it is run with ``CommandRunning/runLasting(_:keeping:)``.
   case addVM(name: String?)
+  /// List this account's desktops, each VM as the status reply writes the one it names: what the setup window
+  /// follows a VM's add with, as it starts none of the account lookups a status does.
+  case listDesktops
   /// Remove the VM desktop of this name: the VM, its settings entry and what Atlas kept of it; the person allows it in
   /// the approval window.
   case removeVM(String)
@@ -127,6 +130,7 @@ public enum Action: Sendable, Equatable {
     // The approval window is the confirmation.
     case .addVM(let name): ["desktop", "add", "vm"] + (name.map { ["--name", $0] } ?? [])
     // The approval window is the confirmation of each.
+    case .listDesktops: ["desktop", "list"]
     case .removeVM(let name): ["desktop", "remove", name]
     case .maintainVM(let name, let end): ["desktop", "maintain", name] + (end ? ["--end"] : [])
     case .setOpensAtLogin(let on): ["onboarding", "login", on ? "on" : "off"]

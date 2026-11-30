@@ -324,6 +324,7 @@ impl Daemon {
                 console: Console::kept(),
                 session,
                 recording: capture::permitted,
+                display: super::awake::Display::PERSONS,
             },
             restarting: Notify::new(),
             stopping: watch::Sender::new(false),

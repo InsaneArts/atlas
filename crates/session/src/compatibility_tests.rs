@@ -224,6 +224,7 @@ fn a_machine_guest_declares_exactly_these_names_in_this_order() {
             "pictures-v1",
             "installed-v1",
             "native-check-v1",
+            "setup-settled-v1",
         ]
     );
 }

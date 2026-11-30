@@ -17,6 +17,10 @@ public struct VMFacts: Equatable, Sendable {
   var recordingAllowed = false
   /// Whether the guest said Accessibility is allowed in the setup window.
   var accessibilityAllowed = false
+  /// Whether the guest said macOS asks once more in the setup window, in an alert the person answers.
+  var asking = false
+  /// Whether both are allowed and Atlas in the guest is still checking its screen, to see whether macOS asks once more.
+  var checking = false
   /// Why its add last stopped short, in its own words; nil when it did not.
   public var failure: String?
   /// Whether the process making its add still runs; nil once it is added, or when that cannot be told.

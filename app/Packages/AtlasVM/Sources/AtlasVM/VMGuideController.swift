@@ -45,10 +45,10 @@ final class VMGuideController {
   /// The guide's view.
   var view: NSView { host }
 
-  /// Draw `guide`, as Atlas told it now; a fill under way ends once nothing is to be turned on.
+  /// Draw `guide`, as Atlas told it now; a fill under way ends once nothing is to be turned on, or macOS asks.
   func show(_ guide: SetupGuide) {
     self.guide = guide
-    if !guide.isAllowing {
+    if !guide.mayFillIn {
       revoke()
     }
     draw()
@@ -78,7 +78,7 @@ final class VMGuideController {
   /// person's press alone, one fill at a time, each key only while the window may take it. Never Return. A character
   /// it cannot type stops it before any key, and the card says so.
   private func fillIn() {
-    guard filling == nil, let admin, guide?.isAllowing == true else { return }
+    guard filling == nil, let admin, guide?.mayFillIn == true else { return }
     focus()
     guard typable() else { return }
     guard let strokes = admin.strokes else {

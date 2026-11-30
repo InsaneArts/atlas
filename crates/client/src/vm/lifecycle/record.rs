@@ -216,6 +216,15 @@ pub struct Setup {
     /// window is open.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub accessibility: bool,
+    /// Whether the guest last said macOS asks once more there, in an alert
+    /// the person answers, while the window is open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asking: bool,
+    /// Whether the guest last said both are allowed while it was still
+    /// checking its screen, its setup not settled yet, while the window is
+    /// open.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checking: bool,
     /// The change the add's own Resume is asked as, kept before it is
     /// claimed or sent, until what it came to is settled.
     #[serde(default, skip_serializing_if = "Option::is_none")]

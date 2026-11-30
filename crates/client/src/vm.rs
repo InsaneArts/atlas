@@ -114,6 +114,11 @@ impl Vms {
     /// This account's.
     fn own() -> Result<Self> {
         let uid = nix::unistd::getuid();
+        // A test's Atlas keeps its VMs in the test's own folder.
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(home) = crate::station::test_home() {
+            return Ok(Self::under(&home, uid.as_raw()));
+        }
         let user = nix::unistd::User::from_uid(uid)
             .ok()
             .flatten()

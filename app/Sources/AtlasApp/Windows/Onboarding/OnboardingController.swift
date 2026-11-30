@@ -6,8 +6,9 @@ import Foundation
 import Observation
 
 /// The setup window's one observed object: the facts `atlas onboarding status` reports (read again when something
-/// may have changed, and now and then while the window is open, as ``ReadingPace`` says), the person's choices, and
-/// what is running now. Every action is an `atlas` command; the
+/// may have changed, and now and then while the window is open, as ``ReadingPace`` says; a VM's add is followed
+/// in between by readings of the desktops alone), the person's choices, and what is running now. Every action is an
+/// `atlas` command; the
 /// window holds no policy of its own, and ``OnboardingPresenter`` decides what it shows.
 ///
 /// ``run()`` holds the window's lanes: the reading loop (`+Reading`), the changes that may call for a reading, and the
@@ -48,11 +49,23 @@ final class OnboardingController {
   var snapshot = OnboardingSnapshot()
   /// The window's work is done: setup finished, or the helper locked for the switch back. The window closes itself.
   var closeRequested = false
+  /// How often the window was asked to come back to the front: once for each VM's add it asked for, as that add
+  /// leaves Atlas's approval window, which took the front from it; never for an add that is at its allow stage by
+  /// then, where the VM's own window has the front. The window comes forward each time this grows.
+  var frontAsks = 0
 
   /// What the controller reaches outside itself.
   @ObservationIgnored let dependencies: OnboardingDependencies
   /// The wait for the VM's add this window runs, which the window's close ends; the add itself goes on.
   @ObservationIgnored var adding: Task<Void, Never>?
+  /// Whether the add this window asked for has not been seen to leave the approval window yet, so the window still
+  /// owes the person its coming back to the front: never more than once an add, and nothing for an add asked to go
+  /// on from its allow stage.
+  @ObservationIgnored var frontOwed = false
+  /// The VM whose add the window follows, while it is being added: follow readings read it by its desktop ID, and
+  /// tell what became of it once it ended, so a window opened again mid-add goes on to the VM's check as the one that
+  /// asked for the add does, and never back to the choice.
+  @ObservationIgnored var followedAdd: FollowedAdd?
   /// The tickets of the queued requests, in order, for the queue in ``run()``.
   @ObservationIgnored let requests: AsyncStream<Int>
   /// Where the window queues a request's ticket.

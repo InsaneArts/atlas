@@ -55,6 +55,9 @@ pub(super) struct Screen {
     /// Whether this process may record the screen: what a machine
     /// desktop's pictures wait for.
     pub(super) recording: fn() -> bool,
+    /// Its display, as its daemon may keep it awake: a machine's own, and
+    /// never the hidden login's, which is the person's Mac's.
+    pub(super) display: super::awake::Display,
 }
 
 impl Screen {

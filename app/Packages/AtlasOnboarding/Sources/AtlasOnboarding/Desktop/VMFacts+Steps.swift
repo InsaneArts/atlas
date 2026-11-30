@@ -17,6 +17,23 @@ extension VMFacts {
     return Self.inOrder([both || recordingAllowed, both || accessibilityAllowed])
   }
 
+  /// Whether macOS asks once more in the VM's window, whether Atlas may see its screen without asking each time,
+  /// while the add still waits there: never once the add found its setup done and went on.
+  public var asksAgain: Bool {
+    asking && !hasGoneOn
+  }
+
+  /// Whether both permissions are allowed and Atlas in the VM is still checking its screen, with nothing asked yet,
+  /// while the add still waits there: the setup is not done until it has.
+  public var checksScreen: Bool {
+    checking && !asking && !hasGoneOn
+  }
+
+  /// Whether the add found the VM's setup done and went on from its window.
+  private var hasGoneOn: Bool {
+    steps.contains(.allowed) || setup == .resuming || setup == .done
+  }
+
   /// Each of `done` done, and the first that is not current, the rest waiting.
   ///
   /// - Parameter done: Whether each step is done, in order.

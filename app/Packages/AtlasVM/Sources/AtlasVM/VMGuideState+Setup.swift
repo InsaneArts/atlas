@@ -8,7 +8,9 @@ extension VMGuideState {
   init(guide: SetupGuide?, admin: AdminHint?, cannotFill: Bool = false) {
     self.init(
       standings: guide?.standings.map(VMGuideStanding.init) ?? [],
-      admin: admin.map { VMGuideAdmin(name: AdminHint.name, password: $0.shown, cannotFill: cannotFill) }
+      admin: admin.map { VMGuideAdmin(name: AdminHint.name, password: $0.shown, cannotFill: cannotFill) },
+      asking: guide?.asking ?? false,
+      checking: guide?.checking ?? false
     )
   }
 }

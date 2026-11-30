@@ -123,6 +123,8 @@ extension ControlOperation: Codable {
     case window
     case steps
     case restarting
+    case asking
+    case checking
   }
 
   /// The two permissions of a guide, as it names them.
@@ -189,7 +191,11 @@ extension ControlOperation: Codable {
         SetupGuide(
           recording: try steps.decode(Bool.self, forKey: .recording),
           accessibility: try steps.decode(Bool.self, forKey: .accessibility),
-          restarting: try fields.decode(Bool.self, forKey: .restarting)
+          restarting: try fields.decode(Bool.self, forKey: .restarting),
+          // An add that does not know of them says neither: not asking, and
+          // done once both are allowed.
+          asking: try fields.decodeIfPresent(Bool.self, forKey: .asking) ?? false,
+          checking: try fields.decodeIfPresent(Bool.self, forKey: .checking) ?? false
         )
       )
     default:
@@ -236,6 +242,13 @@ extension ControlOperation: Codable {
       try steps.encode(guide.recording, forKey: .recording)
       try steps.encode(guide.accessibility, forKey: .accessibility)
       try fields.encode(guide.restarting, forKey: .restarting)
+      // Each written only when set, as the add writes them.
+      if guide.asking {
+        try fields.encode(guide.asking, forKey: .asking)
+      }
+      if guide.checking {
+        try fields.encode(guide.checking, forKey: .checking)
+      }
     }
   }
 }

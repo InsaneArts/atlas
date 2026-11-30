@@ -6160,7 +6160,8 @@ fn a_machine_guest_serving_everything_declares_every_name_the_station_reads_in_o
             &atlas_session::compatibility::MACHINE[..5],
             &[
                 atlas_session::compatibility::INSTALLED,
-                atlas_session::compatibility::NATIVE_CHECK
+                atlas_session::compatibility::NATIVE_CHECK,
+                atlas_session::compatibility::SETUP_SETTLED
             ]
         ]
         .concat()
@@ -6181,9 +6182,9 @@ fn a_machine_guest_declares_installed_v1_in_machines_order() {
 
     let declared = serving.declared();
 
-    assert_eq!(MACHINE[MACHINE.len() - 2], INSTALLED);
+    assert_eq!(MACHINE[MACHINE.len() - 3], INSTALLED);
     assert_eq!(
-        declared[declared.len() - 3..],
+        declared[declared.len() - 4..declared.len() - 1],
         [PICTURES, INSTALLED, NATIVE_CHECK]
     );
     assert!(
@@ -6193,15 +6194,35 @@ fn a_machine_guest_declares_installed_v1_in_machines_order() {
 }
 
 #[test]
-fn a_machine_guest_declares_native_check_v1_last_in_machines_order() {
+fn a_machine_guest_declares_native_check_v1_in_machines_order() {
     use atlas_session::compatibility::{INSTALLED, MACHINE, NATIVE_CHECK};
 
     let declared = Serving::default().declared();
 
-    assert_eq!(MACHINE.last(), Some(&NATIVE_CHECK));
-    assert_eq!(declared[declared.len() - 2..], [INSTALLED, NATIVE_CHECK]);
+    assert_eq!(MACHINE[MACHINE.len() - 2], NATIVE_CHECK);
+    assert_eq!(
+        declared[declared.len() - 3..declared.len() - 1],
+        [INSTALLED, NATIVE_CHECK]
+    );
     assert!(
         Serving::default().serves(NATIVE_CHECK),
+        "whatever else it serves"
+    );
+}
+
+#[test]
+fn a_machine_guest_declares_setup_settled_v1_last_in_machines_order() {
+    use atlas_session::compatibility::{MACHINE, NATIVE_CHECK, SETUP_SETTLED};
+
+    let declared = Serving::default().declared();
+
+    assert_eq!(MACHINE.last(), Some(&SETUP_SETTLED));
+    assert_eq!(
+        declared[declared.len() - 2..],
+        [NATIVE_CHECK, SETUP_SETTLED]
+    );
+    assert!(
+        Serving::default().serves(SETUP_SETTLED),
         "whatever else it serves"
     );
 }

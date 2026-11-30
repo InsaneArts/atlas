@@ -742,28 +742,27 @@ fn answered(request: &Value, guest: &Guest<'_>, job_stopped: bool) -> Value {
             json!({"ok": false, "code": "session-changed", "uncertain": false, "sent": false,
                 "error": "The VM's session this change was proved in has ended; nothing was sent."})
         }
-        Some("change")
-            if matches!(request["lane"].as_str(), Some("input" | "person"))
-                && let Some((_, answer)) = guest
-                    .input_answers
-                    .iter()
-                    .find(|(op, _)| request["request"]["op"] == *op) =>
-        {
-            answer.clone()
-        }
         // Its input service takes, sends, keeps and lets go of whatever it
         // is asked, on an input lane or the person's own, and says it
-        // checked what it was to and how it acted on an element.
+        // checked what it was to and how it acted on an element. An answer
+        // a test scripted for the operation asked comes first.
         Some("change") if matches!(request["lane"].as_str(), Some("input" | "person")) => {
-            match request["request"]["op"].as_str() {
-                Some("acquire" | "renew") => json!({"ok": true}),
-                Some("input") => inputted(&request["request"]),
-                Some("release") => json!({"ok": true, "released": true}),
+            let scripted = guest
+                .input_answers
+                .iter()
+                .find(|(op, _)| request["request"]["op"] == *op);
+            match (scripted, request["request"]["op"].as_str()) {
+                (Some((_, answer)), _) => answer.clone(),
+                (None, Some("acquire" | "renew")) => json!({"ok": true}),
+                (None, Some("input")) => inputted(&request["request"]),
+                (None, Some("release")) => json!({"ok": true, "released": true}),
                 // A page opens as a command runs, and ends as one.
-                Some("person-open") => json!({"ok": true, "exitCode": 0, "timedOut": false,
+                (None, Some("person-open")) => {
+                    json!({"ok": true, "exitCode": 0, "timedOut": false,
                     "signal": null, "truncated": false, "events": [{"event": "started",
-                        "pid": 654}]}),
-                _ => json!({"ok": false, "code": "bad-request", "error": "Not scripted."}),
+                        "pid": 654}]})
+                }
+                (None, _) => json!({"ok": false, "code": "bad-request", "error": "Not scripted."}),
             }
         }
         Some("change") => json!({"ok": true, "exitCode": 0, "timedOut": false,

@@ -2,22 +2,30 @@ import AppKit
 import AtlasVMKit
 
 /// Presses keys in a VM, as its own window's view takes them from the keyboard: each a key event of this window's,
-/// never one posted to the system, with Shift pressed around a key that needs it. Nothing it presses is logged.
+/// never one posted to the system, with Shift or Command pressed around a key that needs it. Nothing it presses is
+/// logged.
 @MainActor
 enum KeyTyper {
   /// Shift's own key, pressed and let go around a key that needs it.
   private static let shiftKey: UInt16 = 56
+  /// Command's own key, pressed and let go around a key that needs it.
+  private static let commandKey: UInt16 = 55
 
   /// Press `stroke` in `view`, the VM's own view.
   static func press(_ stroke: KeyStroke, in view: NSView) {
-    let flags: NSEvent.ModifierFlags = stroke.shift ? .shift : []
-    if stroke.shift {
-      send(.flagsChanged, code: shiftKey, flags: .shift, into: view)
+    var held: [(code: UInt16, flag: NSEvent.ModifierFlags)] = []
+    if stroke.command { held.append((commandKey, .command)) }
+    if stroke.shift { held.append((shiftKey, .shift)) }
+    var flags: NSEvent.ModifierFlags = []
+    for modifier in held {
+      flags.insert(modifier.flag)
+      send(.flagsChanged, code: modifier.code, flags: flags, into: view)
     }
     send(.keyDown, code: stroke.code, flags: flags, into: view)
     send(.keyUp, code: stroke.code, flags: flags, into: view)
-    if stroke.shift {
-      send(.flagsChanged, code: shiftKey, flags: [], into: view)
+    for modifier in held.reversed() {
+      flags.remove(modifier.flag)
+      send(.flagsChanged, code: modifier.code, flags: flags, into: view)
     }
   }
 

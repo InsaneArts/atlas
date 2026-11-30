@@ -57,6 +57,11 @@ impl Lifecycle {
     ///
     /// Fails when this account's home cannot be found.
     pub fn own() -> Result<Self> {
+        // A test's Atlas keeps its VMs' lifecycle in the test's own folder.
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(home) = crate::station::test_home() {
+            return Ok(Self::under(&home));
+        }
         Ok(Self::under(&atlas_core::config::home()?))
     }
 

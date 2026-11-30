@@ -21,15 +21,16 @@ fn settings(directory: &Path, name: &str, text: &str) -> PathBuf {
     path
 }
 
-/// `atlas <args>` with the settings at `path`, its home and bindings in
-/// `home`, given `input` on its standard input.
+/// `atlas <args>` with the settings at `path`, and its home, its bindings
+/// and its station, with every VM's record, in `home`: nothing it reads is
+/// the account's that runs the tests. Given `input` on its standard input.
 fn atlas(path: &Path, home: &Path, args: &[&str], input: &str) -> Output {
     let mut child = atlas_core::spawn::spawn(
         Command::new(env!("CARGO_BIN_EXE_atlas"))
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("HOME", home)
-            .env(atlas_client::host_session::desktops::TEST_HOME, home)
+            .env(atlas_client::station::TEST_HOME, home)
             .env("ATLAS_JSON", "1")
             .arg("--config")
             .arg(path)
@@ -138,6 +139,42 @@ fn listing_the_desktops_names_no_single_desktop() {
     assert_eq!(listed["desktops"].as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn a_listing_shows_the_vm_kept_in_its_own_home_and_none_the_account_keeps() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let path = settings(
+        directory.path(),
+        "atlas.toml",
+        &format!("default = \"main\"\noutput_dir = \"out\"\n{USER}"),
+    );
+    // A VM kept in the test's own home, which its settings do not list:
+    // found only by a listing that reads that home, and the only one found
+    // whatever VMs the account running the tests keeps.
+    let kept = atlas_core::desktop::DesktopId::parse("89abcdef0123456789abcdef").unwrap();
+    atlas_client::test_support::under_maintenance(
+        &home,
+        &kept,
+        atlas_client::vm::lifecycle::record::Phase::Open,
+    );
+
+    let listed = read(&printed(&atlas(&path, &home, &["desktop", "list"], "")));
+
+    let desktops = listed["desktops"].as_array().unwrap();
+    let shown: Vec<(&str, &str)> = desktops
+        .iter()
+        .map(|desktop| {
+            (
+                desktop["name"].as_str().unwrap(),
+                desktop["kind"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(shown, [("main", "user"), ("work", "vm")], "{listed}");
+    assert_eq!(desktops[1]["id"], json!(kept), "{listed}");
+    assert_eq!(desktops[1]["listed"], false, "{listed}");
+}
+
 /// What `atlas --desktop work mcp` answered to a status and a screenshot,
 /// by request.
 fn asked_over_stdio(path: &Path, home: &Path) -> (Value, Value) {
@@ -227,7 +264,7 @@ fn an_mcp_screenshot_after_a_rename_names_the_vm_it_was_taken_on_in_its_words_an
             .env_clear()
             .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
             .env("HOME", &home)
-            .env(atlas_client::host_session::desktops::TEST_HOME, &home)
+            .env(atlas_client::station::TEST_HOME, &home)
             .env("ATLAS_JSON", "1")
             .arg("--config")
             .arg(&path)

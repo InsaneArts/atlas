@@ -99,3 +99,43 @@ fn a_vm_that_may_not_record_says_so_first_in_its_guests_own_words_never_the_help
         assert!(!shown.contains("helper"), "{shown}");
     }
 }
+
+#[test]
+fn a_vm_whose_guest_says_macos_is_asking_or_its_display_is_asleep_is_warned_of_and_still_ready() {
+    let status = |asking: bool, asleep: bool, proven: bool| {
+        json!({"ok": true, "proven": proven, "ready": true, "desktop": {"name": "work"},
+            "proof": {"capture": true, "input": true},
+            "guest": {"permissions": {"screenCapture": true, "asking": asking},
+                "display": {"width": 1920.0, "height": 1200.0, "scale": 1.0, "asleep": asleep}}})
+    };
+
+    let both = vm_screen_warnings("work", &status(true, true, true));
+    let neither = vm_screen_warnings("work", &status(false, false, true));
+    let unproven = vm_screen_warnings("work", &status(true, true, false));
+    // An older guest says neither.
+    let older = vm_screen_warnings(
+        "work",
+        &json!({"ok": true, "proven": true, "guest": {"permissions": {"screenCapture": true}}}),
+    );
+
+    assert_eq!(
+        both,
+        [
+            "macOS is asking something in work, in an alert over part of its screen. Ask the \
+             person to open work's window with atlas desktop maintain work and answer it there; \
+             never answer it for them.",
+            "work's display is asleep. Atlas wakes it before a picture.",
+        ]
+    );
+    assert!(neither.is_empty() && unproven.is_empty() && older.is_empty());
+    let report = with_vm_report(status(true, false, true), true);
+    let warnings = report["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|warning| warning == &json!(both[0])),
+        "{report}"
+    );
+    assert_eq!(
+        report["ready"], true,
+        "a warning, never a refusal: {report}"
+    );
+}

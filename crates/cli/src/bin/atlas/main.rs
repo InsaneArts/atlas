@@ -972,6 +972,7 @@ fn machine_setup(phase: cli::MachineSetup) -> ExitCode {
                 account,
                 paired,
             }),
+        cli::MachineSetup::Awake { account } => Some(Step::Awake { account }),
         cli::MachineSetup::Admin { name } => Some(Step::Admin { name }),
         cli::MachineSetup::Demote { account } => Some(Step::Demote { account }),
         cli::MachineSetup::Close => Some(Step::Close),

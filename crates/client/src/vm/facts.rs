@@ -153,20 +153,25 @@ pub(crate) fn facts(seen: &Seen<'_>) -> Value {
 }
 
 /// Which of Screen & System Audio Recording and Accessibility the guest of
-/// an add under way said it allows, once its setup window opened: both
-/// once the add found them allowed; null before its window opened, and
-/// once the add ended.
+/// an add under way said it allows, once its setup window opened, whether
+/// macOS asks once more there (`asking`), and whether both are allowed
+/// while the guest still checks its screen (`checking`): both allowed,
+/// nothing asked and nothing checked once the add found its setup done;
+/// null before its window opened, and once the add ended.
 fn allowed(record: Option<&Record>) -> Value {
     let Some(record) = record.filter(|record| record.state == State::Adding) else {
         return Value::Null;
     };
     if record.has(Step::Allowed) {
-        return json!({"screenCapture": true, "accessibility": true});
+        return json!({"screenCapture": true, "accessibility": true, "asking": false,
+            "checking": false});
     }
     match &record.setup {
         Some(setup) if record.has(Step::Shown) => json!({
             "screenCapture": setup.recording,
             "accessibility": setup.accessibility,
+            "asking": setup.asking,
+            "checking": setup.checking,
         }),
         _ => Value::Null,
     }

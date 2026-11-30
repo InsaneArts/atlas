@@ -891,13 +891,14 @@ impl Serving {
         use atlas_session::compatibility::{
             ACKNOWLEDGED, CHANGES, COPIES, ENDED, ENVIRONMENT, INPUT_LANES, INSTALLED, JOBS,
             LEFTOVERS, MACHINE_PROOF, MIRRORS, NATIVE_CHECK, PERSON_INPUT, PICTURES,
-            RESUME_OUTCOME, STAGE, STOP_REPORT, UPDATE_BOUND, UPDATES,
+            RESUME_OUTCOME, SETUP_SETTLED, STAGE, STOP_REPORT, UPDATE_BOUND, UPDATES,
         };
         match capability {
             // Its Applications folder and a canary folder are read by the
-            // daemon itself, and a Resume is kept with its changes.
+            // daemon itself, a Resume is kept with its changes, and its hello
+            // says how its first setup stands.
             CHANGES | STOP_REPORT | ACKNOWLEDGED | RESUME_OUTCOME | MACHINE_PROOF | INSTALLED
-            | NATIVE_CHECK => true,
+            | NATIVE_CHECK | SETUP_SETTLED => true,
             // What a change whose outcome is unknown came to is proven by its
             // supervisors, and the environment worker runs under one.
             LEFTOVERS | ENDED | ENVIRONMENT => self.supervising,
@@ -977,6 +978,9 @@ pub struct Machine {
     /// This daemon's run, which its hello's Stop names, so a Resume for that
     /// very Stop is told apart from any Stop after it.
     run: Token,
+    /// How its first setup stands, as its hello says: whether it is
+    /// settled, and whether macOS asks in the alert its own picture raised.
+    setup: Arc<settle::Standing>,
 }
 
 /// How long a reading of how closed the guest is holds before an agent's
@@ -1116,6 +1120,7 @@ impl Machine {
             said: Arc::default(),
             persons: Arc::default(),
             run,
+            setup: Arc::default(),
         })
     }
 
@@ -1185,6 +1190,12 @@ impl Machine {
         if let Some(starting) = starting {
             let _ = starting.await;
         }
+        // Its display is its own: held awake for as long as this daemon
+        // runs, and woken now, whatever the guest's settings say. Both ask
+        // the system, so off the runtime; best effort, as a picture wakes it
+        // again.
+        let display = self.daemon.screen.display;
+        let _ = bounded::off_runtime(&self.blocking, move || display.keep()).await;
         // What an earlier daemon's jobs left in their folder goes, but what
         // their records still name: before any lane is taken, so no job of
         // this daemon's can have started yet.
@@ -1538,7 +1549,7 @@ impl Machine {
                 self.paired.stop.clone(),
             );
             let (run, received) = (self.run.clone(), self.halting.received.clone());
-            let recording = self.daemon.screen.recording;
+            let (screen, setup) = (self.daemon.screen, self.setup.clone());
             let saying = bounded::off_runtime(&self.blocking, move || {
                 let posture = READ_POSTURE();
                 let work = work(&daemon, jobs.as_deref());
@@ -1567,7 +1578,15 @@ impl Machine {
                     }),
                     failure,
                 };
-                let itself = super::super::facts::Itself::now(build, recording());
+                let showing = super::super::facts::Showing {
+                    asleep: (screen.display.asleep)(),
+                    alert: (screen.windows)().is_ok_and(|windows| {
+                        !settle::alerts(&windows, screen.bundle_id).is_empty()
+                    }),
+                    settled: setup.settled.load(SeqCst),
+                    asking: setup.asking.load(SeqCst),
+                };
+                let itself = super::super::facts::Itself::now(build, (screen.recording)(), showing);
                 let hello = super::super::facts::machine_hello(
                     &manager, &declared, &itself, posture, input, &stop, work,
                 );
@@ -1812,8 +1831,10 @@ impl Machine {
     /// Serve the one picture or read on a bulk lane, admitted by `gate`, as
     /// `asked`: what it writes is paced by the generation's `credit`. No
     /// picture is taken while this process may not record its screen: it is
-    /// refused before any capture, in the person's words. A read reads
-    /// files, not the screen, so it needs no Screen Recording. Looking
+    /// refused before any capture, in the person's words. Nor is one taken
+    /// of a display asleep, which would be black: it is woken first, and
+    /// the picture refused when it stays asleep. A read reads files, not
+    /// the screen, so it needs neither. Looking
     /// changes nothing, so a Stop never ends it; it ends once its lane is
     /// cancelled, its generation retires however it does, or its pump makes
     /// no progress in time, which ends the lane.
@@ -1851,7 +1872,17 @@ impl Machine {
             gate: Some(gate),
         };
         let daemon = self.daemon.clone();
+        let framed = asked.filter(|asked| pictured(asked)).map(in_frames);
+        let blocking = self.blocking.clone();
         let serving = async move {
+            // Woken only for a picture it may take.
+            let refusal = match (refusal, framed) {
+                (None, Some(framed)) if !display_awake(&daemon, &blocking).await => {
+                    let asleep = failure(Code::Capture, super::super::awake::ASLEEP);
+                    Some((asleep, framed))
+                }
+                (refusal, _) => refusal,
+            };
             match refusal {
                 Some((refusal, true)) => {
                     super::stream::write_header(&mut paced, &refusal, super::stream::LANE_WRITE)
@@ -1888,6 +1919,17 @@ impl Machine {
             .unwrap_or_else(|_| Err(Error::new(Code::Capture, "The picture's work stopped.")))
             .and(pumped)
     }
+}
+
+/// Whether `daemon`'s display is awake for a picture, woken when it was
+/// asleep: its sleep read and its waking asked off the runtime, under
+/// `blocking`.
+async fn display_awake(daemon: &Daemon, blocking: &Arc<Semaphore>) -> bool {
+    daemon
+        .screen
+        .display
+        .awake(|asked| bounded::off_runtime(blocking, asked))
+        .await
 }
 
 /// The most of what the station sends on a bulk lane held between it and
@@ -2241,6 +2283,7 @@ mod listen;
 mod paced;
 mod person_open;
 mod recording;
+mod settle;
 
 use person_open::PersonGrants;
 pub(in crate::daemon) use person_open::PersonLease;

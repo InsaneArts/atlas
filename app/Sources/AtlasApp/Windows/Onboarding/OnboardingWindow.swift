@@ -20,6 +20,9 @@ final class OnboardingWindow: NSWindow, NSWindowDelegate, WindowPresenting {
   /// The controller's `run()`, its reading loop and its queue, from the first `present()`; it ends by itself once the
   /// controller has closed and a request under way has settled.
   private var work: Task<Void, Never>?
+  /// How many of the controller's asks to come back to the front the window has answered
+  /// (``OnboardingController/frontAsks``), so each is answered once.
+  private var frontAnswered = 0
   /// The drag ghost, which the permission panel's icon starts and the dock shows over System Settings.
   private let ghost = DragGhost()
   /// Moves the window. Made once the window exists, as it moves this window.
@@ -80,6 +83,14 @@ final class OnboardingWindow: NSWindow, NSWindowDelegate, WindowPresenting {
         if requested { self?.close() }
       }
     )
+    StateTracking.follow(
+      { [weak controller] in controller?.frontAsks },
+      apply: { [weak self] asks in
+        guard let self, asks > frontAnswered else { return }
+        frontAnswered = asks
+        comeForward()
+      }
+    )
   }
 
   /// Brings the window forward, its controller reading the facts and performing its requests while it is open. The app
@@ -123,6 +134,20 @@ final class OnboardingWindow: NSWindow, NSWindowDelegate, WindowPresenting {
     makeKey()
     NSApp.activate()
     return true
+  }
+
+  /// Comes back in front of every app's windows, the app's Dock icon showing: as the VM's add this window asked for
+  /// leaves Atlas's approval window, which is another app and took the front. When that app quits, macOS may bring
+  /// any app forward and leave this window behind it, which reads as Atlas having closed. A closed window stays
+  /// closed.
+  func comeForward() {
+    guard isPresented else { return }
+    DockIcon.settle(windowOpen: true)
+    // In front of the other apps' windows even where macOS keeps the focus with the app the person is in, as it
+    // lets an app take the focus only when the person acts in it.
+    orderFrontRegardless()
+    makeKey()
+    NSApp.activate()
   }
 
   /// Closes the window.

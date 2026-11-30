@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
@@ -15,6 +16,9 @@ struct Fake {
     launched: Mutex<Vec<String>>,
     passwords: Mutex<Vec<(String, String)>>,
     hidden: Mutex<HashSet<String>>,
+    /// The settings made, in order; none is made while `refusing`.
+    settings: Mutex<Vec<String>>,
+    refusing: bool,
 }
 
 impl Fake {
@@ -97,6 +101,21 @@ impl System for Fake {
 
     fn close_remote_login(&self) -> bool {
         true
+    }
+
+    fn never_sleep(&self) -> bool {
+        if !self.refusing {
+            self.settings.lock().unwrap().push("never sleep".into());
+        }
+        !self.refusing
+    }
+
+    fn no_screen_saver(&self, account: &Account) -> bool {
+        if !self.refusing {
+            let setting = format!("no screen saver for {}", account.uid);
+            self.settings.lock().unwrap().push(setting);
+        }
+        !self.refusing
     }
 
     fn root(&self) -> bool {
@@ -453,4 +472,48 @@ fn a_password_comes_from_the_line_after_sudos() {
         "s3cret"
     );
     assert!(account::password_line(&mut "\n".as_bytes()).is_err());
+}
+
+#[test]
+fn a_guest_is_set_never_to_sleep_and_its_account_never_to_start_a_screen_saver() {
+    let fake = Fake::with_account("atlas", Path::new("/Users/atlas"));
+
+    let set = awake::awake(&fake, "atlas");
+
+    assert_eq!(
+        set,
+        json!({"ok": true, "awake": {"power": true, "screenSaver": true}})
+    );
+    assert_eq!(
+        *fake.settings.lock().unwrap(),
+        ["never sleep", "no screen saver for 501"]
+    );
+    // Asked again, as a phase is: the same settings, made again.
+    awake::awake(&fake, "atlas");
+    assert_eq!(fake.settings.lock().unwrap().len(), 4);
+}
+
+#[test]
+fn a_setting_that_cannot_be_made_is_said_and_stops_no_setup() {
+    let refusing = Fake {
+        refusing: true,
+        ..Fake::with_account("atlas", Path::new("/Users/atlas"))
+    };
+
+    let set = awake::awake(&refusing, "atlas");
+
+    assert_eq!(
+        set,
+        json!({"ok": true, "awake": {"power": false, "screenSaver": false}})
+    );
+}
+
+#[test]
+fn a_guest_with_no_such_account_still_never_sleeps() {
+    let fake = Fake::default();
+
+    let set = awake::awake(&fake, "atlas");
+
+    assert_eq!(set["awake"], json!({"power": true, "screenSaver": false}));
+    assert_eq!(*fake.settings.lock().unwrap(), ["never sleep"]);
 }

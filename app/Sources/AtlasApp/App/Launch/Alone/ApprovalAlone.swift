@@ -3,7 +3,7 @@ import AtlasCommands
 
 /// `--approve ID`: the approval window on its own, for a request a command made of the person, as `atlas` opens it
 /// through Atlas.app whether or not Atlas is set up. It needs no settings, menu bar or service, and quits once the
-/// window closes.
+/// window closes, the front given back first to the Atlas that keeps running, if one shows windows (``FrontHandBack``).
 enum ApprovalAlone {
   /// Opens the approval window for the request `id` and runs until it closes.
   ///
@@ -18,7 +18,7 @@ enum ApprovalAlone {
     let controller = ApprovalController(
       id: id,
       commands: commands,
-      links: ApprovalLinks(close: { NSApp.terminate(nil) }, clock: clock)
+      links: ApprovalLinks(close: { NSApp.terminate(nil) }, handBack: { FrontHandBack.live() }, clock: clock)
     )
     let window = ApprovalWindow(controller: controller)
     let delegate = ApprovalAppDelegate(controller: controller)

@@ -57,10 +57,7 @@ impl Fixture {
                 ("TERM", "dumb"),
                 ("NO_COLOR", "1"),
             ])
-            .env(
-                atlas_client::host_session::desktops::TEST_HOME,
-                self.directory.path(),
-            )
+            .env(atlas_client::station::TEST_HOME, self.directory.path())
             .env("ATLAS_CONFIG", self.config("broken.toml"))
             .stdin(Stdio::null());
         if let Some(config) = config {
@@ -513,10 +510,7 @@ fn pipelined_cursor_initialization_guards_an_imported_plain_mcp_connection() {
         without_a_session(Command::new(env!("CARGO_BIN_EXE_atlas")))
             .args(["--config", config.to_str().unwrap(), "mcp"])
             .env("HOME", fixture.directory.path())
-            .env(
-                atlas_client::host_session::desktops::TEST_HOME,
-                fixture.directory.path(),
-            )
+            .env(atlas_client::station::TEST_HOME, fixture.directory.path())
             .env_remove("ATLAS_DESKTOP")
             .env_remove("ATLAS_DESKTOP_KEY")
             .stdin(Stdio::piped())
@@ -578,10 +572,7 @@ fn mcp_ends_on_a_signal_while_its_host_still_holds_the_pipe_open() {
         without_a_session(Command::new(env!("CARGO_BIN_EXE_atlas")))
             .args(["--config", config.to_str().unwrap(), "mcp"])
             .env("HOME", fixture.directory.path())
-            .env(
-                atlas_client::host_session::desktops::TEST_HOME,
-                fixture.directory.path(),
-            )
+            .env(atlas_client::station::TEST_HOME, fixture.directory.path())
             .env_remove("ATLAS_DESKTOP")
             .env_remove("ATLAS_DESKTOP_KEY")
             .stdin(Stdio::piped())
@@ -642,10 +633,7 @@ fn a_worker_inside_the_helper_touches_no_desktop_choice() {
                 .current_dir(fixture.directory.path())
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
-                .env(
-                    atlas_client::host_session::desktops::TEST_HOME,
-                    fixture.directory.path(),
-                )
+                .env(atlas_client::station::TEST_HOME, fixture.directory.path())
                 .env("ATLAS_SESSION", "probe")
                 .args(["--config", config.to_str().unwrap()])
                 .args(args)

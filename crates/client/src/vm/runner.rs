@@ -114,14 +114,19 @@ pub enum Operation {
 }
 
 /// Where a new VM's setup stands, as its add knows it from the guest's
-/// own word: whether each permission is allowed, and whether its daemon is
-/// restarting to take Screen Recording. Nothing of the guest's keyboard:
-/// Atlas VM types Fill In for the U.S. layout, whatever a guest says.
+/// own word: whether each permission is allowed, whether its daemon is
+/// restarting to take Screen Recording, whether macOS is asking once more
+/// there, in an alert the person answers, and whether both are allowed
+/// while the guest is still checking its screen, so its setup is not done
+/// yet. Nothing of the guest's keyboard: Atlas VM types Fill In for the
+/// U.S. layout, whatever a guest says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Guide {
     pub recording: bool,
     pub accessibility: bool,
     pub restarting: bool,
+    pub asking: bool,
+    pub checking: bool,
 }
 
 impl Operation {
@@ -215,12 +220,24 @@ impl Operation {
                 input,
                 setup: true,
             } => json!({"op": op, "change": change, "input": input, "setup": true}),
-            Self::Guide { window, guide } => json!({
-                "op": op,
-                "window": window,
-                "steps": {"recording": guide.recording, "accessibility": guide.accessibility},
-                "restarting": guide.restarting,
-            }),
+            Self::Guide { window, guide } => {
+                let mut told = json!({
+                    "op": op,
+                    "window": window,
+                    "steps": {"recording": guide.recording, "accessibility": guide.accessibility},
+                    "restarting": guide.restarting,
+                });
+                // Each written only when set, so a guide with nothing asked
+                // or checked reads as it did before; an Atlas VM that does
+                // not know them reads past them.
+                if guide.asking {
+                    told["asking"] = json!(true);
+                }
+                if guide.checking {
+                    told["checking"] = json!(true);
+                }
+                told
+            }
             Self::Install { change, install } => json!({
                 "op": op,
                 "change": change,

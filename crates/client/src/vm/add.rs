@@ -41,6 +41,7 @@ use atlas_core::{
     files::Token,
 };
 use atlas_session::{
+    compatibility::SETUP_SETTLED,
     control::{GuestStop, Outcome as Applied},
     keys::PairingSecret,
 };
@@ -186,6 +187,14 @@ struct Posture {
     /// What it says it waits for, in its own words, for each of them not
     /// allowed.
     waiting: Vec<String>,
+    /// Whether macOS asks there in the alert the guest's own picture
+    /// raised, open still: the one the person is told to allow. Never any
+    /// other alert of macOS's, and never from a guest that does not say.
+    asking: bool,
+    /// Whether its first setup is settled: what macOS asks at Atlas's first
+    /// picture answered, and its desktop left empty. None from a guest
+    /// that does not say, whose setup is done once both are allowed.
+    settled: Option<bool>,
     /// Its own Stop, as its daemon's run took it in; none when it cannot
     /// be told.
     own: Option<GuestStop>,
@@ -204,6 +213,10 @@ impl Posture {
         .filter(|(allowed, _)| *allowed != Some(true))
         .filter_map(|(_, said)| said.as_str().map(str::to_owned))
         .collect();
+        // Read only from a guest that declares it says them.
+        let says = hello["daemon"]["capabilities"]
+            .as_array()
+            .is_some_and(|names| names.iter().any(|name| name == SETUP_SETTLED));
         Self {
             remote_login: hello["remoteLogin"]
                 .as_str()
@@ -213,6 +226,8 @@ impl Posture {
             recording,
             accessibility,
             waiting,
+            asking: says && hello["setup"]["asking"] == true,
+            settled: says.then(|| hello["setup"]["settled"] == true),
             own: GuestStop::of_hello(hello),
         }
     }
@@ -228,6 +243,26 @@ impl Posture {
     /// Whether Screen Recording and Accessibility are both allowed.
     fn allowed(&self) -> bool {
         self.recording == Some(true) && self.accessibility == Some(true)
+    }
+
+    /// Whether its setup is done: both allowed, and settled as far as it
+    /// says.
+    fn set_up(&self) -> bool {
+        self.allowed() && self.settled != Some(false)
+    }
+
+    /// Whether macOS asks once more there now: the guest's word that the
+    /// alert its own picture raised is open. No other alert counts, so the
+    /// person is never told to allow one Atlas did not raise.
+    fn asked_again(&self) -> bool {
+        self.asking
+    }
+
+    /// Whether both are allowed and the guest is still checking its screen,
+    /// with nothing asked yet: its setup is not done until it says it is
+    /// settled. Never for a guest that does not say.
+    fn checking(&self) -> bool {
+        self.allowed() && self.settled == Some(false) && !self.asked_again()
     }
 
     /// Why the guest is not closed; none once Remote Login is off and its

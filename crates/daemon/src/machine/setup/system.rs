@@ -3,6 +3,7 @@
 use super::{Account, System};
 use std::{
     io::Write,
+    os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
     time::Duration,
@@ -138,6 +139,38 @@ impl System for Real {
                 .stderr(Stdio::null()),
         )
         .is_ok()
+    }
+
+    fn never_sleep(&self) -> bool {
+        // `-a`: on every power source. Zero is never, for each timer.
+        succeeded(Command::new("/usr/bin/pmset").args([
+            "-a",
+            "displaysleep",
+            "0",
+            "sleep",
+            "0",
+            "disksleep",
+            "0",
+        ]))
+    }
+
+    fn no_screen_saver(&self, account: &Account) -> bool {
+        // The account's own setting for this Mac, so written as the account,
+        // through its own preferences: an idle time of zero is never.
+        succeeded(
+            Command::new("/usr/bin/defaults")
+                .args([
+                    "-currentHost",
+                    "write",
+                    "com.apple.screensaver",
+                    "idleTime",
+                    "-int",
+                    "0",
+                ])
+                .uid(account.uid)
+                .gid(account.gid)
+                .env("HOME", &account.home),
+        )
     }
 
     fn root(&self) -> bool {

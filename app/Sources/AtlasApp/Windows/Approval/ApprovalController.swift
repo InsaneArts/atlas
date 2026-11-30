@@ -6,9 +6,11 @@ import Observation
 /// The approval window's one observed object: the request a command made of the person, and their answer. It reads
 /// the request through the command line, shows it until its time runs out, and keeps the person's one answer through
 /// the command line too, which alone judges it. Once kept, the answer holds for
-/// ``AtlasUI/Motion/Duration/doneHold`` on the injected clock, or until Done, and the window closes. A way out while
-/// the person may still answer refuses; nothing here allows without the person's press. ``ApprovalPresenter``
-/// decides what the window says.
+/// ``AtlasUI/Motion/Duration/doneHold`` on the injected clock, or until Done, and the window closes; an allowed add
+/// holds nothing and closes at once, as a done mark would read as the VM made
+/// (``AtlasUI/ApprovalState/showsAnswer``). However the window closes, the front goes back first to the Atlas that
+/// keeps running (``FrontHandBack``). A way out while the person may still answer refuses; nothing here allows
+/// without the person's press. ``ApprovalPresenter`` decides what the window says.
 @Observable
 final class ApprovalController {
   /// The request's ID, as the command line named it.
@@ -27,6 +29,8 @@ final class ApprovalController {
   @ObservationIgnored private let doneHold = DoneHold()
   /// Whether an answer was sent, so the person's answer is sent once however often a button is pressed.
   @ObservationIgnored private var answered = false
+  /// Whether the front was given back, so it is given once however the window closes.
+  @ObservationIgnored private var handedBack = false
 
   /// Creates the approval window's controller.
   ///
@@ -92,8 +96,8 @@ final class ApprovalController {
   }
 
   /// Sends the person's answer, once: allowed or refused as they pressed, while the request still asks or is being
-  /// read. What the command line kept shows, then the window closes after its hold; an answer it did not take says
-  /// why, with Close alone.
+  /// read. What the command line kept shows, then the window closes after its hold, or at once for an allowed add;
+  /// an answer it did not take says why, with Close alone.
   ///
   /// - Parameter allow: Whether the person allowed it.
   func answer(allow: Bool) async {
@@ -108,9 +112,9 @@ final class ApprovalController {
     }
   }
 
-  /// Whether the app may end now, as Quit asks: once nothing is left to answer or being kept. Until then it starts
-  /// closing as Close does, refusing first while the person may still answer, and the window ends the app once it
-  /// has.
+  /// Whether the app may end now, as Quit asks: once nothing is left to answer or being kept, the front given back
+  /// first. Until then it starts closing as Close does, refusing first while the person may still answer, and the
+  /// window ends the app once it has.
   ///
   /// - Returns: Whether the app may end now.
   func mayQuit() -> Bool {
@@ -119,6 +123,7 @@ final class ApprovalController {
       close()
       return false
     case .answered, .answeredEarlier, .expired, .failed:
+      handBack()
       return true
     }
   }
@@ -132,19 +137,34 @@ final class ApprovalController {
     }
     guard phase == .asking || phase == .loading else {
       if case .answering = phase { return }
-      links.close()
+      leave()
       return
     }
     Task { await answer(allow: false) }
   }
 
-  /// Shows the kept answer for its hold on the injected clock, or until Done, then closes the window.
+  /// Shows the kept answer for its hold on the injected clock, or until Done, then closes the window. An allowed add
+  /// shows nothing and closes at once (``AtlasUI/ApprovalState/showsAnswer``): nothing between Allow and the VM made
+  /// may read as finished.
   ///
   /// - Parameter allowed: Whether the person allowed it.
   private func hold(allowed: Bool) async {
     phase = .answered(allowed: allowed)
-    await doneHold.hold(on: links.clock)
+    if state.showsAnswer { await doneHold.hold(on: links.clock) }
+    leave()
+  }
+
+  /// Closes the window, the front given back first, so the Atlas that keeps running is in front once this app ends.
+  private func leave() {
+    handBack()
     links.close()
+  }
+
+  /// Gives the front back to the Atlas that keeps running, once.
+  private func handBack() {
+    guard !handedBack else { return }
+    handedBack = true
+    links.handBack()
   }
 
   /// The request's time ran out before an answer: nothing changes, and the window offers Close alone.

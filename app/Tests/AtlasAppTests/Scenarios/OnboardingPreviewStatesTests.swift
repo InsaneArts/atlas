@@ -280,12 +280,20 @@
       var vmDone = loaded(try onVM(vm(added: true)))
       vmDone.choices.checked = true
       vmDone.choices.agentsDone = true
+      // Atlas VM counts no bytes while it checks this Mac.
+      var vmChecking = vm(steps: ["agent"])
+      vmChecking["progress"] = ["phase": "checking"]
+      // Go On pressed with the VM made: this window's add runs, and its process is not the one the record names yet.
+      var vmInstallWaiting = loaded(try onVM(vm(steps: ["agent", "created"], phase: "done", running: false)))
+      vmInstallWaiting.addingHere = true
       let presented: [String: OnboardingSnapshot] = [
         "Desktop": desktop,
         "Desktop, no VM": noVM,
+        "VM checking": loaded(try onVM(vmChecking)),
         "VM download": loaded(try onVM(vm(phase: "downloading"))),
         "VM install": loaded(try onVM(vm(steps: ["agent", "created"], phase: "done"))),
         "VM installing macOS": loaded(try onVM(vm(steps: ["agent"], phase: "installing", fraction: 0.77))),
+        "VM install, waiting for the answer": vmInstallWaiting,
         "VM allow": loaded(try onVM(vm(steps: made + ["shown"], allowed: (false, false)))),
         "VM stopped": loaded(try onVM(vm(phase: "downloading", running: false))),
         "VM failed": loaded(

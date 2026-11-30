@@ -1721,6 +1721,12 @@ pub(super) enum MachineSetup {
         #[arg(long)]
         source: PathBuf,
     },
+    /// Set the guest never to sleep, and its account's screen saver never
+    /// to start by itself.
+    Awake {
+        #[arg(long)]
+        account: String,
+    },
     /// Write and start the guest's jobs, and hand it the pairing secret.
     Jobs {
         #[arg(long)]

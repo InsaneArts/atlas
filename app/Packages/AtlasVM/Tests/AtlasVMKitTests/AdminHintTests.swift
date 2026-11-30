@@ -40,7 +40,7 @@ struct AdminHintTests {
     }
   }
 
-  @Test("Fill In types the name, Tab and the password by the U.S. layout's keys, and never Return")
+  @Test("Fill In selects each field's text, then types the name, Tab and the password by U.S. keys, never Return")
   func fillInTypesNameTabPassword() throws {
     let hint = try #require(AdminHint(setup: true, password: password))
 
@@ -50,8 +50,10 @@ struct AdminHintTests {
     let name: [UInt16] = [0, 17, 37, 0, 1, 27, 0, 2, 46, 34, 45]
     // b c d e f g h j k n p r s t u v b c d e.
     let typed: [UInt16] = [11, 8, 2, 14, 3, 5, 4, 38, 40, 45, 35, 15, 1, 17, 32, 9, 11, 8, 2, 14]
-    #expect(strokes.map(\.code) == name + [KeyStroke.tab.code] + typed)
+    let select = KeyStroke.selectAll.code
+    #expect(strokes.map(\.code) == [select] + name + [KeyStroke.tab.code, select] + typed)
     #expect(strokes.allSatisfy { !$0.shift })
+    #expect(strokes.filter(\.command) == [.selectAll, .selectAll], "each field's text selected first, nothing else")
     #expect(
       strokes.allSatisfy {
         !KeyStroke.sending
@@ -76,7 +78,7 @@ struct AdminHintTests {
 
     #expect(read == (try decoder.decode(ControlOperation.self, from: Data(bare.utf8))))
     #expect(written?["layout"] == nil && written?["keys"] == nil)
-    #expect(hint.strokes?.first == KeyStroke(code: 0), "a by the U.S. a key")
+    #expect(hint.strokes?.dropFirst().first == KeyStroke(code: 0), "a by the U.S. a key")
   }
 
   @Test("a character no key types stops Fill In before any key, and a chart's Return or Enter is never a key to type")

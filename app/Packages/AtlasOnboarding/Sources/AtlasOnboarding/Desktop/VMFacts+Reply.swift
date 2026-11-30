@@ -21,6 +21,11 @@ extension VMFacts {
       let screenCapture: Bool?
       /// Accessibility.
       let accessibility: Bool?
+      /// Whether macOS asks once more there; unsaid by an Atlas that does not know of it.
+      let asking: Bool?
+      /// Whether Atlas is still checking the guest's screen once both are allowed; unsaid by an Atlas that does not
+      /// know of it.
+      let checking: Bool?
     }
 
     /// Whether the process making the add still runs.
@@ -70,6 +75,8 @@ extension VMFacts {
     setup = reply.setup.flatMap(Setup.init(rawValue:))
     recordingAllowed = reply.allowed?.screenCapture ?? false
     accessibilityAllowed = reply.allowed?.accessibility ?? false
+    asking = reply.allowed?.asking ?? false
+    checking = reply.allowed?.checking ?? false
     failure = reply.failure
     adderRunning = reply.adder?.running
     ready = reply.ready ?? false

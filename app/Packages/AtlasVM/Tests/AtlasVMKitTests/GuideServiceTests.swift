@@ -85,6 +85,65 @@ struct GuideServiceTests {
     #expect(ControlHello.ours.capabilities.contains("guide"))
   }
 
+  @Test("a guide says macOS asks once more only when the add says so, and one that says nothing reads as not asking")
+  func asking() async throws {
+    let asked = #"""
+      {"op":"guide","window":"\#(opener.text)","steps":{"recording":true,"accessibility":true},"restarting":false,"asking":true}
+      """#
+    let unsaid = #"""
+      {"op":"guide","window":"\#(opener.text)","steps":{"recording":true,"accessibility":true},"restarting":false}
+      """#
+    let decoder = JSONDecoder()
+
+    let read = try decoder.decode(ControlOperation.self, from: Data(asked.utf8))
+    let older = try decoder.decode(ControlOperation.self, from: Data(unsaid.utf8))
+    let written = try JSONSerialization.jsonObject(with: JSONEncoder().encode(read)) as? [String: Any]
+    let plain = try JSONSerialization.jsonObject(with: JSONEncoder().encode(older)) as? [String: Any]
+
+    #expect(read == .guide(window: opener, SetupGuide(recording: true, accessibility: true, asking: true)))
+    #expect(older == .guide(window: opener, SetupGuide(recording: true, accessibility: true)))
+    #expect(written?["asking"] as? Bool == true)
+    #expect(plain?["asking"] == nil, "written only when set")
+
+    // Drawn as told, through the service, and nothing of the VM touched.
+    let folders = try Folders()
+    let host = FakeHost(power: .running)
+    let service = try service(host, in: folders)
+    _ = await service.answer(.window(opener, input: true, setup: true))
+    let told = await service.answer(read)
+    #expect(told.ok)
+    #expect(await host.guides.last?.asking == true)
+    #expect(await host.calls == ["openWindow"])
+  }
+
+  /// A guide line as the add sends it once both are allowed, with `more` after its restart.
+  private func bothOn(_ more: String = "") -> String {
+    #"{"op":"guide","window":"\#(opener.text)","steps":{"recording":true,"accessibility":true},"restarting":false\#(more)}"#
+  }
+
+  @Test("told both on, then checking, then asking, then neither, the guide is done only at the last")
+  func theOrderTheAddTells() throws {
+    let lines = [bothOn(#","checking":true"#), bothOn(#","asking":true"#), bothOn()]
+    let decoder = JSONDecoder()
+
+    let told = try lines.map { line -> SetupGuide in
+      guard case .guide(_, let guide) = try decoder.decode(ControlOperation.self, from: Data(line.utf8)) else {
+        throw CocoaError(.coderInvalidValue)
+      }
+      return guide
+    }
+    let checking = try JSONSerialization.jsonObject(
+      with: JSONEncoder().encode(ControlOperation.guide(window: opener, told[0]))
+    )
+
+    #expect(told.map(\.checking) == [true, false, false])
+    #expect(told.map(\.asking) == [false, true, false])
+    #expect(told.map(\.isDone) == [false, false, true])
+    #expect((checking as? [String: Any])?["checking"] as? Bool == true, "written back as it was told")
+    let older = try decoder.decode(ControlOperation.self, from: Data(bothOn().utf8))
+    #expect(older == .guide(window: opener, SetupGuide(recording: true, accessibility: true)))
+  }
+
   @Test("no request makes Atlas VM type into the VM: Fill In is the person's press alone")
   func noRequestTypes() async throws {
     let folders = try Folders()

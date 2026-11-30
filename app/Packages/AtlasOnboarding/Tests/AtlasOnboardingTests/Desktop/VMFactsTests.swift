@@ -64,4 +64,39 @@ struct VMFactsTests {
     shown["setup"] = "resuming"
     #expect(try #require(try onVM(shown).vm).allowSteps == [.done, .done])
   }
+
+  @Test("Atlas checking the VM's screen is said once both are on, until macOS asks or the add goes on")
+  func checksScreen() throws {
+    var shown = vm(steps: ["created", "started", "installed", "closed", "shown"], setup: "waiting")
+    shown["allowed"] = ["screenCapture": true, "accessibility": true, "checking": true]
+    let checking = try #require(try onVM(shown).vm)
+    #expect(checking.checksScreen && !checking.asksAgain)
+    #expect(checking.allowSteps == [.done, .done])
+    shown["allowed"] = ["screenCapture": true, "accessibility": true, "asking": true, "checking": true]
+    #expect(try #require(try onVM(shown).vm).checksScreen == false, "what macOS asks is said in its place")
+    shown["allowed"] = ["screenCapture": true, "accessibility": true]
+    #expect(try #require(try onVM(shown).vm).checksScreen == false, "an Atlas that says nothing of it checks nothing")
+    shown["allowed"] = ["screenCapture": true, "accessibility": true, "checking": true]
+    shown["setup"] = "resuming"
+    #expect(try #require(try onVM(shown).vm).checksScreen == false)
+  }
+
+  @Test("macOS asking once more is said while the add waits in the VM's window, and never once the add went on")
+  func asksAgain() throws {
+    var shown = vm(steps: ["created", "started", "installed", "closed", "shown"], setup: "waiting")
+    shown["allowed"] = ["screenCapture": true, "accessibility": true, "asking": true]
+    let asking = try #require(try onVM(shown).vm)
+    #expect(asking.asksAgain)
+    #expect(asking.allowSteps == [.done, .done], "two ticks, and something still to do")
+    shown["allowed"] = ["screenCapture": true, "accessibility": false, "asking": true]
+    #expect(try #require(try onVM(shown).vm).asksAgain, "asked beside the step still to do")
+    shown["allowed"] = ["screenCapture": true, "accessibility": true]
+    #expect(try #require(try onVM(shown).vm).asksAgain == false, "an Atlas that says nothing of it asks nothing")
+    shown["allowed"] = ["screenCapture": true, "accessibility": true, "asking": true]
+    shown["setup"] = "resuming"
+    #expect(try #require(try onVM(shown).vm).asksAgain == false)
+    shown["setup"] = "waiting"
+    shown["steps"] = ["created", "started", "installed", "closed", "shown", "allowed"]
+    #expect(try #require(try onVM(shown).vm).asksAgain == false)
+  }
 }

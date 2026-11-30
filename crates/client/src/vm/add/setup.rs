@@ -3,11 +3,14 @@
 //! Screen & System Audio Recording and Accessibility as macOS asks in the
 //! guest. The add waits for both through the guest's own hello, read
 //! through its keeper, riding the restart that takes Screen Recording, and
-//! tells the window's guide each time where they stand. Then
-//! its window-on is settled for good, its input is turned off, and the
-//! setup is done only on the proof the window gives. The VM is still being
-//! added all the while: no agent reaches it until the add's own Resume
-//! ([`super::resume`]), or the person's, ends the add.
+//! tells the window's guide each time where they stand. A guest that says
+//! so then settles its setup itself: it takes one picture, so macOS asks
+//! once more while the person is at the window, and quits the System
+//! Settings it opened; the add waits for that too, and the guide shows
+//! what macOS asks. Then its window-on is settled for good, its input is
+//! turned off, and the setup is done only on the proof the window gives.
+//! The VM is still being added all the while: no agent reaches it until
+//! the add's own Resume ([`super::resume`]), or the person's, ends the add.
 use super::{Adding, Means, Posture};
 use crate::vm::{
     guest_words,
@@ -48,6 +51,9 @@ const GUIDE: &str = "guide";
 /// Recording.
 const RESTARTING: &str =
     "Atlas is restarting in the VM to use Screen Recording. Accessibility is next.";
+/// What the add says while macOS asks once more in the guest.
+const ASKING: &str = "macOS asks once more in the VM. Click Allow in its window, so Atlas can \
+                      see the screen without asking each time.";
 /// How long the guide shows both allowed before the window's input goes.
 const SETTLED_SHOWN: Duration = Duration::from_secs(2);
 
@@ -205,8 +211,11 @@ impl<'a, M: Means> Adding<'a, M> {
         }
     }
 
-    /// Screen Recording and Accessibility both allowed, as the guest's own
-    /// hello says: what it says it waits for is kept and said as it changes.
+    /// Screen Recording and Accessibility both allowed, and the setup
+    /// settled where the guest says whether it is, as the guest's own
+    /// hello says: what it says it waits for, and that macOS asks once
+    /// more, is kept and said as it changes. Between both allowed and that
+    /// word, the guide is told the guest is checking, never that it is done.
     /// A guest that does not answer, as while it restarts to take Screen
     /// Recording, is waited for. The wait is bounded by the time gone by
     /// since its first look, on the means' monotonic clock, so slow replies
@@ -219,8 +228,11 @@ impl<'a, M: Means> Adding<'a, M> {
         let began = self.means.now();
         loop {
             match self.means.posture(&selected, &vm) {
-                Ok(posture) if posture.allowed() => {
-                    self.setup().waiting = None;
+                Ok(posture) if posture.set_up() => {
+                    let setup = self.setup();
+                    setup.waiting = None;
+                    setup.asking = false;
+                    setup.checking = false;
                     if self.guided(guide_of(&posture)) {
                         self.means.wait(SETTLED_SHOWN);
                     }
@@ -258,9 +270,25 @@ impl<'a, M: Means> Adding<'a, M> {
             }
             self.means.wait(ALLOWING.every);
         }
+        let known = self.known.as_ref();
         Err(Error::new(
             Code::NotReady,
-            format!("Atlas is not allowed in the VM yet; its window stays open. {AGAIN}"),
+            if known.is_some_and(|known| known.asking) {
+                format!(
+                    "macOS is still asking in the VM; its window stays open. Click Allow in \
+                     it. {AGAIN}"
+                )
+            } else if known.is_some_and(|known| known.checking) {
+                // Both allowed, and the guest never said it was settled:
+                // most likely an alert of macOS's it did not raise is open.
+                format!(
+                    "Atlas is allowed in the VM, but it has not finished checking the VM's \
+                     screen; its window stays open. If macOS shows an alert there, answer it. \
+                     {AGAIN}"
+                )
+            } else {
+                format!("Atlas is not allowed in the VM yet; its window stays open. {AGAIN}")
+            },
         ))
     }
 
@@ -293,24 +321,38 @@ impl<'a, M: Means> Adding<'a, M> {
         told
     }
 
-    /// Keep which of the two the guest says `posture` allows, and keep and
-    /// say what it waits for, in its own words, each when it changed.
+    /// Keep which of the two the guest says `posture` allows, whether
+    /// macOS asks once more there and whether the guest is still checking
+    /// its screen, and keep and say what it waits for, in its own words,
+    /// each when it changed; that macOS asks is said as it begins to.
     fn seen(&mut self, posture: &Posture) -> Result<()> {
         let words = guest_words::said_of(&posture.waiting.join(" "), &self.record.name);
         let words = (!words.is_empty()).then_some(words);
         let recording = posture.recording == Some(true);
         let accessibility = posture.accessibility == Some(true);
+        let (asking, checking) = (posture.asked_again(), posture.checking());
         let setup = self.setup();
         let changed = setup.waiting != words;
-        if !changed && setup.recording == recording && setup.accessibility == accessibility {
+        let asked = asking && !setup.asking;
+        if !changed
+            && setup.recording == recording
+            && setup.accessibility == accessibility
+            && setup.asking == asking
+            && setup.checking == checking
+        {
             return Ok(());
         }
         setup.waiting.clone_from(&words);
         setup.recording = recording;
         setup.accessibility = accessibility;
+        setup.asking = asking;
+        setup.checking = checking;
         self.keep()?;
         if changed && let Some(words) = words {
             self.say(&format!("In the VM: {words}"));
+        }
+        if asked {
+            self.say(ASKING);
         }
         Ok(())
     }
@@ -478,5 +520,7 @@ fn guide_of(posture: &Posture) -> Guide {
         recording: posture.recording == Some(true),
         accessibility: posture.accessibility == Some(true),
         restarting: false,
+        asking: posture.asked_again(),
+        checking: posture.checking(),
     }
 }

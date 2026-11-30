@@ -28,6 +28,7 @@ struct ActionTests {
       (.finishVM("vm"), ["onboarding", "finish", "--desktop", "vm"]),
       (.addVM(name: nil), ["desktop", "add", "vm"]),
       (.addVM(name: "vm-2"), ["desktop", "add", "vm", "--name", "vm-2"]),
+      (.listDesktops, ["desktop", "list"]),
       (.removeVM("work"), ["desktop", "remove", "work"]),
       (.maintainVM("work", end: false), ["desktop", "maintain", "work"]),
       (.maintainVM("work", end: true), ["desktop", "maintain", "work", "--end"]),

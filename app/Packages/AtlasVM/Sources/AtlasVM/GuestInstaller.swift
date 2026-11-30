@@ -214,6 +214,10 @@ actor GuestInstaller {
       try keep(&progress, .published)
     }
     if !progress.passed(.jobs) {
+      // Set never to sleep before its daemon starts: a guest's display
+      // asleep gives agents black pictures. Safe to repeat, and a setting
+      // that cannot be made stops nothing.
+      try setup(atlas, root("awake --account \(Self.account)"))
       let paired = progress.paired ? " --paired" : ""
       try setup(
         atlas,

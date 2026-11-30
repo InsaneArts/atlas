@@ -1,11 +1,12 @@
 //! A machine desktop's daemon as its installed job starts it: enrolling
 //! until a station is committed, then serving that station on the guest's
-//! vsock port, and asking for Screen Recording, then Accessibility, in the
-//! VM's window.
+//! vsock port, asking for Screen Recording, then Accessibility, in the
+//! VM's window, and settling that setup once both are allowed. Its display
+//! is its own to keep awake.
 use super::{
     FRAMING, Listener, Machine, OPENING, PAIRINGS, accessibility,
     bounded::{BLOCKING, Bounded},
-    listen, recording,
+    listen, recording, settle,
 };
 use crate::{
     daemon::{facts, serve::Daemon},
@@ -105,6 +106,7 @@ async fn serve(named: Named) -> Result<()> {
         atlas_native::native::session_info,
     );
     daemon.screen.console = Console::Own;
+    daemon.screen.display = crate::daemon::awake::Display::OWN;
     let input_folder = folder.join("input");
     private_folder(&input_folder, Code::State)?;
     let input = Input::start(Starter::atlas(&input_folder)?, input_folder);
@@ -127,6 +129,12 @@ async fn serve(named: Named) -> Result<()> {
     let trust = accessibility::Own(machine.clone());
     let asked = accessibility::Record::at(machine.paired.accessibility.clone());
     tokio::spawn(async move { accessibility::watch(&trust, &asked).await });
+    // Its first setup settled once both are allowed: what macOS asks at the
+    // first picture answered, and its desktop left empty.
+    let setup = settle::Own(machine.clone());
+    let kept = settle::Record::at(machine.paired.accessibility.with_file_name("setup.json"));
+    let standing = machine.setup.clone();
+    tokio::spawn(async move { settle::watch(&setup, &kept, &standing).await });
     machine.serve(&listener).await
 }
 

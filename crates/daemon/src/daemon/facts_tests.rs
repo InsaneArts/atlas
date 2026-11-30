@@ -247,6 +247,7 @@ fn itself() -> Itself {
         },
         build: Some("b1".to_owned()),
         recording: true,
+        showing: Showing::default(),
     }
 }
 
@@ -291,7 +292,7 @@ fn the_machine_hello_says_what_the_station_proves_it_by() {
 
 #[test]
 fn a_machine_finds_itself_in_this_boot_as_its_kernel_says() {
-    let found = Itself::now(Some("b1".to_owned()), false);
+    let found = Itself::now(Some("b1".to_owned()), false, Showing::default());
 
     assert_eq!(found.boot, atlas_core::process::boot().ok());
     assert_eq!(

@@ -80,11 +80,19 @@ pub const INSTALLED: &str = "installed-v1";
 /// its files, and the fixture's scan of a challenge it was handed, each in
 /// the session its read was pinned to.
 pub const NATIVE_CHECK: &str = "native-check-v1";
+/// The guest's read hello says whether its first setup is settled
+/// (`setup.settled`): one picture taken once Screen Recording and
+/// Accessibility were both allowed, what macOS asked at it answered, and
+/// the System Settings the guest opened asked to quit; and whether macOS
+/// asks in the alert that picture raised, open still (`setup.asking`). A
+/// guest without it says neither, and its setup is done once both are
+/// allowed.
+pub const SETUP_SETTLED: &str = "setup-settled-v1";
 
 /// Every capability a machine guest declares when it serves all it can, in
 /// the order it declares them: what it serves is named from this list
 /// alone, and the station reads these names, never a helper's.
-pub const MACHINE: [&str; 19] = [
+pub const MACHINE: [&str; 20] = [
     CHANGES,
     STOP_REPORT,
     ACKNOWLEDGED,
@@ -104,6 +112,7 @@ pub const MACHINE: [&str; 19] = [
     PICTURES,
     INSTALLED,
     NATIVE_CHECK,
+    SETUP_SETTLED,
 ];
 
 /// What a guest declares in its hello.

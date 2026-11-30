@@ -127,6 +127,48 @@ struct ApprovalStateTests {
     }
   }
 
+  @Test("an allowed add never reads as done: no check, no Done and no Allowed, as making the VM has only begun")
+  func anAllowedAddNeverReadsAsDone() {
+    let state = Self.state(.add, .answered(allowed: true))
+    #expect(!state.showsAnswer, "its window closes at once")
+    #expect(state.card == Self.state(.add, .answering(.allow)).card, "the card stays as while the answer was kept")
+    #expect(!state.card.isDone)
+    #expect(state.card.doneButton == nil)
+    #expect(state.card.shownTitle == "Add the VM “work”?")
+    #expect(!state.card.shownMessage.contains("Allowed") && !state.card.shownTitle.contains("Allowed"))
+  }
+
+  @Test(
+    "every other kept answer shows for a moment before the window closes, a refused add among them",
+    arguments: [
+      (ApprovalOperation.add, false),
+      (.remove, true),
+      (.remove, false),
+      (.uninstall, true),
+      (.cancelUninstall, true),
+      (.maintain(restart: false), true),
+      (.maintain(restart: true), true),
+      (.endMaintenance, true),
+    ]
+  )
+  func everyOtherAnswerShows(operation: ApprovalOperation, allowed: Bool) {
+    let state = Self.state(operation, .answered(allowed: allowed))
+    #expect(state.showsAnswer)
+    #expect(state.card.isDone)
+    #expect(state.card.shownTitle == (allowed ? "Allowed" : "Not allowed"))
+  }
+
+  @Test("no answer shows before one is kept, nor for one given before the window opened again")
+  func nothingShowsBeforeAnAnswerIsKept() {
+    let phases: [ApprovalPhase] = [
+      .loading, .asking, .answering(.allow), .answering(.refuse), .answeredEarlier(.allowed), .expired, .failed("No."),
+    ]
+    for phase in phases {
+      #expect(!Self.state(.remove, phase).showsAnswer)
+      #expect(!Self.state(.add, phase).card.isDone, "an add shows no check at any point")
+    }
+  }
+
   @Test("an expired request offers Close alone")
   func expiredCloses() {
     let card = Self.state(.add, .expired).card

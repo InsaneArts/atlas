@@ -34,10 +34,6 @@ const PATIENCE: Duration = Duration::from_secs(5);
 /// The most a binding holds.
 const LIMIT: u64 = 128;
 
-/// Where a test's Atlas keeps its bindings in place of the account's home.
-#[cfg(any(test, feature = "test-support"))]
-pub const TEST_HOME: &str = "ATLAS_TEST_BINDINGS_HOME";
-
 /// The bindings of one account.
 pub struct Bindings {
     folder: PathBuf,
@@ -67,8 +63,8 @@ impl Bindings {
     pub fn of_account() -> Result<Self> {
         // A test's Atlas keeps its bindings in the test's own folder.
         #[cfg(any(test, feature = "test-support"))]
-        if let Some(home) = std::env::var_os(TEST_HOME) {
-            return Ok(Self::in_home(Path::new(&home)));
+        if let Some(home) = crate::station::test_home() {
+            return Ok(Self::in_home(&home));
         }
         Ok(Self::in_home(&atlas_core::config::home()?))
     }

@@ -1,9 +1,10 @@
 //! Atlas put inside a machine desktop's guest, once, by root, in phases its
-//! host runs in order: the bundle published, the jobs that run it, a second
-//! administrator, the guest account demoted, and Remote Login closed. Each
-//! phase is safe to repeat, writes whole, reaches the disk before it
-//! answers, and says what it found.
+//! host runs in order: the bundle published, the guest set never to sleep,
+//! the jobs that run it, a second administrator, the guest account demoted,
+//! and Remote Login closed. Each phase is safe to repeat, writes whole,
+//! reaches the disk before it answers, and says what it found.
 mod account;
+mod awake;
 mod jobs;
 mod publish;
 mod record;
@@ -22,6 +23,9 @@ use std::path::{Path, PathBuf};
 pub enum Step {
     /// Publish the Atlas staged at `source` as `/Applications/Atlas.app`.
     Publish { change: Token, source: PathBuf },
+    /// Set the guest never to sleep its display, itself or its disks, and
+    /// `account`'s screen saver never to start by itself.
+    Awake { account: String },
     /// Write and start the machine job and the root installer, and hand
     /// the pairing secret to `account`; `paired` when the station has said
     /// its pairing is complete, so no secret is needed.
@@ -64,6 +68,7 @@ pub fn run(step: Step, input: &mut impl std::io::Read) -> Result<Value> {
     let system = system::Real;
     match step {
         Step::Publish { change, source } => publish::publish(&places, &system, &change, &source),
+        Step::Awake { account } => Ok(awake::awake(&system, &account)),
         Step::Jobs {
             desktop,
             enrolment,
@@ -159,6 +164,12 @@ trait System {
     fn hide(&self, name: &str) -> bool;
     /// Turn Remote Login off a second from now, apart from this process.
     fn close_remote_login(&self) -> bool;
+    /// Set the Mac never to sleep its display, itself or its disks, on any
+    /// power source: whether it was set.
+    fn never_sleep(&self) -> bool;
+    /// Set `account`'s screen saver never to start by itself: whether it
+    /// was set.
+    fn no_screen_saver(&self, account: &Account) -> bool;
     /// Whether this process runs as root, so what it makes is made root's.
     fn root(&self) -> bool;
 }

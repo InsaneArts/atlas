@@ -9,12 +9,31 @@ extension OnboardingWords {
   static let vmStopped = "Setting up the VM stopped."
   /// The add failed and said nothing Atlas could read.
   static let vmUnread = "Atlas couldn’t make the VM."
+  /// Under the two permissions while macOS asks once more in the VM, whether Atlas may see its screen without asking
+  /// each time.
+  static let vmAsksAgain = "macOS asks once more. Click Allow in the VM’s window."
+  /// Under the two permissions once both are on, while Atlas in the VM checks its screen to see whether macOS asks once
+  /// more.
+  static let vmChecksScreen = "Atlas is checking the VM’s screen."
   /// The most characters the VM's problem line takes with what to do next added: the setup window's fit test measures
   /// one this long on the download, install and permissions screens.
   static let vmProblemRoom = 270
   /// Done's paragraph with a VM: no login to come back to after a restart.
   static let vmDoneLede =
     "Atlas lives in your menu bar. Ask your agent to check something on screen and watch it work there."
+  /// On each of the VM's screens while the add waits for the person's answer in the approval window: under the
+  /// download's meter, and under the steps of the install and of the permissions once the add is asked to go on.
+  static let vmAwaitingAnswer = "Waiting for you to allow it…"
+  /// Under the download's meter once the add has begun, while Atlas VM does not say what it does yet.
+  static let vmGettingReady = "Getting ready…"
+  /// Under the download's meter while Atlas VM checks this Mac and chooses the macOS to install. A macOS already
+  /// downloaded is used again, and the install follows this with no download: Atlas VM has no word of its own for it.
+  static let vmChecking = "Checking this Mac…"
+  /// Under the download's meter once the download began, while its size is not known.
+  static let vmDownloadStarting = "Starting the download…"
+  /// Why an add the window followed ended with no VM made, once its record is gone or the VM is being removed: said
+  /// after the window's own words, as a failed add's reason is.
+  static let vmGone = "It is no longer being added."
 
   /// Why a kind of desktop cannot be chosen now, at the end of its row.
   ///
@@ -38,6 +57,18 @@ extension OnboardingWords {
   static func downloaded(_ progress: VMFacts.Progress?) -> String? {
     guard let received = progress?.received, let total = progress?.total, total > 0 else { return nil }
     return "\(gigabytes(received)) of \(gigabytes(total))"
+  }
+
+  /// What Atlas does while the download has no amount to show, so its meter never sits empty without words.
+  ///
+  /// - Parameter phase: What Atlas VM says making the VM does now; nil while it says nothing.
+  /// - Returns: "Checking this Mac…", "Starting the download…", or "Getting ready…" while Atlas VM says neither.
+  static func beforeDownload(_ phase: VMFacts.Phase?) -> String {
+    switch phase {
+    case .checking: vmChecking
+    case .downloading: vmDownloadStarting
+    case .installing, .done, .unknown, nil: vmGettingReady
+    }
   }
 
   /// Why the VM's add failed, in its own words: as a clause after the window's, without the terminal's way to go on,

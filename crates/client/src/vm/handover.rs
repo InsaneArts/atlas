@@ -125,12 +125,17 @@ impl Record {
 }
 
 /// What the person is told while an update is still handing `name`'s VM
-/// `vm` over to the new build: a handover kept in its station folder, or one
-/// that cannot be read. None when none is kept. Nothing finishes it on its
-/// own but the keeper's start and the next update.
+/// `vm` over to the new build: a handover kept in its station folder, in
+/// the home `lifecycle` is kept in, or one that cannot be read. None when
+/// none is kept. Nothing finishes it on its own but the keeper's start and
+/// the next update.
 #[must_use]
-pub fn unfinished(name: &str, vm: &DesktopId) -> Option<String> {
-    unfinished_in(&Station::own().ok()?.path_of(vm), name)
+pub(crate) fn unfinished(
+    lifecycle: &super::lifecycle::Lifecycle,
+    name: &str,
+    vm: &DesktopId,
+) -> Option<String> {
+    unfinished_in(&Station::under(lifecycle.home()).path_of(vm), name)
 }
 
 pub(super) fn unfinished_in(folder: &Path, name: &str) -> Option<String> {

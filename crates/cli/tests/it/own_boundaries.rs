@@ -9,12 +9,27 @@ use std::{
     process::{Command, Stdio},
 };
 
-/// `atlas` with `arguments`, as an agent in this account runs it: what it
-/// printed, and whether it succeeded.
+/// Settings of a test's own: one Second Login that is not there, so a
+/// command chooses its desktop without the settings of whoever runs the
+/// tests.
+const SETTINGS: &str = "default = \"main\"\noutput_dir = \"out\"\n\n[[desktops]]\n\
+                        name = \"main\"\nkind = \"user\"\nhelper_uid = 60001\n\
+                        socket_path = \"absent.sock\"\nidentity_probe = \"absent\"\n\
+                        input_socket = \"absent-input.sock\"\n";
+
+/// `atlas` with `arguments`, as an agent in this account runs it, but with
+/// settings, bindings and a station of the test's own, in a folder that
+/// goes with it: what it printed, and whether it succeeded. The account's
+/// own folder is still the account's, so what names it is still refused.
 fn atlas(arguments: &[&str]) -> (bool, Value) {
+    let own = tempfile::tempdir().unwrap();
+    let settings = own.path().join("atlas.toml");
+    std::fs::write(&settings, SETTINGS).unwrap();
     let output = atlas_core::spawn::spawn(
         Command::new(env!("CARGO_BIN_EXE_atlas"))
             .env("ATLAS_JSON", "1")
+            .env("ATLAS_CONFIG", &settings)
+            .env(atlas_client::station::TEST_HOME, own.path().join("home"))
             .args(arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

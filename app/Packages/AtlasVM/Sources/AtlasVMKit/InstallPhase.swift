@@ -6,7 +6,8 @@ public enum InstallPhase: Int, Codable, Sendable {
   case uploaded
   /// Atlas published as `/Applications/Atlas.app` by root.
   case published
-  /// The machine job and the root installer written and started.
+  /// The guest set never to sleep, and the machine job and the root
+  /// installer written and started.
   case jobs
   /// The second administrator made.
   case admin

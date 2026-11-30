@@ -83,9 +83,10 @@
       return state
     }()
 
-    /// Adding once allowed, just before the window closes.
+    /// A maintenance once allowed, just before the window closes. An allowed add shows no such moment: its window
+    /// closes at once.
     static let approvalAllowed: ApprovalState = {
-      var state = approvalAdd
+      var state = approvalMaintain
       state.phase = .answered(allowed: true)
       return state
     }()

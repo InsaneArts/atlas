@@ -20,6 +20,13 @@
       return state
     }()
 
+    /// The add checking this Mac, before any of macOS is down: the meter empty, the line under it saying so.
+    @MainActor public static let onboardingVMChecking = OnboardingState(
+      content: .screen(.vmDownload(onboardingVMCheckingScreen)),
+      footer: onboardingVMFooter(2),
+      note: .none
+    )
+
     /// macOS coming down: Continue waits until the VM is made.
     @MainActor public static let onboardingVMDownload = OnboardingState(
       content: .screen(.vmDownload(onboardingVMDownloadScreen)),
@@ -37,6 +44,13 @@
     /// Atlas making the VM, macOS 77% installed into it.
     @MainActor public static let onboardingVMInstalling = OnboardingState(
       content: .screen(.vmInstall(onboardingVMInstallingScreen)),
+      footer: onboardingVMFooter(3),
+      note: .none
+    )
+
+    /// The add asked to go on while the VM started: Atlas waits for the person's answer, and Continue for the VM.
+    @MainActor public static let onboardingVMInstallWaiting = OnboardingState(
+      content: .screen(.vmInstall(onboardingVMInstallWaitingScreen)),
       footer: onboardingVMFooter(3),
       note: .none
     )
@@ -134,16 +148,22 @@
       ]
     )
 
+    /// Nothing down yet: this Mac is checked first.
+    @MainActor static let onboardingVMCheckingScreen = OnboardingVMDownloadScreenState(
+      fraction: nil,
+      caption: "Checking this Mac…"
+    )
+
     /// 12.4 GB of 25.6 GB down.
     @MainActor static let onboardingVMDownloadScreen = OnboardingVMDownloadScreenState(
       fraction: 12.4 / 25.6,
-      amount: "12.4 GB of 25.6 GB"
+      caption: "12.4 GB of 25.6 GB"
     )
 
     /// The download held where it was, its process ended.
     @MainActor static let onboardingVMStoppedScreen = OnboardingVMDownloadScreenState(
       fraction: 12.4 / 25.6,
-      amount: "12.4 GB of 25.6 GB",
+      caption: "12.4 GB of 25.6 GB",
       isHeld: true,
       problem: "Setting up the VM stopped."
     )
@@ -157,6 +177,12 @@
     @MainActor static let onboardingVMInstallingScreen = OnboardingVMInstallScreenState(
       steps: [.current, .waiting, .waiting, .waiting],
       installed: 0.77
+    )
+
+    /// macOS installed, the VM's start asked to go on: nothing runs until the person answers.
+    @MainActor static let onboardingVMInstallWaitingScreen = OnboardingVMInstallScreenState(
+      steps: [.done, .current, .waiting, .waiting],
+      waiting: "Waiting for you to allow it…"
     )
 
     /// Making the VM failed at its first step.

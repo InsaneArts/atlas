@@ -4,10 +4,14 @@ import AtlasService
 import AtlasUI
 
 /// The reading loop: the facts read now, then as ``ReadingPace`` says, one reading at a time, beside the queue, so a
-/// reading never waits behind a command.
+/// reading never waits behind a command. It has two lanes, which never run together: the full reading, `atlas
+/// onboarding status`, at its own pace whatever a VM's add does, and between two of them, while an add goes on, the
+/// follow reading of that add alone, `atlas desktop list`, which starts none of the account lookups a status does.
 extension OnboardingController {
-  /// Reads the facts when the pace says, until the window closes; a refresh cuts the pause short, but never brings a
-  /// reading closer than the pace allows. While the person is away, nothing is read until they are back.
+  /// Reads when the pace says, until the window closes: the full reading when it is due, first of the two, else the
+  /// follow reading of the VM's add. A refresh cuts the pause short and gets its full reading as soon as the reading
+  /// under way ends, but never brings one closer than the pace allows. While the person is away, nothing is read
+  /// until they are back.
   func readFacts() async {
     while !closed, !Task.isCancelled {
       // Every reading, a refresh's included, waits while the person is away.
@@ -15,13 +19,18 @@ extension OnboardingController {
         await untilBack()
         continue
       }
-      let wait = pace.next - opened()
-      guard wait <= .zero else {
-        await rest(for: wait)
-        continue
+      let now = opened()
+      let full = pace.next
+      let follow = pace.nextFollow
+      if full <= now {
+        pace.start(at: now)
+        await read()
+      } else if let follow, follow <= now {
+        pace.startFollow(at: now)
+        await readAdd()
+      } else {
+        await rest(for: min(full, follow ?? full) - now)
       }
-      pace.start(at: opened())
-      await read()
     }
   }
 
@@ -115,6 +124,10 @@ extension OnboardingController {
       noteScreen()
       // A job restarting (to pick up Screen Recording) leaves its permissions unknown, never off.
       facts.asker = facts.asker.keepingLastKnown(of: snapshot.facts.asker, restarting: restarting(facts))
+      // A reading Atlas VM did not answer in time leaves how far making the VM got unknown, never back at none.
+      facts = facts.keepingProgress(of: snapshot.facts)
+      // An add the window follows and the status no longer names stays as it was: a follow reading settles its end.
+      facts = keepingFollowedAdd(in: facts)
       snapshot.facts = facts
       changes.watch(folders: facts.watchedFolders(home: dependencies.home))
       for permission in Permission.allCases where permission.granted(to: facts.asker) {
@@ -140,6 +153,16 @@ extension OnboardingController {
       leftScreen()
       if !snapshot.loaded { snapshot.problem = Self.firstReadingProblem(outcome) }
     }
+  }
+
+  /// One follow reading: the desktops alone, which tell how the VM's add goes on and what became of it
+  /// (``follow(_:)``), then whatever the step it leads to needs started. One that fails, cannot be read, or ends after
+  /// the window closed changes nothing: the next one, or the next full reading, tells.
+  private func readAdd() async {
+    let outcome = await commands.run(.listDesktops)
+    guard !closed, outcome.ok, let list = DesktopListing(json: outcome.reply) else { return }
+    follow(list)
+    await advance()
   }
 
   /// Notes whether this reading found this login on screen, and since when: a stay broken since, however briefly,
@@ -187,8 +210,8 @@ extension OnboardingController {
     return Words.sentence(outcome.message)
   }
 
-  /// Starts what a step needs as soon as it is shown, moves the permission panel on once its permission is on, and
-  /// marks the helper's window open.
+  /// Starts what a step needs as soon as it is shown, moves the permission panel on once its permission is on,
+  /// follows a VM's add, and marks the helper's window open.
   private func advance() async {
     guard !closed else { return }
     let step = snapshot.step
@@ -216,6 +239,10 @@ extension OnboardingController {
     if snapshot.guiding != nil, let panelOpenedAt, opened() - panelOpenedAt < Self.panelWatch {
       pace.change(at: opened())
     }
+    // Follow readings keep up with a VM's add for as long as it goes on; one this window asked for brings the window
+    // back to the front once, as it leaves the approval window.
+    followAdd()
+    noteAddLeftApproval()
     switch step {
     // In the helper the window marks itself open even when blocked: the opener waits for that mark.
     case .allow, .permissions, .helperDone, .blocked: await markWindow(open: true)

@@ -32,6 +32,9 @@ enum Look {
     },
     /// It restarts, to take Screen Recording: it does not answer.
     Restarting,
+    /// Both allowed, it settles its setup: whether macOS asks there now in
+    /// the alert its own picture raised, and whether it is settled.
+    Settles { asking: bool, settled: bool },
     /// Atlas VM runs again as this run, its window gone with the one
     /// before.
     RunsAgain(&'static str),
@@ -118,6 +121,14 @@ struct Vm {
     withholds_off: bool,
     recording: bool,
     accessibility: bool,
+    /// Whether the guest says how its first setup stands, and then whether
+    /// macOS asks once more there and whether it is settled.
+    settles: bool,
+    asking: bool,
+    settled: bool,
+    /// Whether some alert of macOS's the guest's setup did not raise is
+    /// open there.
+    alert: bool,
     /// What the guest says at each look once its window opened, before it
     /// says only what it is allowed.
     looks: VecDeque<Look>,
@@ -195,6 +206,10 @@ impl Vm {
             withholds_off: false,
             recording: true,
             accessibility: true,
+            settles: false,
+            asking: false,
+            settled: false,
+            alert: false,
             looks: VecDeque::new(),
             // As the restart that took Screen Recording leaves it.
             guest_stop: "stopped",
@@ -237,7 +252,14 @@ impl Vm {
         json!({
             "remoteLogin": self.remote_login,
             "account": {"admin": self.admin},
-            "permissions": {"screenCapture": self.recording, "accessibility": self.accessibility},
+            "permissions": {"screenCapture": self.recording, "accessibility": self.accessibility,
+                "asking": self.alert || self.asking},
+            "setup": {"settled": self.settled, "asking": self.asking},
+            "daemon": {"capabilities": if self.settles {
+                json!([atlas_session::compatibility::SETUP_SETTLED])
+            } else {
+                json!([])
+            }},
             "capture": if self.recording { json!({}) } else { json!({"held": RECORDING_HELD}) },
             "input": {"held": (!self.accessibility).then_some(ACCESSIBILITY_HELD)},
             "keyboard": {"layout": self.layout},
@@ -781,6 +803,12 @@ impl Means for World {
             }
             Some(Look::Restarting) => {
                 return Err(Error::new(Code::Transport, "work's guest did not answer."));
+            }
+            Some(Look::Settles { asking, settled }) => {
+                vm.recording = true;
+                vm.accessibility = true;
+                vm.asking = asking;
+                vm.settled = settled;
             }
             Some(Look::RunsAgain(run)) => {
                 vm.run = run;
@@ -1530,6 +1558,379 @@ fn the_setup_windows_guide_is_told_each_change_through_the_restart_and_both_allo
         .filter(|line| line.starts_with("Atlas is restarting in the VM"))
         .collect();
     assert_eq!(restarting.len(), 1, "said once, as it began: {said:?}");
+}
+
+/// What the guide was told at each change: Screen Recording, Accessibility,
+/// and whether macOS asks once more.
+fn asked_of(world: &World) -> Vec<(bool, bool, bool)> {
+    world
+        .vm
+        .borrow()
+        .guided
+        .iter()
+        .map(|(_, guide)| (guide.recording, guide.accessibility, guide.asking))
+        .collect()
+}
+
+/// What the guide's panel says under its steps at each change it was told,
+/// as Atlas VM draws each: a step still to turn on, the guest checking its
+/// screen, macOS asking once more, or done.
+fn panel_of(world: &World) -> Vec<&'static str> {
+    world
+        .vm
+        .borrow()
+        .guided
+        .iter()
+        .map(|(_, guide)| match guide {
+            Guide { asking: true, .. } => "asks",
+            Guide {
+                recording: true,
+                accessibility: true,
+                checking: true,
+                ..
+            } => "checking",
+            Guide {
+                recording: true,
+                accessibility: true,
+                ..
+            } => "done",
+            _ => "allowing",
+        })
+        .collect()
+}
+
+#[test]
+fn both_on_then_checking_then_macos_asks_then_done_is_the_order_the_panel_is_told() {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.settles = true;
+        vm.recording = true;
+        vm.accessibility = false;
+        vm.looks = VecDeque::from([
+            Look::Says {
+                recording: true,
+                accessibility: false,
+            },
+            // Both on: the guest takes its picture.
+            Look::Settles {
+                asking: false,
+                settled: false,
+            },
+            // macOS asks, and the person answers.
+            Look::Settles {
+                asking: true,
+                settled: false,
+            },
+            Look::Settles {
+                asking: false,
+                settled: true,
+            },
+        ]);
+    }
+
+    let (added, _said) = world.add(Some("work"), Kill::Never);
+
+    added.unwrap();
+    assert_eq!(
+        panel_of(&world),
+        ["allowing", "checking", "asks", "done"],
+        "done only once the guest says it is settled"
+    );
+    let record = world.record();
+    let setup = record.setup.unwrap();
+    assert!(!setup.checking && !setup.asking, "nothing kept once done");
+}
+
+#[test]
+fn both_on_then_checking_then_done_is_the_order_when_macos_asks_nothing() {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.settles = true;
+        vm.recording = true;
+        vm.accessibility = false;
+        vm.looks = VecDeque::from([
+            Look::Says {
+                recording: true,
+                accessibility: false,
+            },
+            Look::Settles {
+                asking: false,
+                settled: false,
+            },
+            Look::Settles {
+                asking: false,
+                settled: false,
+            },
+            Look::Settles {
+                asking: false,
+                settled: true,
+            },
+        ]);
+    }
+
+    let (added, _said) = world.add(Some("work"), Kill::Never);
+
+    added.unwrap();
+    assert_eq!(
+        panel_of(&world),
+        ["allowing", "checking", "done"],
+        "told once while it checks, however many looks that takes"
+    );
+    let vm = world.vm.borrow();
+    let checking = vm.events.iter().rposition(|event| *event == "guide");
+    let off = vm.events.iter().position(|event| *event == "window-off");
+    assert!(checking.is_some() && checking < off, "{:?}", vm.events);
+}
+
+#[test]
+fn after_the_person_answers_the_panel_is_told_the_guest_checks_once_more_and_never_done_early() {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.settles = true;
+        vm.looks = VecDeque::from([
+            Look::Settles {
+                asking: true,
+                settled: false,
+            },
+            // Answered: the guest takes one more picture before it settles.
+            Look::Settles {
+                asking: false,
+                settled: false,
+            },
+            Look::Settles {
+                asking: false,
+                settled: true,
+            },
+        ]);
+    }
+
+    let (added, _said) = world.add(Some("work"), Kill::Never);
+
+    added.unwrap();
+    assert_eq!(panel_of(&world), ["asks", "checking", "done"]);
+}
+
+#[test]
+fn the_setup_of_a_vm_whose_guest_is_checking_is_kept_so_for_the_setup_window() {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.settles = true;
+        vm.settled = false;
+    }
+    world.look_takes.set(Duration::from_secs(58));
+
+    let (waited, _) = world.add(Some("work"), Kill::Never);
+
+    let waited = waited.unwrap_err();
+    assert_eq!(waited.code, Code::NotReady);
+    let setup = world.record().setup.unwrap();
+    assert!(setup.checking && !setup.asking, "{setup:?}");
+    assert!(setup.recording && setup.accessibility, "{setup:?}");
+    // Both are allowed: the add says what it still waits for, never that
+    // Atlas is not allowed, and tells nobody to allow anything.
+    assert_eq!(
+        waited.error,
+        "Atlas is allowed in the VM, but it has not finished checking the VM's screen; its \
+         window stays open. If macOS shows an alert there, answer it. Run atlas desktop add vm \
+         again to go on."
+    );
+    assert_eq!(windows(&world), [true], "its window stays open");
+}
+
+#[test]
+fn the_setup_window_stays_open_while_macos_asks_once_more_and_closes_only_once_the_guest_settled() {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.settles = true;
+        vm.recording = true;
+        vm.accessibility = false;
+        vm.looks = VecDeque::from([
+            Look::Says {
+                recording: true,
+                accessibility: false,
+            },
+            // Both on: the guest takes its picture, and macOS asks.
+            Look::Settles {
+                asking: false,
+                settled: false,
+            },
+            Look::Settles {
+                asking: true,
+                settled: false,
+            },
+            Look::Settles {
+                asking: true,
+                settled: false,
+            },
+            // Answered: the guest looks once more, then settles.
+            Look::Settles {
+                asking: false,
+                settled: false,
+            },
+            Look::Settles {
+                asking: false,
+                settled: true,
+            },
+        ]);
+    }
+
+    let (added, said) = world.add(Some("work"), Kill::Never);
+
+    assert_eq!(added.unwrap()["setup"], "done");
+    assert_eq!(
+        asked_of(&world),
+        [
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+            (true, true, false),
+            (true, true, false),
+        ],
+        "told as it changes, the alert while it is open"
+    );
+    assert_eq!(
+        panel_of(&world),
+        ["allowing", "checking", "asks", "checking", "done"],
+        "the guest checks again once the alert is answered, and done comes last"
+    );
+    let vm = world.vm.borrow();
+    let looks = vm.events.iter().filter(|event| **event == "posture");
+    let off = vm.events.iter().position(|event| *event == "window-off");
+    let settled = vm.events.iter().rposition(|event| *event == "guide");
+    assert!(settled.is_some() && settled < off, "{:?}", vm.events);
+    let before_off = vm.events[..off.unwrap()]
+        .iter()
+        .filter(|event| **event == "posture")
+        .count();
+    assert!(
+        before_off >= 6 && looks.count() >= before_off,
+        "every look until it settled came before the window's input went: {:?}",
+        vm.events
+    );
+    let asked: Vec<&String> = said
+        .iter()
+        .filter(|line| line.starts_with("macOS asks once more in the VM."))
+        .collect();
+    assert_eq!(asked.len(), 1, "said once, as it began: {said:?}");
+    let closing = said.iter().position(|line| line.starts_with("Both are"));
+    let asking = said.iter().position(|line| line.starts_with("macOS asks"));
+    assert!(asking < closing, "{said:?}");
+    drop(vm);
+    let setup = world.record().setup.unwrap();
+    assert!(!setup.asking, "nothing asked is kept once it is done");
+    added_once(&world);
+}
+
+#[test]
+fn an_alert_of_macos_the_guests_setup_did_not_raise_is_never_said_as_one_to_allow() {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.settles = true;
+        vm.recording = true;
+        vm.accessibility = false;
+        // Some alert is open in the guest from the start; its setup never
+        // says it is its own.
+        vm.alert = true;
+        vm.looks = VecDeque::from([
+            Look::Says {
+                recording: true,
+                accessibility: false,
+            },
+            Look::Settles {
+                asking: false,
+                settled: false,
+            },
+            Look::Settles {
+                asking: false,
+                settled: true,
+            },
+        ]);
+    }
+
+    let (added, said) = world.add(Some("work"), Kill::Never);
+
+    added.unwrap();
+    assert!(
+        asked_of(&world).iter().all(|(_, _, asking)| !asking),
+        "{:?}",
+        asked_of(&world)
+    );
+    assert_eq!(panel_of(&world), ["allowing", "checking", "done"]);
+    assert!(
+        said.iter().all(|line| !line.starts_with("macOS asks")),
+        "nobody is told to allow an alert Atlas did not raise: {said:?}"
+    );
+    assert!(!world.record().setup.unwrap().asking);
+}
+
+#[test]
+fn an_alert_never_answered_ends_the_wait_at_its_bound_with_the_window_left_open() {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.settles = true;
+        vm.asking = true;
+    }
+    world.look_takes.set(Duration::from_secs(58));
+
+    let (waited, _) = world.add(Some("work"), Kill::Never);
+
+    let waited = waited.unwrap_err();
+    assert_eq!(waited.code, Code::NotReady, "{waited:?}");
+    assert!(
+        waited.error.contains("macOS is still asking in the VM"),
+        "{}",
+        waited.error
+    );
+    assert_eq!(windows(&world), [true], "its window stays open");
+    let record = world.record();
+    assert!(!record.has(Step::Allowed), "{:?}", record.steps);
+    assert!(record.setup.unwrap().asking, "kept, for the setup window");
+    let looked_at = world.looked_at.borrow();
+    let spent = world.waited.get() - looked_at[0];
+    let half_hour = Duration::from_secs(30 * 60);
+    assert!(
+        spent <= half_hour && spent > half_hour - Duration::from_secs(60),
+        "ended {spent:?} after the first look"
+    );
+}
+
+#[test]
+fn a_guest_that_does_not_say_how_its_setup_stands_is_done_once_both_are_allowed() {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        // An older guest: whatever its hello holds under these names is
+        // never read.
+        vm.settles = false;
+        vm.asking = true;
+        vm.settled = false;
+    }
+
+    let (added, said) = world.add(Some("work"), Kill::Never);
+
+    assert_eq!(added.unwrap()["setup"], "done");
+    assert!(
+        asked_of(&world).iter().all(|(_, _, asking)| !asking),
+        "{:?}",
+        asked_of(&world)
+    );
+    assert_eq!(
+        panel_of(&world),
+        ["done"],
+        "done once both are allowed, as before"
+    );
+    assert!(
+        said.iter().all(|line| !line.starts_with("macOS asks")),
+        "{said:?}"
+    );
+    added_once(&world);
 }
 
 #[test]
