@@ -5,7 +5,8 @@ import Virtualization
 
 /// A VM's window, with its input: shown only while the person's hands are on the VM. A new VM's setup window has
 /// the guide beside the VM, in the window's own chrome, and grows by its width so the VM's screen keeps its size.
-/// Its close, by the person or by Atlas, ends Fill In at once.
+/// Its close, by the person or by Atlas, ends Fill In at once. It opens in front of other apps' windows, on the Space
+/// the person is on, and comes forward again whenever Atlas VM is made active.
 @MainActor
 final class VMWindow: NSObject, NSWindowDelegate {
   private let window: NSWindow
@@ -43,6 +44,8 @@ final class VMWindow: NSObject, NSWindowDelegate {
     super.init()
     window.title = title
     window.isReleasedWhenClosed = false
+    // Opened on the Space the person is on, beside a full-screen app too, never on one they cannot see.
+    window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
     window.delegate = self
     if setup {
       let guide = VMGuideController(admin: admin) { [weak self] in
@@ -59,9 +62,44 @@ final class VMWindow: NSObject, NSWindowDelegate {
       window.contentView = view
     }
     window.center()
-    window.makeKeyAndOrderFront(nil)
+    NotificationCenter.default
+      .addObserver(
+        self,
+        selector: #selector(becameActive(_:)),
+        name: NSApplication.didBecomeActiveNotification,
+        object: nil
+      )
+    bringForward()
+  }
+
+  /// Bring it in front of other apps' windows, restored when minimized, and ask macOS to make Atlas VM active: a
+  /// request, granted when the app in front gave way to it, as Atlas does once the person allowed what opens it. It
+  /// is in front whether or not that is granted.
+  func bringForward() {
+    guard !closed else { return }
+    front()
     NSApplication.shared
       .activate()
+  }
+
+  /// Atlas VM was made active, as Atlas makes it to show this window: it comes forward, restored when minimized.
+  @objc private func becameActive(_ notification: Notification) {
+    guard !closed else { return }
+    front()
+  }
+
+  /// In front of other apps' windows and key, Atlas VM shown again first when it was hidden, and the window restored
+  /// when minimized.
+  private func front() {
+    if NSApplication.shared.isHidden {
+      NSApplication.shared
+        .unhideWithoutActivation()
+    }
+    if window.isMiniaturized {
+      window.deminiaturize(nil)
+    }
+    window.orderFrontRegardless()
+    window.makeKey()
   }
 
   /// The VM's view on the left, scaled to keep its shape below the title bar, and the guide on the right, the
@@ -119,10 +157,17 @@ final class VMWindow: NSObject, NSWindowDelegate {
   /// Whether it shows `machine`.
   func shows(_ machine: VZVirtualMachine) -> Bool { self.machine === machine }
 
-  /// Whether it is open: on screen, or minimized, from where the person
-  /// restores it with its input. Only its close makes it closed.
-  var isOpen: Bool {
-    WindowState(visible: window.isVisible, minimized: window.isMiniaturized) == .open
+  /// Whether it is open: on screen, minimized, or out of sight with Atlas VM hidden, as Hide Others leaves it, from
+  /// where the person brings it back with its input; only its close makes it closed. Open, it is seen only when
+  /// Atlas VM is not hidden, it is on the Space the person is on, not minimized, and some of it is not covered by
+  /// other windows.
+  var state: WindowState {
+    let hidden = NSApplication.shared.isHidden
+    return WindowState(
+      open: window.isVisible || window.isMiniaturized || (hidden && !closed),
+      seen: !hidden && window.isVisible && !window.isMiniaturized && window.isOnActiveSpace
+        && window.occlusionState.contains(.visible)
+    )
   }
 
   /// Draw where the setup stands, as Atlas told it now: whether this window has a guide to draw it.

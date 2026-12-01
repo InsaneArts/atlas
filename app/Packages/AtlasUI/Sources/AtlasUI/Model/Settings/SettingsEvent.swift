@@ -17,6 +17,11 @@ public enum SettingsEvent: Equatable, Sendable {
   case maintainVM(String)
   /// Ends the maintenance of the VM with this ID; the approval window asks first.
   case endMaintenance(String)
+  /// Brings the window of the VM with this ID, open for the person's maintenance, to the front, opening it again when
+  /// it was closed.
+  case showVMWindow(String)
+  /// Brings Atlas in the VM with this ID to this Mac's build.
+  case updateVM(String)
   /// Removes the VM with this ID; the approval window asks first.
   case removeVM(String)
   /// Reads the helper's readiness again now.

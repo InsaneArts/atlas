@@ -17,6 +17,10 @@ final class Machine {
   private static let stopping = Duration.seconds(60)
   /// The longest a made VM waits for the process that installed it to end.
   private static let installerEnding = Duration.seconds(60)
+  /// The longest an opened window is waited for until the person can see it.
+  private static let showing = Duration.seconds(1)
+  /// A window's title when its station gives none.
+  private static let untitled = "Atlas VM"
 
   /// The VM in `folder`, of the desktop `desktop`, served by the run
   /// `record`.
@@ -258,21 +262,33 @@ final class Machine {
     }
   }
 
-  /// Open its window, with input: for its setup when `setup`, with the guide
-  /// beside the VM and its second administrator in it, read only from the
-  /// Keychain item its creation kept.
-  func openWindow(setup: Bool) throws {
+  /// Open its window, with input, titled `title`, the desktop's name, or
+  /// Atlas VM's when none is given: for its setup when `setup`, with the
+  /// guide beside the VM and its second administrator in it, read only from
+  /// the Keychain item its creation kept. One open already, minimized or
+  /// behind other windows, is brought forward instead. It returns once the
+  /// person can see it, or a moment after.
+  func openWindow(setup: Bool, title: String?) async throws {
     guard let running, running.state == .running else { throw AtlasVMError.notRunning }
-    if let window, window.isOpen, window.shows(running) { return }
-    closeWindow()
-    let admin = AdminHint(setup: setup, password: setup ? GuestPassword.shownAdmin(desktop) : nil)
-    window = VMWindow(machine: running, title: "Atlas VM", setup: setup, admin: admin)
+    if let window, window.state.isOpen, window.shows(running) {
+      window.bringForward()
+    } else {
+      closeWindow()
+      let admin = AdminHint(setup: setup, password: setup ? GuestPassword.shownAdmin(desktop) : nil)
+      window = VMWindow(machine: running, title: title ?? Self.untitled, setup: setup, admin: admin)
+    }
+    // macOS tells whether a window is covered a moment after it comes
+    // forward: until then a state would say it hidden.
+    let giving = ContinuousClock.now + Self.showing
+    while window?.state == .hidden, ContinuousClock.now < giving {
+      try? await Task.sleep(for: .milliseconds(50))
+    }
   }
 
   /// Draw where its setup stands, as Atlas told it now, in its window's
   /// guide: whether a setup window open now drew it.
   func guide(_ guide: SetupGuide) -> Bool {
-    guard let window, window.isOpen else { return false }
+    guard let window, window.state.isOpen else { return false }
     return window.show(guide)
   }
 
@@ -282,8 +298,8 @@ final class Machine {
     window = nil
   }
 
-  /// Whether its window is open now.
-  var windowOpen: Bool { window?.isOpen == true }
+  /// Whether its window is open now, and whether the person can see it.
+  var windowState: WindowState { window?.state ?? .closed }
 
   /// Quarantine the VM: it starts no more until Atlas is installed again.
   func quarantine() throws {

@@ -49,6 +49,34 @@ extension DesktopNoun {
     isVM ? "Atlas checks again by itself. Settings shows what \(name) needs." : PanelWords.notReadyWaitPicture
   }
 
+  /// The panel's stage while the VM is open for the person's maintenance, under the status that says so: whether
+  /// its window shows, as Atlas VM says it (`open`, `hidden` or `closed`).
+  ///
+  /// - Parameter window: The window, or nil when Atlas VM cannot say.
+  /// - Returns: The words.
+  func maintenancePicture(window: String?) -> String {
+    switch window {
+    case "closed": "Its window is closed."
+    case "hidden": "Its window is behind other windows."
+    default: "Agents wait until you end it."
+    }
+  }
+
+  /// The panel's stage while the VM is stopped, under the status that says so.
+  var offPicture: String { "It starts when an agent needs it." }
+
+  /// The panel's stage while the VM is stopped and this Mac's Stop holds agents, under the status that says so.
+  var stoppedOffPicture: String { "\(name) is stopped." }
+
+  /// The panel's Show Window help.
+  var showWindowHelp: String { "Bring \(name)'s window to the front" }
+
+  /// The panel's End Maintenance help.
+  var endMaintenanceHelp: String { "End maintenance of \(name) so agents can go on" }
+
+  /// The panel's Start help.
+  var startHelp: String { "Start \(name)" }
+
   /// The panel's Open Settings help.
   var openSettingsHelp: String { isVM ? "See what \(name) needs in Settings" : PanelWords.openSettingsHelp }
 

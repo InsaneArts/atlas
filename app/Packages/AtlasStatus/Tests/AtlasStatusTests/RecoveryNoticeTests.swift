@@ -62,4 +62,34 @@ struct RecoveryNoticeTests {
     #expect(notices([loggedOut, loggedOut, idle, loggedOut, loggedOut]) == [nil, nil, nil, .loggedOut, nil])
     #expect(notices([needsYou, needsYou]) == [nil, nil], "Needs you at launch was there before Atlas started")
   }
+
+  @Test("agents held by a VM's own Stop are told once it lasts, with why, never for the person's own Stop")
+  func agentsWaitOnce() {
+    let idle = overview(.observing, .idle)
+    var held = overview(.stopped, .stopped)
+    held.vm = .held
+    held.reason = "work lost its connection to this Mac, so agents wait until you resume them."
+    var stopped = overview(.stopped, .stopped)
+    stopped.vm = .stopped
+    let reason = held.reason ?? ""
+    let told = notices([idle, held, held, held, idle, held, held])
+    #expect(told == [nil, nil, .agentsWait(reason), nil, nil, nil, .agentsWait(reason)])
+    #expect(notices([idle, held, idle]) == [nil, nil, nil], "a hold a start's lift ends at once is not told")
+    #expect(notices([idle, stopped, stopped]) == [nil, nil, nil], "the person's own Stop is theirs to lift")
+    #expect(notices([held, held]) == [nil, nil], "held at launch was so before Atlas started")
+  }
+
+  @Test("a notification's Resume acts only while the VM shown is still held for the reason it told")
+  func aResumeActsOnlyOnTheSameHold() {
+    var held = overview(.stopped, .stopped)
+    held.vm = .held
+    held.reason = "work lost its connection to this Mac, so agents wait until you resume them."
+    let told = held.reason ?? ""
+    #expect(RecoveryNotice.resumes(held, held: told))
+    #expect(!RecoveryNotice.resumes(held, held: "Atlas in work was updated, so agents wait until you resume them."))
+    var updating = held
+    updating.vm = .updating
+    #expect(!RecoveryNotice.resumes(updating, held: told), "an update under way is never cut short")
+    #expect(!RecoveryNotice.resumes(overview(.observing, .idle), held: told))
+  }
 }

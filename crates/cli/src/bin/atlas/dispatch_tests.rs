@@ -1666,7 +1666,8 @@ async fn a_stopped_vms_status_and_doctor_say_it_is_stopped_and_what_starts_it() 
     *keeper.away.lock().unwrap() = true;
     let config = dir.path().join("settings.toml");
     let command = |args: &[&str]| parse(args).unwrap().command.unwrap();
-    let words = "work is stopped. A command that needs it, such as run, starts it.";
+    let words =
+        "work is stopped. Run atlas desktop start work, or any command that needs it starts it.";
 
     let status = executed(&config, command(&["status"]), &client)
         .await
@@ -1679,7 +1680,12 @@ async fn a_stopped_vms_status_and_doctor_say_it_is_stopped_and_what_starts_it() 
     assert_eq!(status["ready"], false, "{status}");
     assert_eq!(status["notReady"], words, "{status}");
     assert_eq!(status["proof"]["code"], "not-ready", "{status}");
-    assert_eq!(status["guest"]["error"], words, "{status}");
+    assert_eq!(status["guest"]["error"], "work is stopped.", "{status}");
+    assert_eq!(
+        status["guest"]["next"],
+        "Run atlas desktop start work, or any command that needs it starts it.",
+        "{status}"
+    );
     assert_eq!(status["runner"]["power"], "stopped", "{status}");
     assert_eq!(doctor["ready"], false, "{doctor}");
     assert_eq!(doctor["notReady"], words, "{doctor}");
@@ -2098,8 +2104,9 @@ async fn the_status_doctor_and_overview_of_a_vm_under_maintenance_say_so_and_wha
         &client,
         atlas_client::vm::lifecycle::record::Phase::Open,
     );
-    let reason = "work is under maintenance: its window takes your input and agents wait. End \
-                  it with atlas desktop maintain work --end.";
+    // Atlas VM's stand-in keeps its window closed: the words say so.
+    let reason = "work is under maintenance, but its window is closed; open it again with Show \
+                  Window in Atlas.app's Settings.";
 
     let status = executed(&config, command(&["status"]), &client)
         .await
@@ -2131,10 +2138,11 @@ async fn the_status_doctor_and_overview_of_a_vm_under_maintenance_say_so_and_wha
     assert_eq!(check["nextStep"], reason);
     assert!(!overview.ready, "{}", overview.value);
     assert_eq!(
-        overview.value["overview"]["reason"], reason,
+        overview.value["overview"]["reason"], "work is open for maintenance.",
         "{}",
         overview.value
     );
+    assert_eq!(overview.value["overview"]["vmWindow"], "closed");
     assert!(keeper.asked_for("observe").is_empty(), "no proof asked");
     for said in [&status, &doctor] {
         assert!(!said.to_string().contains("helper"), "{said}");
@@ -2206,6 +2214,11 @@ async fn a_vms_maintenance_is_said_from_its_record_while_its_keeper_is_not_there
             "{doctor:?}"
         );
         assert!(!overview.ready, "{state}");
+        let words = match state {
+            "on" => "work is open for maintenance.",
+            "ending" => "work's maintenance is ending. Agents wait until it does.",
+            _ => "Whether work is open for maintenance cannot be read, so agents wait.",
+        };
         assert_eq!(
             overview.value["overview"]["reason"], words,
             "{}",

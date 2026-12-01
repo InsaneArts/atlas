@@ -33,7 +33,7 @@ use std::{
 /// whose guest has no environment worker, and returns copy or registration failures.
 /// Unknown installation retains its ownership record.
 pub async fn install(client: &Client, path: &Path) -> Result<Value> {
-    client.reachable()?;
+    client.reach().await?;
     let (bundle, name) = bundle(path)?;
     let task = client.task.clone().ok_or_else(|| {
         Error::new(

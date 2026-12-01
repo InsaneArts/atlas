@@ -9,6 +9,8 @@ struct PanelSession: Equatable {
   var moreOpen = false
   /// Whether the desktops' menu is open, so the popup draws pressed.
   var desktopsOpen = false
+  /// Whether one of the VM shown's actions runs (Start, Show Window, End Maintenance), so their buttons wait.
+  var vmRunning = false
   /// What VoiceOver should say: a state that asks something of the person, once it has held for
   /// ``StatusAnnouncer/after``; nil for nothing.
   var announcement: String?

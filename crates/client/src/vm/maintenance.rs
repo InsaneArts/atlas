@@ -6,12 +6,18 @@
 //! words. A record that cannot be read holds agents as a kept one does.
 mod maintain;
 
-pub use maintain::{Maintain, maintain, power_off};
+pub use maintain::{Maintain, maintain, power_off, show_window};
 
 #[cfg(test)]
 pub(in crate::vm) use maintain::{maintained_by, powered_off_within};
 
-use super::lifecycle::{Lifecycle, record::Maintenance};
+use super::{
+    lifecycle::{
+        Lifecycle,
+        record::{Maintenance, Phase},
+    },
+    runner::Window,
+};
 use atlas_core::{
     desktop::DesktopId,
     error::{Code, Error, Holder},
@@ -149,17 +155,42 @@ impl Kept {
     /// What a status and doctor say of the VM `name`'s maintenance: its
     /// state, and once one is kept, why agents wait and what ends it.
     pub(crate) fn said(&self, name: &str) -> Value {
+        self.said_seeing(name, None)
+    }
+
+    /// [`Self::said`], with the VM's window as Atlas VM says it now, when
+    /// it was read: once the window is open, whether the person can see it,
+    /// and how they bring back one closed or out of sight.
+    pub(crate) fn said_seeing(&self, name: &str, window: Option<Window>) -> Value {
         match self {
             Self::None => json!({"state": "none"}),
-            Self::On(maintenance) => json!({
-                "state": "on",
-                "phase": maintenance.phase,
-                "sinceMs": maintenance.since_ms,
-                "reason": format!(
-                    "{name} is under maintenance: its window takes your input and agents \
-                     wait. End it with atlas desktop maintain {name} --end."
-                ),
-            }),
+            Self::On(maintenance) => {
+                let window = window.filter(|_| maintenance.phase == Phase::Open);
+                let reason = match window {
+                    Some(Window::Closed) => format!(
+                        "{name} is under maintenance, but its window is closed; open it again \
+                         with Show Window in Atlas.app's Settings."
+                    ),
+                    Some(Window::Hidden) => format!(
+                        "{name} is under maintenance, but the VM's window is behind other \
+                         windows; bring it forward with Show Window in Atlas.app's Settings."
+                    ),
+                    _ => format!(
+                        "{name} is under maintenance: its window takes your input and agents \
+                         wait. End it with atlas desktop maintain {name} --end."
+                    ),
+                };
+                let mut said = json!({
+                    "state": "on",
+                    "phase": maintenance.phase,
+                    "sinceMs": maintenance.since_ms,
+                    "reason": reason,
+                });
+                if let Some(window) = window.filter(|window| *window != Window::Unknown) {
+                    said["window"] = json!(window);
+                }
+                said
+            }
             Self::Ending(maintenance) => json!({
                 "state": "ending",
                 "phase": maintenance.phase,

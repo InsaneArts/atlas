@@ -39,8 +39,11 @@ final class VirtualMachineHost: VMHost {
   /// Stop it.
   func stop() async throws { try await machine.stop() }
 
-  /// Open its window, its input the person's, for its setup when `setup`.
-  func openWindow(setup: Bool) async throws { try await machine.openWindow(setup: setup) }
+  /// Open its window, its input the person's, for its setup when `setup`,
+  /// titled `title`; one open already is brought forward.
+  func openWindow(setup: Bool, title: String?) async throws {
+    try await machine.openWindow(setup: setup, title: title)
+  }
 
   /// Draw where its setup stands in its setup window's guide.
   func guide(_ guide: SetupGuide) async -> Bool { await machine.guide(guide) }
@@ -48,8 +51,8 @@ final class VirtualMachineHost: VMHost {
   /// Close its window.
   func closeWindow() async throws { await machine.closeWindow() }
 
-  /// Whether its window is open.
-  func windowOpen() async -> Bool { await machine.windowOpen }
+  /// Whether its window is open, and seen.
+  func window() async -> WindowState { await machine.windowState }
 
   /// Whether the VMs earlier runs ran are seen gone.
   func earlierGone() async -> Bool { await machine.earlierGone }

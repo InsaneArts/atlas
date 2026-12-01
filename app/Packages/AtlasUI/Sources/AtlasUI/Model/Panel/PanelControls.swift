@@ -9,6 +9,9 @@ public struct PanelControls: Equatable, Sendable {
   public var agentHelp: String
   /// The one thing to do next.
   public var main: PanelMainButton
+  /// A second action in Stop's slot while no agent button shows, such as End Maintenance while a VM is open for the
+  /// person's maintenance; nil shows none.
+  public var secondary: PanelMainButton?
 
   /// Creates the row.
   ///
@@ -16,9 +19,16 @@ public struct PanelControls: Equatable, Sendable {
   ///   - agent: Stop or Resume before the main action; none by default.
   ///   - agentHelp: Its tooltip; none by default.
   ///   - main: The one thing to do next.
-  public init(agent: ViewerAgentButton? = nil, agentHelp: String = "", main: PanelMainButton) {
+  ///   - secondary: A second action in Stop's slot while no agent button shows; none by default.
+  public init(
+    agent: ViewerAgentButton? = nil,
+    agentHelp: String = "",
+    main: PanelMainButton,
+    secondary: PanelMainButton? = nil
+  ) {
     self.agent = agent
     self.agentHelp = agentHelp
     self.main = main
+    self.secondary = secondary
   }
 }

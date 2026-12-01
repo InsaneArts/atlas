@@ -50,6 +50,26 @@ use tokio::sync::MutexGuard;
 /// The keeper's capability to update its guest to its own build.
 pub(crate) const CAPABILITY: &str = "update-guest-v1";
 
+/// Its name in the station folder: an update of this Mac left owed to the
+/// VM's guest, which the keeper begins once it hears the guest is older
+/// than its build ([`Keeper::owed_update`]).
+const OWED: &str = "guest-update-owed";
+
+/// Keep an update owed to the guest of the VM whose station folder is
+/// `folder`, for an update of this Mac that could not reach it: its keeper
+/// begins it once it next hears the guest older than its build. Kept
+/// durably; nothing is made for a VM whose folder is gone.
+///
+/// # Errors
+///
+/// Returns the failure to keep it.
+pub(crate) fn owe(folder: &std::path::Path) -> atlas_core::error::Result<()> {
+    if std::fs::symlink_metadata(folder).is_err() {
+        return Ok(());
+    }
+    atlas_core::files::write_durable(&folder.join(OWED), b"{}\n", 0o600)
+}
+
 /// How long one of the update's changes has to be answered, and a read of
 /// what one came to.
 const ASKING: Duration = Duration::from_secs(30);
@@ -307,6 +327,88 @@ pub(super) async fn asked(keeper: &Keeper, deadline: Duration, retry: bool) -> V
 }
 
 impl Keeper {
+    /// Begin the update an update of this Mac left owed to the guest, once
+    /// `session`'s guest said what it runs: [`owe`] keeps it for a VM that
+    /// update could not reach, stopped or its keeper not loaded then. A guest
+    /// older than this keeper's build is brought to it, agents stopped for it
+    /// as that update would have stopped them, and waiting for the person's
+    /// Resume after; one of this build owes nothing more. Never under
+    /// maintenance, while anything here is pending, from a keeper replaced or
+    /// handing over, nor in place of an update of this build already kept,
+    /// which only the person's own try begins again: it stays owed until it
+    /// can be begun or is owed no more.
+    pub(super) async fn owed_update(&self, session: &Session) {
+        use crate::vm::update::Verdict;
+        let owed = self.folder.join(OWED);
+        let kept = owed.clone();
+        if !blocking(move || Ok(std::fs::symlink_metadata(&kept).is_ok()))
+            .await
+            .unwrap_or(false)
+        {
+            return;
+        }
+        if self.handing.load(std::sync::atomic::Ordering::SeqCst)
+            || self.update_held().await.is_some()
+            || self.program.replaced() != Some(false)
+        {
+            return;
+        }
+        let Some(target) = self.target() else {
+            return;
+        };
+        let paid = || {
+            let owed = owed.clone();
+            blocking(move || atlas_core::files::remove_durable(&owed))
+        };
+        match self.update_facts(session).verdict() {
+            Verdict::Older => {}
+            Verdict::Current | Verdict::Newer => {
+                let _ = paid().await;
+                return;
+            }
+            Verdict::Unknown => return,
+        }
+        let mut owner = self.owner.lock().await;
+        let earlier = match self.read_record().await {
+            Ok(None) => Vec::new(),
+            Ok(Some(record)) if record.target != target && record.phase.outcome().is_some() => {
+                record.left()
+            }
+            Ok(Some(_)) | Err(_) => return,
+        };
+        let stop = self.stop.clone();
+        let idle = blocking(move || stop.pending_within(CLAIMING))
+            .await
+            .is_ok_and(|pending| pending.is_empty());
+        if !idle || !matches!(self.older(session), Ok(true)) {
+            return;
+        }
+        // Another Stop, the person's own above all, is theirs to lift: none is
+        // noted over it, and the update stays owed until it is gone.
+        let stop = self.stop.clone();
+        let noted = blocking(move || {
+            if stop.stop_revision()?.is_some() {
+                return Ok(false);
+            }
+            stop.note_stop_unless_noted(StopWhy::Update)
+        })
+        .await;
+        if !matches!(noted, Ok(true)) {
+            return;
+        }
+        let record = Record {
+            target,
+            phase: Phase::Intended,
+            earlier,
+        };
+        // Owed until its stage is asked for real: a Resume that lifts this
+        // Stop first forgets the record, and the next generation begins it
+        // again.
+        if self.keep(&mut owner, &record).await {
+            self.owner_waking.notify_one();
+        }
+    }
+
     /// Carry on the update kept for the VM in `session`, for its life:
     /// every [`LOOKING`], and at once when a client begins one.
     pub(super) async fn updating(&self, session: &Session) {
@@ -761,7 +863,13 @@ impl Keeper {
             },
             ..record
         };
-        self.moved(owner, &next).await
+        let moved = self.moved(owner, &next).await;
+        // Begun for real: an update owed to this guest is owed no more.
+        if moved == Progress::Moved {
+            let owed = self.folder.join(OWED);
+            let _ = blocking(move || atlas_core::files::remove_durable(&owed)).await;
+        }
+        moved
     }
 
     /// Stage this keeper's own bundle as `stage` of the update `record`
@@ -1154,7 +1262,7 @@ impl Keeper {
     }
 
     /// Claim `change` as the guest's.
-    async fn claim(&self, change: &Token) -> Option<Pending> {
+    pub(super) async fn claim(&self, change: &Token) -> Option<Pending> {
         let (stop, change) = (self.stop.clone(), change.as_str().to_owned());
         blocking(move || stop.quarantine_by_within(&change, Executor::Guest, CLAIMING))
             .await
@@ -1162,7 +1270,7 @@ impl Keeper {
     }
 
     /// Clear the claim of `change`: whether it is cleared.
-    async fn clear_claim(&self, change: &Token) -> bool {
+    pub(super) async fn clear_claim(&self, change: &Token) -> bool {
         let (stop, change) = (self.stop.clone(), change.as_str().to_owned());
         blocking(move || stop.clear_if_within(&change, CLAIMING))
             .await
@@ -1334,6 +1442,23 @@ pub(crate) fn unsettled(folder: &std::path::Path) -> bool {
         Ok(None) => false,
         Err(_) => true,
     }
+}
+
+/// Whether an update kept in the station folder `folder` is still under way:
+/// intended, staging, staged or asked. One that cannot be read is not said
+/// to be, so the person's Resume is never kept from them by it.
+pub(crate) fn under_way(folder: &std::path::Path) -> bool {
+    Record::kept(folder).is_ok_and(|record| {
+        record.is_some_and(|record| {
+            matches!(
+                record.phase,
+                Phase::Intended
+                    | Phase::Staging { .. }
+                    | Phase::Staged { .. }
+                    | Phase::Asked { .. }
+            )
+        })
+    })
 }
 
 /// Whether an update kept in the station folder `folder` has asked the

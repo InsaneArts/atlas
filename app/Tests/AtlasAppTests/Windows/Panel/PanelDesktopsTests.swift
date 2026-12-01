@@ -46,6 +46,29 @@ struct PanelDesktopsTests {
     return (panel, window)
   }
 
+  @Test("Start and Show Window go through the service as the person's, and the window then comes forward")
+  func startAndShowWindowOnTheVMShown() async throws {
+    let service = ScriptedService()
+    service.reply = ["overview": ["mode": "unavailable", "state": "notReady", "vm": "maintenance"]]
+    service.desktopList = DesktopLists.two(shown: "work")
+    let fronted = PowerLog()
+    var links = PanelLinks()
+    links.showVMWindow = { id in
+      fronted.calls.append(id)
+      return false
+    }
+    let panel = PanelController.scripted(service, links: links)
+    await panel.readStatus()
+    await panel.showShownVMWindow()
+    #expect(service.log == ["show work"])
+    #expect(fronted.calls == ["work"])
+    #expect(panel.session.notice == "work's window could not be shown.")
+    await panel.startShownVM()
+    #expect(service.log == ["show work", "power work on"])
+    #expect(panel.session.notice == nil)
+    #expect(!panel.session.vmRunning)
+  }
+
   @Test("with one desktop nothing changes: no popup, the same panel, and the menu bar shows its own mode")
   func withOneDesktopNothingChanges() async throws {
     let service = ScriptedService()

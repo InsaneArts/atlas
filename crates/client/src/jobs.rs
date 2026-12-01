@@ -519,7 +519,7 @@ fn stopped(id: &JobId, shown: &Shown, waited: Duration) -> Value {
 pub async fn list(client: &Client, all: bool) -> Result<Value> {
     // A desktop this build cannot reach has none it can tell; a VM's guest
     // tells its own through its keeper.
-    client.reachable()?;
+    client.reach().await?;
     if let Some(held) = client.maintenance_held() {
         return Err(held);
     }

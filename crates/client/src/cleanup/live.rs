@@ -47,7 +47,7 @@ impl<'a> Live<'a> {
     /// Refuses a desktop whose copies this build does not know, or cannot
     /// reach.
     pub(super) async fn reading(client: &'a Client) -> Result<Self> {
-        client.reachable()?;
+        client.reach().await?;
         let mut copies = Copies::of(&client.desktop()).ok_or_else(|| client.unreachable())?;
         let mut verified = None;
         if copies.in_a_guest() {

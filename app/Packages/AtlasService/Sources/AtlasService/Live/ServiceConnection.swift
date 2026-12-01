@@ -160,6 +160,11 @@ public final class ServiceConnection: ViewerService {
     try await viewing { try await $0.setPower(desktop, on: on) }
   }
 
+  /// Shows the window of the maintenance open on a VM, whichever desktop is viewed.
+  public func showWindow(_ desktop: String) async throws {
+    try await viewing { try await $0.showWindow(desktop) }
+  }
+
   /// The service's status.
   public func status() async throws -> ViewerStatus { try await send { try await $0.status() } }
 

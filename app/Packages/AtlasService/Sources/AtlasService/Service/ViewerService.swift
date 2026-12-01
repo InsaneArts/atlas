@@ -31,6 +31,13 @@ public protocol ViewerService: Sendable {
   /// - Throws: ``ServiceError`` when the service refuses, as for a VM under maintenance.
   func setPower(_ desktop: String, on: Bool) async throws
 
+  /// Shows the window of the maintenance open on a VM as the person: opened again, or brought forward, with their
+  /// input. Never begins a maintenance or asks the person to allow one.
+  ///
+  /// - Parameter desktop: The VM's ID.
+  /// - Throws: ``ServiceError`` when the service refuses, as for a VM no longer open for maintenance.
+  func showWindow(_ desktop: String) async throws
+
   /// Reads the helper's status.
   ///
   /// - Returns: The status as the service reports it, every missing field at its safe default.

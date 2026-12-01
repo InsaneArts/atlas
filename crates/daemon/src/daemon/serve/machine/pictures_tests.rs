@@ -915,6 +915,7 @@ async fn a_machines_daemon_holds_its_display_awake_and_wakes_it_as_it_starts_ser
             asleep: || false,
             wake: || WOKEN.fetch_add(1, SeqCst) == 0,
             hold: || HELD.fetch_add(1, SeqCst) == 0,
+            settle: || false,
             waking: WAKING,
         };
     })
@@ -944,6 +945,7 @@ async fn a_picture_of_a_sleeping_display_wakes_it_first_and_is_taken_once_it_is_
                 true
             },
             hold: || true,
+            settle: || false,
             waking: WAKING,
         };
         daemon.screen.capture = |display, area, limit| {
@@ -977,6 +979,7 @@ async fn a_picture_of_a_display_that_stays_asleep_is_refused_in_plain_words_and_
             asleep: || true,
             wake: || true,
             hold: || true,
+            settle: || false,
             waking: WAKING,
         };
         daemon.screen.raw_capture = |display, side| {
@@ -1037,6 +1040,7 @@ async fn a_picture_without_screen_recording_never_wakes_the_display() {
             asleep: || true,
             wake: || WOKEN.fetch_add(1, SeqCst) == 0,
             hold: || true,
+            settle: || false,
             waking: WAKING,
         };
     })

@@ -68,6 +68,8 @@ public enum Action: Sendable, Equatable {
   case checkForUpdate
   /// Install the newer Atlas, checking its signature first.
   case update
+  /// Bring each VM's Atlas to this Mac's build, installing nothing on this Mac, trying again one that failed.
+  case updateVMs
   /// Read whether apps in the helper can be heard.
   case helperSound
   /// Keep apps in the helper silent, or let them play.
@@ -152,6 +154,8 @@ public enum Action: Sendable, Equatable {
     case .checkForUpdate: ["update", "--check"]
     // The person confirmed in Settings.
     case .update: ["update"]
+    // The person pressed Update on a VM's Atlas in Settings: their press is the retry of one that failed.
+    case .updateVMs: ["update", "--vms", "--retry-vms"]
     case .helperSound: ["sound"]
     case .setHelperSound(let muted): ["sound", muted ? "off" : "on"]
     case .homeFiles: ["onboarding", "files"]

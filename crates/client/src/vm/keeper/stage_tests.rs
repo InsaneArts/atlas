@@ -161,6 +161,18 @@ pub(super) async fn begun(serving: &Serving, request: &Value) -> (UnixStream, Va
     (stream, serde_json::from_slice(&first).unwrap())
 }
 
+/// Claim `change` as a command claims its stage before asking it, so the
+/// guest keeps what it came to until the claim goes: unclaimed, the keeper
+/// settles it at its next look, and the guest forgets it.
+fn claimed(serving: &Serving, change: &Token) -> atlas_control::Pending {
+    serving
+        .fixture
+        .keeper
+        .stop
+        .quarantine_by(change.as_str(), atlas_control::executors::Executor::Guest)
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_client_that_hangs_up_halfway_has_its_lane_cancelled_and_nothing_is_placed() {
     let (serving, _saying, _client, _directory) = proven().await;
@@ -170,6 +182,7 @@ async fn a_client_that_hangs_up_halfway_has_its_lane_cancelled_and_nothing_is_pl
     let snapshot = Snapshot::of(&file).unwrap();
     let manifest = serde_json::to_vec(&snapshot).unwrap();
     let change = Token::new();
+    let _claim = claimed(&serving, &change);
 
     let (mut stream, first) = begun(
         &serving,
@@ -536,6 +549,7 @@ async fn a_client_gone_while_the_guest_withholds_credit_has_its_lane_cancelled_a
     let snapshot = Snapshot::of(&file).unwrap();
     let manifest = serde_json::to_vec(&snapshot).unwrap();
     let change = Token::new();
+    let _claim = claimed(&serving, &change);
     let guest = serving.fixture.guest.standin.clone();
     guest.withholding.store(true, Ordered);
     let (stream, first) = begun(

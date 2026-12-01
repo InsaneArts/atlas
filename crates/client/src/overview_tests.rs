@@ -2056,7 +2056,12 @@ fn a_vm_under_maintenance_shows_its_maintenance_before_its_guests_stop_and_offer
             Some(crate::capability::VmMode::Maintained(words.to_owned()))
         );
         assert_eq!(shown["mode"], "unavailable", "{shown}");
-        assert_eq!(shown["reason"], words, "{shown}");
+        let said = match said["state"].as_str() {
+            Some("on") => "work is open for maintenance.",
+            Some("ending") => "work's maintenance is ending. Agents wait until it does.",
+            _ => "Whether work is open for maintenance cannot be read, so agents wait.",
+        };
+        assert_eq!(shown["reason"], said, "{shown}");
         assert_eq!(
             shown["guest"]["stop"]["state"], "stopped",
             "the Stop said apart: {shown}"
@@ -2150,6 +2155,184 @@ async fn a_vms_overview_keeps_its_maintenance_when_its_status_comes_too_late() {
             Some(crate::capability::VmMode::Maintained(words.to_owned()))
         );
         assert_eq!(shown["mode"], "unavailable", "{shown}");
-        assert_eq!(shown["reason"], words, "{shown}");
+        let said = match state {
+            "on" => "work is open for maintenance.",
+            _ => "work's maintenance is ending. Agents wait until it does.",
+        };
+        assert_eq!(shown["reason"], said, "{shown}");
     }
+}
+
+#[test]
+fn a_vm_atlas_vm_says_is_stopped_shows_it_starts_when_needed_and_is_said_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = crate::test_support::vm_client(dir.path(), None);
+    let doctor = crate::capability::Doctor::vm(
+        json!({"ok": true, "proven": false, "desktop": {"kind": "vm", "name": "work"},
+            "keeper": {"live": false, "report": {"stop": {"state": "stopped",
+                "why": "control-lost"}}},
+            "runner": {"ok": true, "power": "stopped", "confirmed": true},
+            "station": {"maintenance": {"state": "none"}}}),
+        client.unreachable(),
+    );
+
+    let shown = super::overview(&doctor, false, Pending::default(), &[], NOW).value;
+
+    assert_eq!(doctor.vm, Some(crate::capability::VmMode::Off));
+    assert_eq!(shown["vm"], "off", "{shown}");
+    assert_eq!(shown["mode"], "unavailable", "{shown}");
+    assert_eq!(shown["reason"], "work is stopped.", "{shown}");
+}
+
+#[test]
+fn a_vms_own_stop_is_said_as_its_guest_says_it_never_as_the_persons() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = crate::test_support::vm_client(dir.path(), None);
+    let held = |why: &str| {
+        crate::capability::Doctor::vm(
+            json!({"ok": true, "proven": true, "desktop": {"kind": "vm", "name": "work"},
+                "keeper": {"live": true}, "guest": {"ok": true,
+                    "stop": {"state": "stopped", "why": why}},
+                "station": {"maintenance": {"state": "none"}}}),
+            client.unreachable(),
+        )
+    };
+
+    let lost = super::overview(&held("control-lost"), false, Pending::default(), &[], NOW).value;
+    let persons = super::overview(&held("person"), false, Pending::default(), &[], NOW).value;
+
+    assert_eq!(lost["mode"], "stopped", "{lost}");
+    assert_eq!(lost["vm"], "held", "{lost}");
+    assert_eq!(
+        lost["reason"],
+        "work lost its connection to this Mac, so agents wait until you resume them.",
+        "{lost}"
+    );
+    assert_eq!(persons["vm"], "stopped", "{persons}");
+    assert_eq!(
+        persons["reason"], "You stopped the agent. It waits until you resume it.",
+        "{persons}"
+    );
+}
+
+#[test]
+fn this_macs_stop_on_a_vm_is_said_before_its_power_with_start_or_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = crate::test_support::vm_client(dir.path(), None);
+    let held = |why: &str, power: &str| {
+        crate::capability::Doctor::vm(
+            json!({"ok": true, "proven": false, "desktop": {"kind": "vm", "name": "work"},
+                "keeper": {"live": power == "running"},
+                "runner": {"ok": true, "power": power, "confirmed": true},
+                "station": {"stop": {"state": "stopped", "why": why},
+                    "maintenance": {"state": "none"}}}),
+            client.unreachable(),
+        )
+    };
+    let shown = |doctor| super::overview(&doctor, false, Pending::default(), &[], NOW).value;
+
+    let persons_off = shown(held("person", "stopped"));
+    let update_on = shown(held("update", "running"));
+    let update_off = shown(held("update", "stopped"));
+
+    assert_eq!(persons_off["mode"], "stopped", "{persons_off}");
+    assert_eq!(persons_off["vm"], "stoppedOff", "{persons_off}");
+    assert_eq!(
+        persons_off["reason"], "You stopped agents on work. Start it, then Resume.",
+        "{persons_off}"
+    );
+    assert_eq!(
+        update_on["vm"], "held",
+        "an update's Stop is told: {update_on}"
+    );
+    assert_eq!(
+        update_on["reason"], "Atlas in work was updated, so agents wait until you resume them.",
+        "{update_on}"
+    );
+    assert!(
+        !update_on.to_string().contains("You stopped"),
+        "{update_on}"
+    );
+    assert_eq!(update_off["vm"], "stoppedOff", "{update_off}");
+}
+
+#[test]
+fn a_vm_still_being_added_waits_for_its_resume_and_is_never_said_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = crate::test_support::vm_client(dir.path(), None);
+    let doctor = crate::capability::Doctor::vm(
+        json!({"ok": true, "proven": false, "desktop": {"kind": "vm", "name": "work"},
+            "setup": "done", "keeper": {"live": false},
+            "guest": {"ok": true, "stop": {"state": "stopped", "why": "setup"}},
+            "station": {"maintenance": {"state": "none"}}}),
+        client.unreachable(),
+    );
+
+    let shown = super::overview(&doctor, false, Pending::default(), &[], NOW).value;
+
+    assert_eq!(shown["vm"], "setup", "{shown}");
+    assert_eq!(shown["reason"], crate::vm::add::READY, "{shown}");
+}
+
+#[test]
+fn a_vm_open_for_maintenance_says_its_window_beside_it_and_no_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = crate::test_support::vm_client(dir.path(), None);
+    let doctor = crate::capability::Doctor::vm(
+        json!({"ok": true, "proven": false, "desktop": {"kind": "vm", "name": "work"},
+            "keeper": {"live": true},
+            "station": {"maintenance": {"state": "on", "window": "closed",
+                "reason": "work is under maintenance, but its window is closed."}}}),
+        client.unreachable(),
+    );
+
+    let shown = super::overview(&doctor, false, Pending::default(), &[], NOW).value;
+
+    assert_eq!(shown["reason"], "work is open for maintenance.", "{shown}");
+    assert_eq!(shown["vmWindow"], "closed", "{shown}");
+    assert!(
+        !shown["reason"].as_str().unwrap().contains("atlas "),
+        "{shown}"
+    );
+}
+
+#[test]
+fn an_update_still_under_way_is_said_as_updating_with_no_resume_until_it_is_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = crate::test_support::vm_client(dir.path(), None);
+    let held = |phase: &str, power: &str| {
+        crate::capability::Doctor::vm(
+            json!({"ok": true, "proven": false, "desktop": {"kind": "vm", "name": "work"},
+                "keeper": {"live": power == "running", "update": {"phase": phase}},
+                "runner": {"ok": true, "power": power, "confirmed": true},
+                "station": {"stop": {"state": "stopped", "why": "update"},
+                    "maintenance": {"state": "none"}}}),
+            client.unreachable(),
+        )
+    };
+    let shown = |doctor| super::overview(&doctor, false, Pending::default(), &[], NOW).value;
+
+    for phase in ["intended", "staging", "staged", "asked", "settling"] {
+        let updating = shown(held(phase, "running"));
+        assert_eq!(updating["mode"], "stopped", "{phase}: {updating}");
+        assert_eq!(updating["vm"], "updating", "{phase}: {updating}");
+        assert_eq!(
+            updating["reason"], "Atlas in work is being updated; agents wait until it is done.",
+            "{phase}: {updating}"
+        );
+    }
+    let updating_off = shown(held("asked", "stopped"));
+    let done = shown(held("done", "running"));
+
+    assert_eq!(updating_off["vm"], "stoppedOff", "{updating_off}");
+    assert_eq!(
+        updating_off["reason"],
+        "Atlas in work is being updated. Start it so the update can finish.",
+        "{updating_off}"
+    );
+    assert_eq!(done["vm"], "held", "{done}");
+    assert_eq!(
+        done["reason"], "Atlas in work was updated, so agents wait until you resume them.",
+        "{done}"
+    );
 }

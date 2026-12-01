@@ -32,6 +32,12 @@
 //! told to let agents in again, and the maintenance is forgotten only once
 //! it did, or no keeper is there to hold them.
 //!
+//! Begun again once open, it only says what Atlas VM says of the window.
+//! Showing it again is the person's alone, from Atlas.app ([`show_window`]):
+//! one closed, or out of their sight, is shown under a window-on of its
+//! own, kept, claimed as Atlas VM's and asked as the first was, and settled
+//! by the end with it.
+//!
 //! Every phase goes on from its record when asked again: a change kept and
 //! not answered is sent again under the same ID, which Atlas VM's ledger
 //! answers from its record, so no window is opened twice.
@@ -49,7 +55,7 @@ use crate::{
             grant::{self, Kind},
             record::{Ended, Maintenance, Phase, Record, State},
         },
-        runner::{Operation, Outcome, Power, Reply, Runner},
+        runner::{Operation, Outcome, Power, Reply, Runner, Window},
         window::{self, Asked, AtlasVm},
     },
 };
@@ -130,6 +136,37 @@ pub(in crate::vm) fn maintained_by(
         every: Duration::from_millis(50),
     };
     Maintainer::of(client, patience)?.run(asked, grants, say)
+}
+
+/// Show the window of the maintenance open on the VM `client` acts on, as
+/// the person asks with Show Window in Atlas.app: one closed, or out of
+/// their sight, is opened again with their input. For the person alone:
+/// only a person-only route of the viewer service calls it, never a command
+/// an agent can run. It never begins a maintenance or asks a grant.
+///
+/// # Errors
+///
+/// Refuses another desktop, a VM not added, being removed or handed over,
+/// none under maintenance or one ending, and one another command holds;
+/// fails when Atlas VM refused to show it or has not said, or a record
+/// cannot be kept.
+pub fn show_window(client: &Client, say: &dyn Fn(&str)) -> Result<Value> {
+    Maintainer::of(client, Patience::REAL)?.show(say)
+}
+
+/// [`show_window`], its window change waited for `within`.
+#[cfg(test)]
+pub(in crate::vm) fn shown_within(
+    client: &Client,
+    within: Duration,
+    say: &dyn Fn(&str),
+) -> Result<Value> {
+    let patience = Patience {
+        within,
+        powering: within,
+        every: Duration::from_millis(50),
+    };
+    Maintainer::of(client, patience)?.show(say)
 }
 
 /// Stop the VM `client` acts on, as the person asked from Atlas.app, under
@@ -288,8 +325,10 @@ impl Maintainer {
         // The maintenance the person is asked to go on with, if any: the
         // grant holds for that one alone, with its restart as the card said.
         let (first, restart) = match Kept::of(record.maintenance.clone()) {
+            // Its window is only said: showing it again is the person's
+            // alone, from Atlas.app (`show_window`).
             Kept::On(maintenance) if maintenance.phase == Phase::Open => {
-                return Ok(self.opened(&maintenance, true));
+                return Ok(self.open_already(&maintenance, self.window_now(), false));
             }
             Kept::On(maintenance) => (Some(maintenance.change), maintenance.restart),
             Kept::Ending(_) => return Err(self.ending()),
@@ -329,6 +368,7 @@ impl Maintainer {
                     stop: None,
                     start: None,
                     open: None,
+                    reopen: None,
                     close: None,
                     opened_by: None,
                     settled: false,
@@ -414,6 +454,124 @@ impl Maintainer {
         }
     }
 
+    /// Show the window of the maintenance open now, as the person asks from
+    /// Atlas.app alone: Atlas VM's word on the window read first, and one it
+    /// says closed, or out of the person's sight, shown again under a
+    /// window-on of its own, kept in the record as its first window-on is,
+    /// claimed and asked, under the same locks. One kept and not answered is
+    /// asked again as itself. It never begins a maintenance and asks no
+    /// grant: the person allowed this one, and its window is theirs until
+    /// they end it. Refused unless one is open.
+    fn show(&self, say: &dyn Fn(&str)) -> Result<Value> {
+        let first = match Kept::of(self.created()?.maintenance) {
+            Kept::On(maintenance) if maintenance.phase == Phase::Open => maintenance,
+            kept => return Err(self.not_shown(&kept)),
+        };
+        let window = self.window_now();
+        if first.reopen.is_none() && !matches!(window, Some(Window::Closed | Window::Hidden)) {
+            return Ok(self.open_already(&first, window, true));
+        }
+        // Another command, or an update, holding the VM is said in the
+        // person's words: they press Show Window again.
+        let held = |error: Error| {
+            if error.code == Code::Busy {
+                self.show_busy()
+            } else {
+                error
+            }
+        };
+        let admitted = self.lifecycle.admit()?;
+        let _hold = hold_in(&self.vms, &self.vm, &admitted)?.ok_or_else(|| self.show_busy())?;
+        let _exclusion = self.exclusion(true, false).map_err(held)?;
+        // Looked at again under both: an end begun meanwhile is seen now.
+        let mut record = self.created()?;
+        let mut maintenance = match Kept::of(record.maintenance.clone()) {
+            Kept::On(kept) if kept.change == first.change && kept.phase == Phase::Open => kept,
+            kept => return Err(self.not_shown(&kept)),
+        };
+        let reopen = maintenance.reopen.get_or_insert_with(Token::new).clone();
+        self.keep(&mut record, &maintenance)?;
+        say(&format!(
+            "Asking Atlas VM to show {}'s window again.",
+            self.name
+        ));
+        let claim = self.claim(&reopen).map_err(held)?;
+        let window = Operation::Window {
+            change: reopen.clone(),
+            input: true,
+            setup: false,
+        };
+        let uncertain = record.sent(&reopen).is_some();
+        let refused = match self.ask(&mut record, &window, uncertain)? {
+            Asked::Came {
+                outcome: Outcome::Done,
+                ..
+            } => None,
+            Asked::Came {
+                outcome: Outcome::Refused { reason },
+                ..
+            }
+            | Asked::NotTaken(reason) => Some(reason),
+            // Left pending, its claim kept, for the next show or the end.
+            Asked::Unknown => {
+                return Err(Error::new(
+                    Code::NotReady,
+                    format!(
+                        "Atlas VM has not said whether it showed {}'s window again; agents still \
+                         wait.",
+                        self.name
+                    ),
+                ));
+            }
+        };
+        self.clear(&reopen, claim)?;
+        maintenance.reopen = None;
+        self.keep(&mut record, &maintenance)?;
+        if let Some(reason) = refused {
+            return Err(Error::new(
+                Code::State,
+                format!(
+                    "Atlas VM did not show {}'s window again: {reason}",
+                    self.name
+                ),
+            ));
+        }
+        Ok(self.open_already(&maintenance, self.window_now(), true))
+    }
+
+    /// The VM's window as Atlas VM says it now; none when it does not say.
+    fn window_now(&self) -> Option<Window> {
+        self.runner()
+            .read_within(&Operation::State, READING)
+            .ok()
+            .filter(|reply| reply.ok)?
+            .window
+            .filter(|window| *window != Window::Unknown)
+    }
+
+    /// What is answered of `maintenance`, open already: its window as Atlas
+    /// VM said it, `window`. A begin asked again (`shown` false) only says
+    /// it, and where the person shows it; the person's Show Window (`shown`)
+    /// says when the window still could not be shown.
+    fn open_already(
+        &self,
+        maintenance: &Maintenance,
+        window: Option<Window>,
+        shown: bool,
+    ) -> Value {
+        let mut opened = self.opened(maintenance, true);
+        opened["window"] = window.map_or(json!("unknown"), |window| json!(window));
+        opened["shown"] = json!(shown);
+        if matches!(window, Some(Window::Closed | Window::Hidden)) {
+            opened["next"] = json!(if shown {
+                format!("{}'s window could not be shown.", self.name)
+            } else {
+                "Show Window in Atlas.app's Settings shows it.".to_owned()
+            });
+        }
+        opened
+    }
+
     /// End the maintenance, or go on with an end already recorded.
     fn end(
         &self,
@@ -467,6 +625,7 @@ impl Maintainer {
             &maintenance.stop,
             &maintenance.start,
             &maintenance.open,
+            &maintenance.reopen,
             &maintenance.close,
         ]
         .into_iter()
@@ -504,6 +663,12 @@ impl Maintainer {
         // agents in once it keeps none.
         record.maintenance_settled();
         self.lifecycle.keep_record(&record)?;
+        // The VM may have booted its guest afresh meanwhile: started or
+        // restarted by it, or by the guest's own restart. Once nothing of
+        // the maintenance is kept, the keeper looks at the Stop a boot left,
+        // as after any start, and lifts it only when its guest's boot
+        // changed, under its own checks.
+        self.started();
         Ok(
             json!({"ok": true, "desktop": self.name, "maintenance": "none",
             "input": "off", "change": maintenance.change, "ended": maintenance.ended}),
@@ -593,7 +758,12 @@ impl Maintainer {
     /// VM's no more, and its window-on's opener is known, or there is none,
     /// so a window-off kept before is never its end's proof.
     fn settle(&self, record: &mut Record, maintenance: &mut Maintenance) -> Result<()> {
-        let kept = [&maintenance.stop, &maintenance.start, &maintenance.open];
+        let kept = [
+            &maintenance.stop,
+            &maintenance.start,
+            &maintenance.open,
+            &maintenance.reopen,
+        ];
         if kept.iter().any(|change| change.is_some()) {
             let hello = self.runner().read_within(&Operation::Hello, READING);
             match hello {
@@ -616,6 +786,18 @@ impl Maintainer {
                 (Some(Outcome::Refused { .. }), _) => None,
                 _ => return Err(self.not_settled(&request)),
             };
+        }
+        if let Some(reopen) = maintenance.reopen.clone() {
+            let request = format!("the request to show {}'s window again", self.name);
+            let voided = self.voided(&reopen, &request)?;
+            match (voided.outcome, voided.by) {
+                // The run that showed it opened it, when no opener is known.
+                (Some(Outcome::Done), Some(by)) => {
+                    maintenance.opened_by.get_or_insert(by);
+                }
+                (Some(_), _) => {}
+                (None, _) => return Err(self.not_settled(&request)),
+            }
         }
         maintenance.settled = true;
         maintenance.close = None;
@@ -982,6 +1164,52 @@ impl Maintainer {
             ));
         }
         opened
+    }
+
+    /// Tell the keeper the VM may have been started, as a command's start
+    /// does: it lifts the Stop its guest's boot left, only when that boot
+    /// changed and under its own checks, once it hears the guest. Best
+    /// effort: unanswered, the person's Resume lifts it.
+    fn started(&self) {
+        if let Reach::At(keeper) = &self.keeper {
+            let _ = keeper.exchange(&json!({"op": "wake", "started": true}), ASKING + MARGIN);
+        }
+    }
+
+    /// Why the person's Show Window shows nothing while the maintenance is
+    /// `kept` so, in the app's words: none open yet, one ending, or none.
+    fn not_shown(&self, kept: &Kept) -> Error {
+        let why = match kept {
+            Kept::On(_) => format!(
+                "{}'s maintenance has not opened its window yet, so there is none to show.",
+                self.name
+            ),
+            Kept::Ending(_) => format!(
+                "{}'s maintenance is ending, so its window is not shown.",
+                self.name
+            ),
+            Kept::None => format!(
+                "{} is not under maintenance, so it has no window to show.",
+                self.name
+            ),
+            Kept::Unreadable => format!(
+                "Whether {} is under maintenance cannot be read, so its window is not shown.",
+                self.name
+            ),
+        };
+        Error::new(Code::State, why)
+    }
+
+    /// Why the person's Show Window waits on another command or an update
+    /// holding the VM, in the app's words.
+    fn show_busy(&self) -> Error {
+        Error::new(
+            Code::Busy,
+            format!(
+                "Another Atlas task is using {} right now. Click Show Window again in a moment.",
+                self.name
+            ),
+        )
     }
 
     /// Why a begin is refused while the maintenance ends.

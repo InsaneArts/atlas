@@ -61,6 +61,11 @@ extension ViewerStatus {
     public var signingIn: SigningIn?
     /// A sign-in the service was holding when it ended, until the person finishes or cancels it; nil for none.
     public var signInInterrupted: InterruptedSignIn?
+    /// What the VM shown is, by the service's word; nil for Second Login, and from a service that does not say.
+    public var vm: VMState?
+    /// Whether the window of the VM shown, open for maintenance, shows: `open`, `hidden` or `closed`; nil while the
+    /// service cannot say.
+    public var vmWindow: String?
 
     /// How long after an agent's last action Stop Agent stays offered, in seconds: an agent between two steps still
     /// reads as working, so Stop stays where the person reaches for it.
@@ -91,8 +96,9 @@ extension ViewerStatus {
       holdingControl ? jobs.mayRun || workMayRun : offersStop
     }
 
-    /// Whether Resume Agent is offered: the person stopped agents.
-    public var offersResume: Bool { mode == .stopped }
+    /// Whether Resume Agent is offered: agents are stopped, and the VM shown runs, as a Resume reaches only a running
+    /// one, and no update of its Atlas is under way, which a Resume would cut short.
+    public var offersResume: Bool { mode == .stopped && vm != .stoppedOff && vm != .updating }
 
     /// Whether an agent did something in the helper within `seconds`, so it may still be at work between steps.
     ///
@@ -123,7 +129,7 @@ extension ViewerStatus {
       /// Each field by the name the service writes.
       case mode, state, label, reason, recoverable, recoveryHelps, account, accountName, display, pending, inFlight,
         commands, activity, sessionsShown, holder, hostSessions, moreSessions, jobs, workMayRun, sound, accounts,
-        accountNote, asks, allowed, signingIn, signInInterrupted
+        accountNote, asks, allowed, signingIn, signInInterrupted, vm, vmWindow
     }
 
     /// Decodes an overview, keeping the default of anything missing or of the wrong type.
@@ -165,6 +171,8 @@ extension ViewerStatus {
       allowed = container.lenientList(AllowedGrant.self, forKey: .allowed)
       signingIn = try? container.decodeIfPresent(SigningIn.self, forKey: .signingIn)
       signInInterrupted = try? container.decodeIfPresent(InterruptedSignIn.self, forKey: .signInInterrupted)
+      vm = try? container.decodeIfPresent(VMState.self, forKey: .vm)
+      vmWindow = try? container.decodeIfPresent(String.self, forKey: .vmWindow)
     }
   }
 }

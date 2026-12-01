@@ -19,6 +19,8 @@ struct Notifier {
   var withdraw: @MainActor () -> Void = {}
   /// Takes The helper logged out out of Notification Center, once the helper is logged in again.
   var withdrawLoggedOut: @MainActor () -> Void = {}
+  /// Takes Agents are waiting out of Notification Center, once agents are no longer held.
+  var withdrawAgentsWait: @MainActor () -> Void = {}
   /// What answers a click or an action, kept here because Notification Center holds its delegate weakly; nil for one
   /// that posts nowhere.
   var clicks: NotificationClicks?
@@ -34,6 +36,7 @@ struct Notifier {
   /// - Parameters:
   ///   - open: Opens the main window.
   ///   - recover: Recovers the helper as the alert's Recover does.
+  ///   - resume: Lets agents go on as the panel's Resume does, while they are still held as the notification said.
   ///   - viewerShows: Whether the main window is on screen now.
   ///   - answer: Answers a question Atlas asks the person, from its notification's actions
   ///     (``AskNotifications``).
@@ -42,6 +45,7 @@ struct Notifier {
   static func live(
     open: @escaping @MainActor @Sendable () -> Void,
     recover: @escaping @MainActor @Sendable () async -> Void,
+    resume: @escaping @MainActor @Sendable (String) async -> Void = { _ in },
     viewerShows: @escaping @MainActor @Sendable () -> Bool,
     answer: @escaping @MainActor @Sendable (String, AskAnswer) async -> Void = { _, _ in },
     askInView: @escaping @MainActor @Sendable () -> String? = { nil }
@@ -51,13 +55,14 @@ struct Notifier {
     let clicks = NotificationClicks(
       open: open,
       recover: recover,
+      resume: resume,
       viewerShows: viewerShows,
       answer: answer,
       askInView: askInView
     )
     let center = UNUserNotificationCenter.current()
     center.delegate = clicks
-    center.setNotificationCategories(Set([attentionCategory()] + AskNotifications.categories()))
+    center.setNotificationCategories(Set([attentionCategory(), resumeCategory()] + AskNotifications.categories()))
     return Notifier(
       requestAuthorization: {
         UNUserNotificationCenter.current()
@@ -76,6 +81,10 @@ struct Notifier {
       withdrawLoggedOut: {
         UNUserNotificationCenter.current()
           .removeDeliveredNotifications(withIdentifiers: [loggedOutIdentifier])
+      },
+      withdrawAgentsWait: {
+        UNUserNotificationCenter.current()
+          .removeDeliveredNotifications(withIdentifiers: [agentsWaitIdentifier])
       },
       clicks: clicks
     )
@@ -98,6 +107,22 @@ struct Notifier {
     )
   }
 
+  /// Agents wait's kind: Resume alone, which runs without bringing Atlas forward but only once the Mac is unlocked.
+  ///
+  /// - Returns: The category.
+  static func resumeCategory() -> UNNotificationCategory {
+    let resume = UNNotificationAction(
+      identifier: NotificationWords.resumeAction,
+      title: NotificationWords.resume,
+      options: [.authenticationRequired]
+    )
+    return UNNotificationCategory(
+      identifier: NotificationWords.resumeCategory,
+      actions: [resume],
+      intentIdentifiers: []
+    )
+  }
+
   /// Posts one notification, with a sound unless its words are quiet, carrying The helper needs you's action when its
   /// words say so.
   ///
@@ -110,6 +135,11 @@ struct Notifier {
     content.body = note.body
     content.sound = note.sounds ? .default : nil
     if note.acts { content.categoryIdentifier = NotificationWords.attentionCategory }
+    if note.resumes {
+      content.categoryIdentifier = NotificationWords.resumeCategory
+      // What its Resume is for: the very hold it tells, which names the VM.
+      content.userInfo = [NotificationClicks.heldKey: note.body]
+    }
     let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
     UNUserNotificationCenter.current()
       .add(request, withCompletionHandler: nil)
@@ -120,6 +150,8 @@ struct Notifier {
   private static let needsYouIdentifier = "atlas.needs-you"
   /// The helper logged out's identifier.
   private static let loggedOutIdentifier = "atlas.logged-out"
+  /// Agents wait's identifier.
+  private static let agentsWaitIdentifier = "atlas.agents-wait"
 
   /// The notification's identifier for a kind of notice.
   ///
@@ -129,6 +161,7 @@ struct Notifier {
     switch notice {
     case .unfinished, .inputStopped: needsYouIdentifier
     case .loggedOut: loggedOutIdentifier
+    case .agentsWait: agentsWaitIdentifier
     }
   }
 }

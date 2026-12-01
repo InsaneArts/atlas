@@ -478,7 +478,7 @@ impl Client {
         if let Kind::Vm(_) = self.desktop().kind() {
             return Err(self.unreachable());
         }
-        self.reachable()?;
+        self.reach().await?;
         let started = Instant::now();
         self.controller.interrupt().check()?;
         let command = release.is_some();
@@ -1025,7 +1025,7 @@ impl Client {
         release: Option<Ownership>,
         person: Option<ForPerson<'_>>,
     ) -> Result<Value> {
-        self.reachable()?;
+        self.reach().await?;
         let within = match (self.desktop().kind(), &mutation) {
             (
                 Kind::Vm(_),

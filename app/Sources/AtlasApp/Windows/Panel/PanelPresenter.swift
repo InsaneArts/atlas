@@ -100,12 +100,19 @@ enum PanelPresenter {
     let look: PanelPictureState.Look =
       switch mode.kind {
       case .loggedOut: .empty(message: PanelWords.loggedOutPicture)
-      // Recover is offered only where it fixes something (``helperMenu``), and the stage says so only then.
+      // A VM open for maintenance or stopped says so; otherwise Recover is offered only where it fixes something
+      // (``helperMenu``), and the stage says so only then.
+      case .notReady where snapshot.status.overview.vm == .maintenance:
+        .empty(message: snapshot.noun.maintenancePicture(window: snapshot.status.overview.vmWindow))
+      case .notReady where snapshot.status.overview.vm == .off:
+        .empty(message: snapshot.noun.offPicture)
       case .notReady:
         .empty(
           message: snapshot.status.overview.recoveryHelps
             ? snapshot.noun.notReadyPicture : snapshot.noun.notReadyWaitPicture
         )
+      case .stopped where snapshot.status.overview.vm == .stoppedOff:
+        .empty(message: snapshot.noun.stoppedOffPicture)
       case .connecting: .connecting
       case .control: .control
       case .needsYou: .needsYou

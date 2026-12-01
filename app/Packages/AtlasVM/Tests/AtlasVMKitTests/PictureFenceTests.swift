@@ -89,7 +89,7 @@ struct PictureFenceTests {
       && before.incarnation == after.incarnation
   }
 
-  @Test("a minimized window is open, restored and minimized again, until it is closed")
+  @Test("a minimized window is open but hidden, restored and minimized again, until it is closed")
   func minimized() async throws {
     let folders = try Folders()
     let host = FakeHost(power: .running)
@@ -107,9 +107,10 @@ struct PictureFenceTests {
     let shut = await service.answer(.state)
 
     for state in [minimized, restored, again] {
-      #expect(state.window == .open)
+      #expect(state.window?.isOpen == true)
       #expect(state.fence == 1, "a restore moves nothing, and needs not")
     }
+    #expect(minimized.window == .hidden && again.window == .hidden && restored.window == .open)
     #expect(!admits(closed, minimized))
     #expect(!admits(minimized, again), "no picture spans the restore")
     #expect(!admits(closed, again))
@@ -117,12 +118,19 @@ struct PictureFenceTests {
     #expect(!admits(closed, shut), "the opening before the minimizing still shows")
   }
 
-  @Test("a window is open while it is visible or minimized, and closed only when neither")
-  func windowStates() {
-    #expect(WindowState(visible: true, minimized: false) == .open)
-    #expect(WindowState(visible: false, minimized: true) == .open)
-    #expect(WindowState(visible: true, minimized: true) == .open)
-    #expect(WindowState(visible: false, minimized: false) == .closed)
+  @Test("a window behind other windows is open, and no picture spans the time it is")
+  func behind() async throws {
+    let folders = try Folders()
+    let host = FakeHost(power: .running)
+    let service = try service(host, in: folders)
+    let closed = await service.answer(.state)
+    #expect(await service.answer(.window(ChangeID.repeating("d3"), input: true)).outcome == .done)
+
+    await host.hideWindow()
+    let hidden = await service.answer(.state)
+
+    #expect(hidden.window == .hidden && hidden.fence == 1)
+    #expect(!admits(closed, hidden))
   }
 
   @Test("a window seen closed after an opening began since the fence was read is said open")

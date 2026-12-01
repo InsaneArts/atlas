@@ -13,6 +13,7 @@ async fn a_display_that_is_awake_is_neither_woken_nor_waited_for() {
         asleep: || false,
         wake: || WOKEN.fetch_add(1, SeqCst) == 0,
         hold: || false,
+        settle: || false,
         waking: WAKING,
     };
     let began = tokio::time::Instant::now();
@@ -38,6 +39,7 @@ async fn a_sleeping_display_is_woken_once_and_waited_for_before_a_picture() {
         },
         wake: || WOKEN.fetch_add(1, SeqCst) == 0,
         hold: || false,
+        settle: || false,
         waking: WAKING,
     };
     let began = tokio::time::Instant::now();
@@ -60,6 +62,7 @@ async fn a_display_that_does_not_wake_is_given_up_on_within_its_bound() {
         asleep: || true,
         wake: || WOKEN.fetch_add(1, SeqCst) == 0,
         hold: || false,
+        settle: || false,
         waking: WAKING,
     };
     let began = tokio::time::Instant::now();
@@ -71,7 +74,8 @@ async fn a_display_that_does_not_wake_is_given_up_on_within_its_bound() {
 }
 
 #[test]
-fn a_machines_display_is_held_awake_then_woken_as_its_daemon_starts_serving() {
+fn a_machines_display_is_held_awake_its_screen_saver_set_never_to_start_then_woken_as_its_daemon_starts_serving()
+ {
     static DID: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
     let display = Display {
         asleep: || true,
@@ -83,21 +87,47 @@ fn a_machines_display_is_held_awake_then_woken_as_its_daemon_starts_serving() {
             DID.lock().unwrap().push("hold");
             true
         },
+        settle: || {
+            DID.lock().unwrap().push("settle");
+            true
+        },
+        waking: WAKING,
+    };
+
+    display.keep();
+    assert_eq!(*DID.lock().unwrap(), ["hold", "settle", "wake"]);
+    // Each start of its daemon, an update's among them, does the same again.
+    display.keep();
+    assert_eq!(
+        *DID.lock().unwrap(),
+        ["hold", "settle", "wake", "hold", "settle", "wake"]
+    );
+}
+
+#[test]
+fn a_setting_that_cannot_be_made_stops_no_daemon_from_waking_its_display() {
+    static WOKEN: AtomicUsize = AtomicUsize::new(0);
+    let display = Display {
+        asleep: || true,
+        wake: || WOKEN.fetch_add(1, SeqCst) == 0,
+        hold: || false,
+        settle: || false,
         waking: WAKING,
     };
 
     display.keep();
 
-    assert_eq!(*DID.lock().unwrap(), ["hold", "wake"]);
+    assert_eq!(WOKEN.load(SeqCst), 1);
 }
 
 #[test]
-fn the_hidden_logins_display_is_never_read_woken_or_held() {
+fn the_hidden_logins_display_is_never_read_woken_or_held_and_its_settings_are_never_touched() {
     let persons = Display::PERSONS;
 
     assert!(!(persons.asleep)());
     assert!(!(persons.wake)());
     assert!(!(persons.hold)());
+    assert!(!(persons.settle)());
 }
 
 #[test]
@@ -114,6 +144,7 @@ async fn a_display_that_cannot_be_read_at_once_is_looked_at_again_and_awake_once
         asleep: || false,
         wake: || WOKEN.fetch_add(1, SeqCst) == 0,
         hold: || false,
+        settle: || false,
         waking: WAKING,
     };
     // Nothing can be run for the first three asks, as while the guest is
@@ -134,6 +165,7 @@ async fn a_display_never_read_within_its_bound_is_not_taken_for_awake() {
         asleep: || false,
         wake: || false,
         hold: || false,
+        settle: || false,
         waking: WAKING,
     };
     let began = tokio::time::Instant::now();
@@ -156,6 +188,7 @@ async fn a_sleeping_display_that_cannot_be_told_at_once_is_told_as_soon_as_it_ca
             true
         },
         hold: || false,
+        settle: || false,
         waking: WAKING,
     };
     // Its sleep is read each time, but the first two tries to wake it,

@@ -54,6 +54,9 @@ const RESTARTING: &str =
 /// What the add says while macOS asks once more in the guest.
 const ASKING: &str = "macOS asks once more in the VM. Click Allow in its window, so Atlas can \
                       see the screen without asking each time.";
+/// What the add says when the person cannot see the VM's window.
+const BEHIND: &str =
+    "The VM's window is behind other windows. Bring it to the front to allow Atlas there.";
 /// How long the guide shows both allowed before the window's input goes.
 const SETTLED_SHOWN: Duration = Duration::from_secs(2);
 
@@ -136,11 +139,12 @@ impl<'a, M: Means> Adding<'a, M> {
 
     /// The window open with the person's input: a window-on kept is asked
     /// again as itself, as it may be on its way; one the person closed
-    /// since it opened is asked anew.
+    /// since it opened is asked anew, and so is one behind other windows,
+    /// which that brings forward.
     fn shown(&mut self) -> Result<()> {
         if self.record.has(Step::Shown) {
-            // Open still, or it cannot be told: the person goes on in it.
-            if self.window_shown() != Some(false) {
+            // Seen open still, or it cannot be told: the person goes on in it.
+            if !matches!(self.window(), Some(Window::Closed | Window::Hidden)) {
                 return Ok(());
             }
             self.record.undo(Step::Shown);
@@ -226,6 +230,7 @@ impl<'a, M: Means> Adding<'a, M> {
         let selected = self.selected()?;
         let vm = self.vm();
         let began = self.means.now();
+        let mut behind = false;
         loop {
             match self.means.posture(&selected, &vm) {
                 Ok(posture) if posture.set_up() => {
@@ -257,12 +262,21 @@ impl<'a, M: Means> Adding<'a, M> {
                     }
                 }
             }
-            if self.window_shown() == Some(false) {
-                return Err(Error::new(
-                    Code::NotReady,
-                    "The VM's window was closed before Atlas was allowed in it. Run atlas \
-                     desktop add vm again to open it again.",
-                ));
+            match self.window() {
+                Some(Window::Closed) => {
+                    return Err(Error::new(
+                        Code::NotReady,
+                        "The VM's window was closed before Atlas was allowed in it. Run atlas \
+                         desktop add vm again to open it again.",
+                    ));
+                }
+                // Said once each time it goes behind.
+                Some(Window::Hidden) if !behind => {
+                    self.say(BEHIND);
+                    behind = true;
+                }
+                Some(Window::Open) => behind = false,
+                _ => {}
             }
             let spent = self.means.now().saturating_duration_since(began);
             if spent + ALLOWING.every >= ALLOWING.within {
@@ -477,19 +491,15 @@ impl<'a, M: Means> Adding<'a, M> {
         Err(another_run())
     }
 
-    /// Whether the VM's window is open now, as Atlas VM says; none when it
-    /// does not say.
-    fn window_shown(&self) -> Option<bool> {
-        let state = self
-            .means
+    /// Whether the VM's window is open now, and seen, as Atlas VM says; none
+    /// when it does not say.
+    fn window(&self) -> Option<Window> {
+        self.means
             .read(&self.record.id, &Operation::State)
             .ok()
-            .filter(|state| state.ok)?;
-        match state.window? {
-            Window::Open => Some(true),
-            Window::Closed => Some(false),
-            Window::Unknown => None,
-        }
+            .filter(|state| state.ok)?
+            .window
+            .filter(|window| *window != Window::Unknown)
     }
 }
 

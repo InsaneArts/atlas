@@ -169,6 +169,7 @@ fn what_the_person_can_do_follows_its_power_its_maintenance_and_its_removal() {
         stop: None,
         start: None,
         open: None,
+        reopen: None,
         close: None,
         opened_by: None,
         settled: false,

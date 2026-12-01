@@ -379,8 +379,232 @@ async fn a_second_maintain_while_one_is_on_is_answered_from_its_record_and_opens
     assert_eq!(again["maintenance"], "on", "{again}");
     assert_eq!(again["already"], true);
     assert_eq!(again["change"], first["change"]);
+    assert_eq!(again["window"], "open");
+    assert_eq!(again["shown"], false);
     assert_eq!(keeper.runner.asked_for("window").len(), 1);
     assert_eq!(person.asked().len(), 1, "nothing more to allow");
+}
+
+/// What the person's Show Window came to for `client`, its window change
+/// waited for `within`.
+async fn shown(client: &Client, within: Duration) -> Result<Value> {
+    let client = client.clone();
+    tokio::task::spawn_blocking(move || shown_within(&client, within, &|_| {}))
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_maintain_asked_again_never_shows_a_closed_or_hidden_window_and_says_where_the_person_shows_it()
+ {
+    let dir = tempdir();
+    let (client, keeper) = quiet_vm(dir.path());
+    let person = Person::default();
+    asked(&client, BEGIN, person.allowing()).await.unwrap();
+
+    keeper.runner.close_by_hand();
+    let closed = asked(&client, BEGIN, person.refusing()).await.unwrap();
+    let still_closed = !keeper.runner.window_open();
+    let windows_then = keeper.runner.asked_for("window").len();
+
+    assert!(still_closed, "an agent's command never opens it");
+    assert_eq!(closed["maintenance"], "on", "{closed}");
+    assert_eq!(closed["window"], "closed");
+    assert_eq!(closed["shown"], false);
+    assert_eq!(
+        closed["next"],
+        "Show Window in Atlas.app's Settings shows it."
+    );
+    assert_eq!(windows_then, 1, "only the person's first opening");
+    assert_eq!(person.asked().len(), 1, "nothing asked of the person");
+    assert_eq!(maintenance(&client).unwrap().reopen, None);
+    assert!(pending(&client).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_maintain_asked_again_never_brings_a_hidden_window_forward() {
+    let dir = tempdir();
+    let (client, keeper) = quiet_vm(dir.path());
+    let person = Person::default();
+    asked(&client, BEGIN, person.allowing()).await.unwrap();
+    keeper.runner.hide_by_hand();
+
+    let hidden = asked(&client, BEGIN, person.refusing()).await.unwrap();
+
+    assert_eq!(hidden["window"], "hidden");
+    assert_eq!(
+        hidden["next"],
+        "Show Window in Atlas.app's Settings shows it."
+    );
+    assert!(!keeper.runner.window_seen(), "left where the person put it");
+    assert_eq!(keeper.runner.asked_for("window").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_show_window_shows_a_window_closed_by_hand_or_out_of_sight_with_no_new_grant() {
+    let dir = tempdir();
+    let (client, keeper) = quiet_vm(dir.path());
+    let person = Person::default();
+    let first = asked(&client, BEGIN, person.allowing()).await.unwrap();
+    let open = maintenance(&client).unwrap().open.unwrap();
+
+    keeper.runner.close_by_hand();
+    let reopened = shown(&client, WITHIN).await.unwrap();
+    let seen_after_close = keeper.runner.window_seen();
+    keeper.runner.hide_by_hand();
+    let forward = shown(&client, WITHIN).await.unwrap();
+    let seen = shown(&client, WITHIN).await.unwrap();
+
+    for again in [&reopened, &forward, &seen] {
+        assert_eq!(again["maintenance"], "on", "{again}");
+        assert_eq!(again["change"], first["change"]);
+        assert_eq!(again["shown"], true);
+        assert_eq!(again["window"], "open");
+    }
+    assert!(seen_after_close && keeper.runner.window_seen());
+    assert_eq!(
+        person.asked().len(),
+        1,
+        "the person allowed this maintenance once"
+    );
+    let windows = keeper.runner.asked_for("window");
+    assert_eq!(windows.len(), 3, "one seen already is asked nothing");
+    assert!(windows.iter().all(|window| window["input"] == true));
+    assert!(windows.iter().all(|window| window["title"] == "work"));
+    let changes: Vec<_> = windows.iter().map(|window| &window["change"]).collect();
+    assert_eq!(changes[0], &json!(open));
+    assert!(
+        changes[1] != changes[0] && changes[2] != changes[1],
+        "each a window-on of its own"
+    );
+    let kept = maintenance(&client).unwrap();
+    assert_eq!(kept.phase, Phase::Open);
+    assert_eq!(
+        kept.open,
+        Some(open),
+        "its first window-on stays the maintenance's"
+    );
+    assert_eq!(kept.reopen, None, "forgotten once answered");
+    assert!(pending(&client).is_empty());
+    assert!(client.maintenance_held().is_some(), "agents still wait");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_show_window_never_begins_a_maintenance_or_asks_a_grant() {
+    let dir = tempdir();
+    let (client, keeper) = quiet_vm(dir.path());
+
+    let refused = shown(&client, WITHIN).await.unwrap_err();
+
+    assert_eq!(refused.code, Code::State, "{refused:?}");
+    assert_eq!(
+        refused.error,
+        "work is not under maintenance, so it has no window to show."
+    );
+    assert!(maintenance(&client).is_none());
+    assert!(keeper.runner.asked_for("window").is_empty());
+    assert!(keeper.asked_for("hold").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_show_window_says_a_window_not_open_yet_or_a_maintenance_ending_in_its_own_words()
+ {
+    let dir = tempdir();
+    let (client, keeper) = quiet_vm(dir.path());
+    let person = Person::default();
+    keeper.runner.silent_at_window();
+    asked_within(
+        &client,
+        BEGIN,
+        Duration::from_millis(300),
+        person.allowing(),
+    )
+    .await
+    .unwrap_err();
+
+    let opening = shown(&client, WITHIN).await.unwrap_err();
+    keeper.runner.silent(false);
+    asked(&client, BEGIN, person.allowing()).await.unwrap();
+    keeper.runner.silent_at_window();
+    asked_within(&client, END, Duration::from_millis(300), person.allowing())
+        .await
+        .unwrap_err();
+    let ending = shown(&client, WITHIN).await.unwrap_err();
+
+    assert_eq!(
+        opening.error,
+        "work's maintenance has not opened its window yet, so there is none to show."
+    );
+    assert_eq!(
+        ending.error,
+        "work's maintenance is ending, so its window is not shown."
+    );
+    for refused in [&opening, &ending] {
+        assert!(!refused.error.contains("atlas "), "{refused:?}");
+        assert!(refused.details.get("next").is_none(), "{refused:?}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_shown_again_that_atlas_vm_does_not_answer_stays_claimed_and_the_end_settles_it() {
+    let dir = tempdir();
+    let (client, keeper) = quiet_vm(dir.path());
+    let person = Person::default();
+    asked(&client, BEGIN, person.allowing()).await.unwrap();
+    keeper.runner.close_by_hand();
+    keeper.runner.silent_at_window();
+
+    let lost = shown(&client, Duration::from_millis(300))
+        .await
+        .unwrap_err();
+    let reopen = maintenance(&client).unwrap().reopen;
+    let claimed = pending(&client);
+    keeper.runner.silent(false);
+    let ended = asked(&client, END, person.allowing()).await.unwrap();
+
+    assert_eq!(lost.code, Code::NotReady, "{lost:?}");
+    assert_eq!(
+        lost.error,
+        "Atlas VM has not said whether it showed work's window again; agents still wait."
+    );
+    let reopen = reopen.expect("kept until answered");
+    assert_eq!(claimed, vec![reopen.to_string()]);
+    assert_eq!(ended["maintenance"], "none", "{ended}");
+    assert!(
+        keeper
+            .runner
+            .asked_for("void")
+            .iter()
+            .any(|void| void["change"] == json!(reopen)),
+        "settled for good before the window's input went off"
+    );
+    assert!(pending(&client).is_empty());
+    assert!(!keeper.runner.window_open());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_window_atlas_vm_will_not_show_again_is_said_in_its_words_and_the_maintenance_stays() {
+    let dir = tempdir();
+    let (client, keeper) = quiet_vm(dir.path());
+    let person = Person::default();
+    asked(&client, BEGIN, person.allowing()).await.unwrap();
+    keeper.runner.close_by_hand();
+    keeper
+        .runner
+        .refusing_window(Some("The VM is not running."));
+
+    let refused = shown(&client, WITHIN).await.unwrap_err();
+
+    assert_eq!(refused.code, Code::State, "{refused:?}");
+    assert_eq!(
+        refused.error,
+        "Atlas VM did not show work's window again: The VM is not running."
+    );
+    let kept = maintenance(&client).unwrap();
+    assert_eq!(kept.phase, Phase::Open);
+    assert_eq!(kept.reopen, None);
+    assert!(pending(&client).is_empty());
+    assert!(client.maintenance_held().is_some(), "agents still wait");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1041,11 +1265,11 @@ fn a_keeper_is_absent_only_when_nothing_is_at_its_socket_whatever_its_hello_said
     let socket = dir.path().join("keeper.sock");
     let listening = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     // A link whose hello did not answer.
-    let unreachable = Link::Unreachable(crate::link::Unreachable {
-        selected: Arc::new(client.selected.clone()),
-        timeout: ASKING,
-        why: Some("work's session keeper did not answer".to_owned()),
-    });
+    let unreachable = Link::Unreachable(crate::link::Unreachable::new(
+        Arc::new(client.selected.clone()),
+        ASKING,
+        Some("work's session keeper did not answer".to_owned()),
+    ));
 
     let there = Reach::listening(&client.selected, &id, Ok(socket.clone()));
     drop(listening);

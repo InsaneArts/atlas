@@ -3,7 +3,8 @@
 //! person allowed this for every VM once ("start when needed and keep
 //! running"), so nothing asks them.
 //!
-//! The station's Stop holds it before anything is looked at. A VM still
+//! The station's Stop holds it before anything is looked at, unless it is
+//! the person's own Start, which their Stop never holds. A VM still
 //! being added or removed, past an uninstall's barrier, or being handed over
 //! by an update, is never started. Atlas VM is asked to start it only once
 //! it is confirmed stopped, one start at a time, under the VM's
@@ -12,9 +13,10 @@
 //! Atlas VM's own word of what it came to, whichever command asked it. One
 //! Atlas VM refused is not asked again for a minute.
 //!
-//! A guest started this way lost its session with the station, so its saved
-//! Stop holds agents until the person resumes them: the command's own
-//! admission says so, in the guest's words.
+//! A guest started this way lost its session with the station, so it saved
+//! a Stop of its own. The start tells the VM's keeper, which lifts that Stop
+//! when nothing else holds agents; otherwise they wait for the person's
+//! Resume, and the start says why.
 use super::{
     Vms, handover, hold_in,
     lifecycle::{
@@ -70,13 +72,28 @@ impl Patience {
 pub struct Started {
     vm: String,
     change: Token,
+    /// Why agents still wait there once it runs, until the person resumes
+    /// them; none once they go on.
+    held: Option<String>,
 }
 
 impl Started {
-    /// The start as a reply says it.
+    /// The start as a reply says it, and why agents still wait there when
+    /// they do.
     #[must_use]
     pub fn said(&self) -> Value {
-        json!({"desktop": self.vm, "change": self.change})
+        let mut said = json!({"desktop": self.vm, "change": self.change});
+        if let Some(held) = &self.held {
+            said["held"] = json!(held);
+        }
+        said
+    }
+
+    /// Why agents still wait on the VM it started, until the person resumes
+    /// them; none once they go on.
+    #[must_use]
+    pub fn held(&self) -> Option<&str> {
+        self.held.as_deref()
     }
 
     /// `error`, which came after this start, saying it.
@@ -84,6 +101,29 @@ impl Started {
     pub fn onto(&self, error: Error) -> Error {
         error.with("started", self.said())
     }
+}
+
+/// Start the VM `client` acts on for a look at it (a screenshot, its
+/// windows or its elements), only when Atlas VM says it is stopped. A
+/// look never starts it while the person's Stop or maintenance holds it, or
+/// an update hands it over: the look then answers that it is stopped. Second
+/// Login, and a VM whose keeper holds a live session, are let through at
+/// once.
+///
+/// # Errors
+///
+/// As [`ensure_running`], once a start is asked.
+pub async fn ensure_running_to_look(client: &Client) -> Result<Option<Started>> {
+    if !matches!(client.selected.desktop, Chosen::Vm(_))
+        || client.stop_marked()
+        || client.maintenance_held().is_some()
+        || client.handover_unfinished().is_some()
+        || client.keeper_live().await
+        || stopped_now(client).await.is_none()
+    {
+        return Ok(None);
+    }
+    ensure_running(client).await
 }
 
 /// Make sure the VM `client` acts on runs, starting it when it is stopped:
@@ -103,23 +143,43 @@ pub async fn ensure_running(client: &Client) -> Result<Option<Started>> {
 }
 
 async fn ensure_running_within(client: &Client, patience: Patience) -> Result<Option<Started>> {
+    running_within(client, patience, false).await
+}
+
+/// [`ensure_running_within`], or the person's own start when `person`: their
+/// Stop holds agents, never the start, and agents stay held after it.
+async fn running_within(
+    client: &Client,
+    patience: Patience,
+    person: bool,
+) -> Result<Option<Started>> {
     let Chosen::Vm(config) = &client.selected.desktop else {
         return Ok(None);
     };
-    if client.stop_marked() {
+    if !person && client.stop_marked() {
         return Err(client.stopped());
     }
-    client.reachable()?;
+    if person {
+        client.reach_for_person().await?;
+    } else {
+        client.reach().await?;
+    }
     let began = Instant::now();
     let deadline = began + patience.within;
-    let starter = Starter::of(client, &config.id, patience)?;
+    let starter = Starter::of(client, &config.id, patience)?.for_person(person);
     let came = tokio::task::spawn_blocking(move || starter.running(deadline))
         .await
         .map_err(|_| Error::new(Code::State, "The VM's start could not be looked after."))??;
-    let started = came.started.map(|change| Started {
+    let mut started = came.started.map(|change| Started {
         vm: client.selected.name.clone(),
         change,
+        held: None,
     });
+    // Atlas VM says it runs: its keeper dials it now, not after its wait,
+    // and after this start lifts its guest's lost Stop when it may.
+    if came.waited || started.is_some() {
+        client.wake_keeper(started.is_some()).await;
+    }
     if let Some(started) = &started {
         // Its row says the VM was started, not what the command does.
         let mut logging = client.clone();
@@ -140,23 +200,41 @@ async fn ensure_running_within(client: &Client, patience: Patience) -> Result<Op
             None => error,
         });
     }
+    // Its guest lost its session with this Mac as it stopped: its keeper
+    // lifts that Stop of its own when nothing else holds agents.
+    if let Some(started) = &mut started {
+        started.held = client.held_after_start().await.map(|held| held.error);
+    }
     Ok(started)
 }
 
 /// Start the VM `client` acts on, as `atlas desktop start` asks: the very
 /// start a command that needs it running asks, so it is never started past
-/// a removal, an update's handover or the person's maintenance; one running
+/// a removal, an update's handover or the person's maintenance, nor while
+/// the person's Stop holds it: a terminal does not prove who typed, so only
+/// Atlas.app's Start ([`start_as_person`]) starts it then. One running
 /// already is let be.
 ///
 /// # Errors
 ///
-/// Refuses Second Login, which is no VM, and anything
+/// Refuses Second Login, which is no VM, the person's Stop, and anything
 /// [`ensure_running`] refuses; fails as it does.
 pub async fn start(client: &Client) -> Result<Value> {
-    start_within(client, Patience::REAL).await
+    start_within(client, Patience::REAL, false).await
 }
 
-async fn start_within(client: &Client, patience: Patience) -> Result<Value> {
+/// [`start`] as the person's own press of Start in Atlas.app, which only its
+/// app-only route asks: their Stop never holds it, agents stay held after
+/// it, and the reply says why.
+///
+/// # Errors
+///
+/// As [`start`], but for the person's Stop.
+pub async fn start_as_person(client: &Client) -> Result<Value> {
+    start_within(client, Patience::REAL, true).await
+}
+
+async fn start_within(client: &Client, patience: Patience, person: bool) -> Result<Value> {
     if !matches!(client.selected.desktop, Chosen::Vm(_)) {
         return Err(Error::new(
             Code::Usage,
@@ -166,13 +244,31 @@ async fn start_within(client: &Client, patience: Patience) -> Result<Value> {
             ),
         ));
     }
-    let started = ensure_running_within(client, patience).await?;
-    Ok(json!({
+    // Only the person's own Start in Atlas.app runs under their Stop.
+    if !person && client.stop_marked() {
+        return Err(Error::new(
+            Code::Stopped,
+            format!(
+                "You stopped agents on {}. Start it from Atlas.app.",
+                client.selected.name
+            ),
+        ));
+    }
+    // Their Stop holds agents, never their start, and a keeper slow to
+    // answer is given longer.
+    let started = running_within(client, patience, true).await?;
+    let held = started.as_ref().and_then(Started::held);
+    let mut reply = json!({
         "ok": true,
         "desktop": client.selected.name,
         "running": true,
         "started": started.as_ref().map(Started::said),
-    }))
+    });
+    if let Some(held) = held {
+        reply["held"] = json!(held);
+        reply["next"] = json!("Resume agents from the Atlas menu bar when they may go on.");
+    }
+    Ok(reply)
 }
 
 /// What settling Atlas VM's changes from its answers came to: each change
@@ -228,15 +324,34 @@ pub(crate) async fn stopped_now(client: &Client) -> Option<Error> {
             .await
             .ok()?
             .ok()?;
-    (reply.ok && reply.confirmed == Some(true) && reply.power == Some(Power::Stopped)).then(|| {
-        Error::new(
-            Code::NotReady,
-            format!(
-                "{} is stopped. A command that needs it, such as run, starts it.",
-                client.selected.name
-            ),
-        )
-    })
+    (reply.ok && reply.confirmed == Some(true) && reply.power == Some(Power::Stopped))
+        .then(|| stopped(&client.selected.name))
+}
+
+/// The window Atlas VM says `client`'s VM has now: what the person's
+/// maintenance is said with. None when Atlas VM cannot say.
+pub(crate) async fn window_now(client: &Client) -> Option<super::runner::Window> {
+    let Chosen::Vm(config) = &client.selected.desktop else {
+        return None;
+    };
+    let runner = Runner::in_vms(&client.lifecycle.as_ref()?.vms(), &config.id);
+    let reply =
+        tokio::task::spawn_blocking(move || runner.read_within(&Operation::State, STATUS_READ))
+            .await
+            .ok()?
+            .ok()?;
+    reply.ok.then_some(reply.window).flatten()
+}
+
+/// The answer for the VM `name`, which Atlas VM says is stopped: not ready,
+/// with how it starts.
+pub(crate) fn stopped(name: &str) -> Error {
+    Error::new(Code::NotReady, format!("{name} is stopped.")).with(
+        "next",
+        json!(format!(
+            "Run atlas desktop start {name}, or any command that needs it starts it."
+        )),
+    )
 }
 
 /// Why an agent waits on `client`'s VM while Atlas VM says it starts or
@@ -343,6 +458,8 @@ struct Starter {
     /// What the person's Stop on the VM says.
     stopped: String,
     patience: Patience,
+    /// Whether it is the person's own start, which their Stop never holds.
+    person: bool,
 }
 
 impl Starter {
@@ -360,7 +477,14 @@ impl Starter {
             controller: client.controller.clone(),
             stopped: client.stopped().error,
             patience,
+            person: false,
         })
+    }
+
+    /// This start, the person's own when `person`.
+    fn for_person(mut self, person: bool) -> Self {
+        self.person = person;
+        self
     }
 
     /// Look at the VM, starting it when it is confirmed stopped, until it
@@ -395,6 +519,7 @@ impl Starter {
             Some(change) => Started {
                 vm: self.name.clone(),
                 change: change.clone(),
+                held: None,
             }
             .onto(error),
             None => error,
@@ -517,7 +642,7 @@ impl Starter {
     /// Why no start may be begun or sent now: the person's Stop on the VM,
     /// or a signal that asked this command to stop.
     fn held(&self) -> Option<Error> {
-        if self.controller.stop_noted() {
+        if !self.person && self.controller.stop_noted() {
             return Some(Error::new(Code::Stopped, self.stopped.clone()));
         }
         self.controller.interrupt().check().err()

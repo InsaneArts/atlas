@@ -71,7 +71,7 @@ Without `--name`, the VM is called `vm`, then `vm-2` and so on. Adding takes a w
 
 If you stopped agents meanwhile, or the VM's Atlas waits for your Resume for another reason, the add says instead: "Setup is done. Resume agents from the Atlas menu bar to let them use the VM." Then choose **Resume** in the Atlas menu bar. `atlas desktop list --json` says where the setup stands in `setup`: `waiting` for the permissions (and `waiting` names them), `resuming`, then `done`. While it waits, `allowed` says which of the two permissions are on, and `allowed.asking` is true while macOS asks once more.
 
-If the add is cut short, run the same command again: it goes on from where it got, and a cut download resumes. If you close the VM's window before both permissions are allowed, the add stops; run it again to open the window again. The add waits for the permissions, and for your answer to what macOS asks, for about half an hour, then stops with the window open.
+If the add is cut short, run the same command again: it goes on from where it got, and a cut download resumes. If you close the VM's window before both permissions are allowed, the add stops; run it again to open the window again. If the window goes behind other windows, the add says so; **Show the VM's Window** brings it forward, and so does running the add again. The add waits for the permissions, and for your answer to what macOS asks, for about half an hour, then stops with the window open.
 
 Atlas.app's Resume is for the desktop it shows. When the new VM isn't the default, make it the default to resume it, then change the default back if you like. Agents that name no desktop use the default too.
 
@@ -79,13 +79,15 @@ Atlas.app's Resume is for the desktop it shows. When the new VM isn't the defaul
 
 Agents never use a VM until it is resumed there. A new VM is resumed by its add once you allowed both permissions, unless you stopped agents; a VM waits again whenever its Atlas needs your Resume, for example after its Screen Recording changed. Until then, agents get `stopped` and wait. **Stop** in Atlas.app stops agents on every desktop; **Resume** lets them go on, on the desktop Atlas.app shows. Only you resume agents.
 
+A VM that stopped loses its connection to this Mac, and its Atlas then holds agents. When Atlas itself starts the VM, its session keeper lets agents go on again, but only when nothing else holds them: no Stop of yours or of an update, no maintenance, no action whose outcome is unknown, and no work an agent left running there. Otherwise agents wait: the start says so, and the Atlas menu bar says why and offers **Resume**. When agents still wait a moment later, a notification naming the VM tells you, with **Resume**; it goes away once they no longer wait, and its Resume acts only while they still wait for that same reason. An update of Atlas in a VM holds agents the same way, and says so.
+
 ## Watch and control a VM
 
 A VM's live picture and control are for Atlas.app alone. With the VM as the shown desktop, Atlas.app's viewer shows it live, and **Take Control** gives you its keyboard and mouse, even while agents are stopped. Take Control is refused while an agent's command runs there. Other programs, agents among them, cannot read a VM's live picture or take control of it. Agents still take their own screenshots. `atlas --desktop work monitor --terminal` shows a VM in a terminal pane, without control, and stops when the VM's screen is not for agents to see, such as during maintenance.
 
 ## A VM's display stays awake
 
-A VM's display never sleeps: a display asleep would give agents black pictures. Atlas sets a new VM never to sleep its display, itself or its disks, and its screen saver never to start by itself. Atlas in the VM also keeps the display awake while it runs, whatever the VM's settings say, and wakes it before a picture. If the display still doesn't wake, a screenshot fails and says so, never a black picture: open the VM's window with `atlas desktop maintain work` and click in it.
+A VM's display never sleeps: a display asleep would give agents black pictures. Atlas sets a new VM never to sleep its display, itself or its disks, and its screen saver never to start by itself. A VM made before Atlas did so gets the same once its Atlas is updated: the screen saver setting as Atlas in it restarts, the sleep settings when the VM next starts. Atlas in the VM also keeps the display awake while it runs, whatever the VM's settings say, and wakes it before a picture. If the display still doesn't wake, a screenshot fails and says so, never a black picture: open the VM's window with `atlas desktop maintain work` and click in it.
 
 If macOS asks something in a VM later, in an alert over its screen, `atlas --desktop work doctor` says so. Open the VM's window with `atlas desktop maintain work` and answer it yourself; agents never answer it for you.
 
@@ -103,7 +105,7 @@ To use the VM yourself, for example to install a macOS update or an app, open it
 atlas desktop maintain work
 ```
 
-Atlas.app asks you to allow it. Agents' work there stops, and the VM's window opens on your screen and takes your keyboard and mouse. Closing the window does not end maintenance. When you are done, end it:
+Atlas.app asks you to allow it. Agents' work there stops, and the VM's window, named after the VM, opens in front on your screen and takes your keyboard and mouse. Closing the window does not end maintenance. If you closed it, or it is behind other windows, Settings and `atlas desktop list` say so: click **Show Window** in Settings to bring it back without allowing it again. Only you can: `atlas desktop maintain work` run again only says where the window is. When you are done, end it:
 
 ```sh
 atlas desktop maintain work --end
@@ -111,11 +113,17 @@ atlas desktop maintain work --end
 
 The window then takes no input, and agents may go on. Maintenance is refused while agents' work runs in the VM; `--restart` stops the VM and starts it again first, ending that work. `atlas desktop list --json` says the VM's macOS version and whether a newer one is out, under `macos`.
 
-`atlas desktop start work` starts a stopped VM, unless agents are stopped. A VM also starts by itself when a command needs it.
+`atlas desktop start work`, or **Start** in Settings or the Atlas menu bar, starts a stopped VM. While you stopped agents there, only **Start** in Atlas.app starts it, and agents stay stopped until you resume them; `atlas desktop start` and commands that need the VM never start it then. A VM also starts by itself when a command needs it, a screenshot or a look at its windows included. While a VM is stopped and cannot be started, commands say `work is stopped.` and how to start it. If the VM's session keeper is slow to answer a Start, Atlas waits about ten seconds for it and looks once more; it says the keeper "is not running" only when nothing answers at all, and "is not answering yet" when it is there but slow.
+
+The Atlas menu bar says when a VM is stopped, with **Start** (and, when you stopped agents there, "Start it, then Resume"), and when it is open for maintenance, with **Show Window** and **End Maintenance**; it also says when the window is closed or behind other windows.
 
 ## Atlas in the VM
 
 `atlas update` brings Atlas in each VM to the same version as on your Mac. It stops agents on each VM it updates, and they stay stopped until you resume them. While agents' work runs on a VM, the update is refused unless you add `--allow-disrupt`. An update is refused while a VM is open for maintenance: end it first. If a VM's update failed, `atlas update --retry-vms` tries it again. A VM whose Atlas can't be updated from this Mac says so in `atlas --desktop work status`: remove it and add it again.
+
+A VM that is stopped when you update, or whose session keeper is not running then, cannot say which Atlas it runs. `atlas update` says its update is owed, and its keeper updates it the next time the VM starts, stopping agents there for it as any update does.
+
+**Update** beside **Atlas in the VM** in **Settings › Desktops** does the same for VMs alone, as `atlas update --vms` does: it brings Atlas in each VM to this Mac's version and installs nothing on your Mac. While the VM is open for maintenance, it says to end maintenance first, and while agents work in a VM it waits until they finish. A VM open for maintenance is left out of `atlas update --vms`, and the others are still updated; the command then fails, naming each VM whose Atlas was not updated and why. While Atlas in a VM is being updated, agents there wait until it is done, and no Resume is offered until then.
 
 ## Servers on `localhost`
 

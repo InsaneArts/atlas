@@ -260,7 +260,7 @@ impl Preview {
 async fn apply_scope(client: &Client, scope: &Scope) -> Result<Value> {
     // Refused before control is taken, not once it is held: a VM only
     // through its keeper.
-    client.reachable()?;
+    client.reach().await?;
     let output = client.output_dir()?;
     let agent_adopts = scope.adopting && client.actor == Actor::Agent;
     if agent_adopts {

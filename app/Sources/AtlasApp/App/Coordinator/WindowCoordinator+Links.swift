@@ -40,6 +40,7 @@ extension WindowCoordinator {
       giveBack: { [weak self] in self?.releaseViewerControl() },
       closeWindows: { [weak self] in self?.closeAllWindows() },
       quit: { [weak self] in self?.quit(nil) },
+      showVMWindow: { desktop in await VMWindowFront.bringForward(desktop) },
       read: { [weak self] status in self?.parts?.read(status) }
     )
   }
@@ -90,7 +91,12 @@ extension WindowCoordinator {
         guard let service = self?.parts?.panel?.service else { throw ServiceError(SettingsWords.noService) }
         try await service.setPower(desktop, on: on)
       },
+      showWindow: { [weak self] desktop in
+        guard let service = self?.parts?.panel?.service else { throw ServiceError(SettingsWords.noService) }
+        try await service.showWindow(desktop)
+      },
       addDesktop: { [weak self] in self?.showOnboarding(adding: true) },
+      showVMWindow: { desktop in await VMWindowFront.bringForward(desktop) },
       startSignIn: { [weak self] purpose, site, browser in
         guard let self else { return SignInWords.noWindow }
         return await startSignIn(purpose, site: site, browser: browser)

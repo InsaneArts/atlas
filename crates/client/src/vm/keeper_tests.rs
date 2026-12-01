@@ -499,6 +499,8 @@ pub(super) fn fixture_with(program: Program) -> Fixture {
         lanes: lanes::Lanes::default(),
         owner: tokio::sync::Mutex::default(),
         owner_waking: tokio::sync::Notify::new(),
+        dialling: tokio::sync::Notify::new(),
+        lifting: super::lift::Lifting::default(),
         update_writes: Arc::default(),
         mirrors: mirrors::Mirrors::new(listed.clone()),
     });
@@ -557,6 +559,8 @@ pub(super) fn next_with(keeper: &Keeper, program: Program) -> Arc<Keeper> {
         lanes: lanes::Lanes::default(),
         owner: tokio::sync::Mutex::default(),
         owner_waking: tokio::sync::Notify::new(),
+        dialling: tokio::sync::Notify::new(),
+        lifting: super::lift::Lifting::default(),
         update_writes: keeper.update_writes.clone(),
         mirrors: keeper.mirrors.for_next(),
     })

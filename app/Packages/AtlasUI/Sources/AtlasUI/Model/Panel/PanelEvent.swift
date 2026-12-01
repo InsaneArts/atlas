@@ -38,6 +38,12 @@ public enum PanelEvent: Equatable, Sendable {
   case openAccounts
   /// Open Settings: the Settings window, which shows what the helper needs.
   case openSettings
+  /// Start: start the VM shown, as Settings' Start does.
+  case startVM
+  /// Show Window: bring the window of the VM shown, open for the person's maintenance, to the front.
+  case showVMWindow
+  /// End Maintenance: end the person's maintenance of the VM shown, which the approval window confirms.
+  case endMaintenance
   /// The pause button on the picture: stop or start the panel's picture. Work in the helper goes on either way.
   case togglePause
   /// The sound button: mute the helper, or let it play.

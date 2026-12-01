@@ -5,9 +5,18 @@ import UserNotifications
 
 @Suite("NotificationClicks")
 struct NotificationClicksTests {
+  @Test("agents waiting on a VM are told with why and carry Resume, not Recover")
+  func agentsWaitCarryResume() {
+    let note = NotificationWords.note(.agentsWait("work lost its connection to this Mac."))
+    #expect(note.body == "work lost its connection to this Mac.")
+    #expect(note.resumes)
+    #expect(!note.acts)
+  }
+
   @Test("Recover recovers, a click or Open Atlas opens the main window, and a dismissal does nothing")
   func eachResponseAsksForItsOwn() {
     #expect(NotificationClicks.answer(to: NotificationWords.recoverAction) == .recover)
+    #expect(NotificationClicks.answer(to: NotificationWords.resumeAction) == .resume)
     #expect(NotificationClicks.answer(to: NotificationWords.openAction) == .open)
     #expect(NotificationClicks.answer(to: UNNotificationDefaultActionIdentifier) == .open)
     #expect(NotificationClicks.answer(to: UNNotificationDismissActionIdentifier) == .none)

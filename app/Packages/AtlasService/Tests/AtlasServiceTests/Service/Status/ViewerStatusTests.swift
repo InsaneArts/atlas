@@ -199,6 +199,30 @@ struct ViewerStatusTests {
     #expect(try !overview("unavailable", running: 1).offersStop, "the helper is not reached")
   }
 
+  @Test("a VM's word reads as its state, and anything else as none")
+  func aVMsStateIsItsWord() throws {
+    func vm(_ word: Any?) throws -> ViewerStatus.VMState? {
+      var fields: [String: Any] = ["mode": "unavailable"]
+      if let word { fields["vm"] = word }
+      return try status(["overview": fields]).overview.vm
+    }
+    #expect(try vm("maintenance") == .maintenance)
+    #expect(try vm("off") == .off)
+    #expect(try vm("held") == .held)
+    #expect(try vm("updating") == .updating)
+    #expect(try vm(nil) == nil, "Second Login says none")
+    #expect(try vm("someday") == nil, "a word this app does not know")
+  }
+
+  @Test("a VM whose Atlas is being updated offers no Resume until the update is done")
+  func anUpdateUnderWayOffersNoResume() throws {
+    func overview(_ vm: String) throws -> ViewerStatus.Overview {
+      try status(["overview": ["mode": "stopped", "vm": vm]]).overview
+    }
+    #expect(try !overview("updating").offersResume)
+    #expect(try overview("held").offersResume, "once done, the person's Resume lifts it")
+  }
+
   @Test("a VM not ready keeps Stop offered while the service says its work may still run")
   func stopStaysWhileAVMsWorkMayRun() throws {
     func overview(_ workMayRun: Any?) throws -> ViewerStatus.Overview {

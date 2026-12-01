@@ -51,7 +51,10 @@
         .openAccounts,
         .showMore,
         .showDesktops,
-        .view:
+        .view,
+        .startVM,
+        .showVMWindow,
+        .endMaintenance:
         return state
       }
     }

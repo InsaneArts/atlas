@@ -195,6 +195,16 @@ pub(crate) fn said(name: &str, facts: &Facts) -> Value {
     }
 }
 
+/// Whether the update a keeper owns, as its hello says it (`owned`), is
+/// still under way: not yet settled, or its settlement not yet known to
+/// last. Agents wait until it is done, and no Resume lifts it meanwhile.
+pub(crate) fn under_way(owned: &Value) -> bool {
+    matches!(
+        owned["phase"].as_str(),
+        Some("intended" | "staging" | "staged" | "asked" | "settling")
+    )
+}
+
 /// What the status says of updating a VM's Atlas, `judged` by [`said`],
 /// given the update its keeper owns as its hello says it, `owned`: null when
 /// none is kept. One not yet settled, or whose settlement is not yet known
@@ -210,7 +220,7 @@ pub(crate) fn with_owner(judged: Value, owned: &Value) -> Value {
         .as_array()
         .filter(|earlier| !earlier.is_empty());
     let mut said = match phase {
-        "intended" | "staging" | "staged" | "asked" | "settling" => {
+        _ if under_way(owned) => {
             json!({"state": "updating", "phase": phase, "target": owned["target"]})
         }
         "done" if earlier.is_none() => return judged,

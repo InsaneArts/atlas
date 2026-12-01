@@ -12,6 +12,12 @@ nonisolated enum NotificationWords {
   static let recoverAction = "atlas.recover"
   /// An earlier Open Atlas action's identifier, as Notification Center may still hand it back: it opens Atlas.
   static let openAction = "atlas.open"
+  /// Agents wait's one action, which lets agents go on as the panel's Resume does.
+  static let resume = "Resume"
+  /// Agents wait's kind, which carries Resume.
+  static let resumeCategory = "atlas.agents-wait"
+  /// Resume's identifier, as Notification Center hands it back.
+  static let resumeAction = "atlas.resume"
   /// The helper needs you's title, for every reason.
   static let needsYou = "The helper needs you"
 
@@ -25,6 +31,8 @@ nonisolated enum NotificationWords {
     let acts: Bool
     /// Whether it plays a sound: not for news the person needn't act on, such as the helper logging out.
     var sounds = true
+    /// Whether it carries Resume in place of The helper needs you's action.
+    var resumes = false
   }
 
   /// The words for what Atlas tells the person: The helper needs you says the reason and nothing more, since its
@@ -53,6 +61,8 @@ nonisolated enum NotificationWords {
         acts: false,
         sounds: false
       )
+    case .agentsWait(let reason):
+      Note(title: "Agents are waiting", body: reason, acts: false, resumes: true)
     }
   }
 

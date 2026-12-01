@@ -84,8 +84,19 @@ async fn update_using(
         force,
         version,
         retry_vms,
+        vms,
         ..
     } = args;
+    // Each VM's Atlas alone, as Atlas.app's Update on a VM asks: brought to
+    // this Mac's build under the update's own hold and Stop; a VM open for
+    // maintenance is left out and said so.
+    if vms {
+        let (held, mut left) =
+            blocking(move || atlas_client::vm::handover::hold_for_guests(allow_disrupt)).await?;
+        let mut vms = blocking(move || held.bring_to_this_build(allow_disrupt, retry_vms)).await?;
+        vms.append(&mut left);
+        return Ok(vms_brought(vms));
+    }
     let source = atlas_client::update::Source::from_env(version);
 
     // Nothing else may control the helper while its app is replaced: no
@@ -624,6 +635,37 @@ fn acknowledged(output: &std::process::Output, who: &str) -> std::result::Result
 /// to stderr.
 fn child_reply(output: &std::process::Output) -> serde_json::Result<Value> {
     serde_json::from_slice(&output.stdout).or_else(|_| serde_json::from_slice(&output.stderr))
+}
+
+/// What `atlas update --vms` answers of `vms`, what each VM came to: ok
+/// only when each was brought to this Mac's build, is being brought there,
+/// owes it at its next start, or runs a newer one; otherwise an error naming each VM left as
+/// it was and why, in plain words.
+fn vms_brought(vms: Vec<Value>) -> Value {
+    let left: Vec<String> = vms
+        .iter()
+        .filter(|vm| {
+            vm["ok"] != true
+                || !matches!(
+                    vm["state"].as_str(),
+                    Some("current" | "updated" | "updating" | "staging" | "owed" | "newer")
+                )
+        })
+        .map(|vm| {
+            let name = vm["desktop"].as_str().unwrap_or("A VM");
+            let why = vm["why"]
+                .as_str()
+                .or_else(|| vm["error"].as_str())
+                .unwrap_or("it was not brought to this Mac's version")
+                .trim_end_matches('.');
+            format!("Atlas in {name} was not updated: {why}.")
+        })
+        .collect();
+    let mut reply = json!({"ok": left.is_empty(), "updated": false, "vmsOnly": true, "vms": vms});
+    if !left.is_empty() {
+        reply["error"] = json!(left.join(" "));
+    }
+    reply
 }
 
 #[cfg(test)]

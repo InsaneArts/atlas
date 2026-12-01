@@ -53,6 +53,7 @@ extension SettingsPresenter {
       cards: list.desktops.map { card(of: $0, in: list, snapshot) },
       selected: selected.id,
       offersVM: snapshot.vmFits,
+      addsAnotherVM: list.desktops.contains { $0.kind == .vm },
       notice: unlistedNotice(snapshot)
     )
   }

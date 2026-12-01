@@ -234,7 +234,11 @@ public struct ViewerClient: ViewerService {
       /// Whether agents stop.
       let on: Bool
     }
-    let (data, response) = try await posted("control/hold", Body(on: stopped))
+    // A Resume of a VM may wait for its keeper and its guest: given longer, and said of no helper.
+    let (data, response) =
+      stopped
+      ? try await posted("control/hold", Body(on: stopped))
+      : try await posted("control/hold", Body(on: stopped), timeout: Self.resumeTimeout, late: Self.resumeLate)
     guard Self.acknowledged(data, response) else {
       guard let each = Self.decoded(StopOutcome.self, from: data), each.namesEachDesktop else {
         throw unsecured(Self.failure(data, fallback: "Request was refused"))
@@ -313,10 +317,17 @@ public struct ViewerClient: ViewerService {
   /// - Parameters:
   ///   - route: The route, under the capability URL.
   ///   - body: The request's JSON body.
+  ///   - timeout: How long the reply may take, in seconds; ``timeout`` by default.
+  ///   - late: What is said when no reply came in time; ``lateReply`` by default.
   /// - Returns: The reply's body.
-  /// - Throws: ``ServiceError`` with the service's error, or ``lateReply`` when no reply came in time.
-  func post(_ route: String, _ body: some Encodable & Sendable) async throws -> Data {
-    let (data, response) = try await posted(route, body)
+  /// - Throws: ``ServiceError`` with the service's error, or `late` when no reply came in time.
+  func post(
+    _ route: String,
+    _ body: some Encodable & Sendable,
+    timeout: TimeInterval = ViewerClient.timeout,
+    late: String = ViewerClient.lateReply
+  ) async throws -> Data {
+    let (data, response) = try await posted(route, body, timeout: timeout, late: late)
     guard Self.acknowledged(data, response) else {
       throw unsecured(Self.failure(data, fallback: "Request was refused"))
     }
@@ -328,13 +339,20 @@ public struct ViewerClient: ViewerService {
   /// - Parameters:
   ///   - route: The route, under the capability URL.
   ///   - body: The request's JSON body.
+  ///   - timeout: How long the reply may take, in seconds; ``timeout`` by default.
+  ///   - late: What is said when no reply came in time; ``lateReply`` by default.
   /// - Returns: The reply's body and response.
-  /// - Throws: ``ServiceError`` with ``lateReply`` when no reply came in time; any other error of the session's.
-  func posted(_ route: String, _ body: some Encodable & Sendable) async throws -> (Data, URLResponse) {
+  /// - Throws: ``ServiceError`` with `late` when no reply came in time; any other error of the session's.
+  func posted(
+    _ route: String,
+    _ body: some Encodable & Sendable,
+    timeout: TimeInterval = ViewerClient.timeout,
+    late: String = ViewerClient.lateReply
+  ) async throws -> (Data, URLResponse) {
     do {
-      return try await session.data(for: request(route, body: body))
+      return try await session.data(for: request(route, body: body, timeout: timeout))
     } catch let error as URLError where error.code == .timedOut {
-      throw ServiceError(Self.lateReply)
+      throw ServiceError(late)
     }
   }
 

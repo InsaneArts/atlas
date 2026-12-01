@@ -203,6 +203,9 @@ final class PanelController {
     case .askSwitch: links.showAlert(.switchToHelper)
     case .openSettings: links.openSettings()
     case .openAccounts: links.openAccounts()
+    case .startVM: Task { await startShownVM() }
+    case .showVMWindow: Task { await showShownVMWindow() }
+    case .endMaintenance: Task { await endShownVMMaintenance() }
     case .answerAsk(let id, let choice):
       // Unstructured, as `send` is the view's synchronous callback; the store takes the question away at once.
       Task { await actions.asks.answer(id, with: AskAnswer(choice)) }

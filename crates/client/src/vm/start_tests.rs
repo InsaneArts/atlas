@@ -122,8 +122,8 @@ async fn desktop_start_starts_a_stopped_vm_and_never_past_a_removal() {
     let dir = tempdir();
     let (client, keeper) = vm(dir.path(), "stopped");
 
-    let started = start_within(&client, QUICK).await.unwrap();
-    let again = start_within(&client, QUICK).await.unwrap();
+    let started = start_within(&client, QUICK, true).await.unwrap();
+    let again = start_within(&client, QUICK, true).await.unwrap();
 
     assert_eq!(started["running"], true, "{started}");
     assert_eq!(started["desktop"], "work", "{started}");
@@ -143,7 +143,7 @@ async fn desktop_start_starts_a_stopped_vm_and_never_past_a_removal() {
         }
         lifecycle(dir.path()).keep_record(&kept).unwrap();
 
-        let refused = start_within(&client, QUICK).await.unwrap_err();
+        let refused = start_within(&client, QUICK, true).await.unwrap_err();
 
         assert!(
             refused.error.contains("work is being removed"),
@@ -822,4 +822,233 @@ async fn a_vm_under_maintenance_is_never_started_when_needed() {
         assert_eq!(keeper.runner.power(), "stopped", "{phase:?}");
         assert!(client.controller.pending().unwrap().is_empty(), "{phase:?}");
     }
+}
+
+/// The keeper a late look finds, once a test says it is up; none while it
+/// is down.
+static LATE_KEEPER: std::sync::Mutex<Option<crate::link::Link>> = std::sync::Mutex::new(None);
+
+/// A look at the keeper that finds it only once [`LATE_KEEPER`] says it is
+/// up.
+fn late_look(
+    selected: &atlas_core::config::desktops::Selected,
+    _: &atlas_core::desktop::DesktopId,
+    timeout: Duration,
+    _: crate::link::Patience,
+) -> crate::link::Link {
+    LATE_KEEPER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+        .unwrap_or_else(|| {
+            crate::link::Link::Unreachable(crate::link::Unreachable::new(
+                std::sync::Arc::new(selected.clone()),
+                timeout,
+                Some("work's session keeper is not running".to_owned()),
+            ))
+        })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_made_while_the_keeper_was_down_reaches_it_once_it_is_up_and_keeps_it() {
+    let dir = tempdir();
+    let (mut client, keeper) = vm(dir.path(), "stopped");
+    let up = client.link.clone();
+    client.link = crate::link::Link::Unreachable(
+        crate::link::Unreachable::new(
+            std::sync::Arc::new(client.selected.clone()),
+            Duration::from_secs(10),
+            Some("work's session keeper is not running".to_owned()),
+        )
+        .looking_by(late_look),
+    );
+
+    let down = client.reach().await.unwrap_err();
+    assert!(down.error.contains("not running"), "{}", down.error);
+    assert!(client.reachable().is_err());
+
+    *LATE_KEEPER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(up);
+    let started = start_within(&client, QUICK, true).await.unwrap();
+    *LATE_KEEPER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+
+    assert_eq!(started["running"], true, "{started}");
+    assert!(started["started"]["change"].is_string(), "{started}");
+    assert_eq!(keeper.runner.power(), "running");
+    // Found once, kept by every copy of the client: no later look is needed.
+    client.reachable().unwrap();
+    client.clone().reach().await.unwrap();
+    assert!(client.status().await["ok"] == true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_vm_is_said_stopped_with_how_it_starts_never_as_a_connection_that_failed() {
+    let dir = tempdir();
+    let (client, _keeper) = vm(dir.path(), "stopped");
+
+    let stopped = stopped_now(&client).await.unwrap();
+
+    assert_eq!(stopped.code, Code::NotReady);
+    assert_eq!(stopped.error, "work is stopped.");
+    assert_eq!(
+        stopped.details["next"],
+        "Run atlas desktop start work, or any command that needs it starts it."
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_at_a_stopped_vm_says_it_is_stopped_and_how_it_starts() {
+    let dir = tempdir();
+    let (client, keeper) = vm(dir.path(), "stopped");
+    *keeper
+        .away
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    *keeper
+        .observing
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(|answer| {
+        *answer = json!({"ok": false, "code": "transport", "error": "Could not reach work."});
+    });
+
+    let refused = client.verify_vm_looking().await.unwrap_err();
+
+    assert_eq!(refused.code, Code::NotReady, "{refused:?}");
+    assert_eq!(refused.error, "work is stopped.");
+    assert!(
+        refused.details["next"]
+            .as_str()
+            .unwrap()
+            .starts_with("Run atlas desktop start work")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_starts_a_stopped_vm_but_never_past_the_persons_stop() {
+    let dir = tempdir();
+    let (client, keeper) = vm(dir.path(), "stopped");
+    // With no session, a look would start it but for the Stop.
+    keeper
+        .live
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    client.controller.note_stop(true).unwrap();
+
+    let held = ensure_running_to_look(&client).await.unwrap();
+
+    assert_eq!(held, None);
+    assert!(
+        keeper.runner.asked_for("start").is_empty(),
+        "the person's Stop holds it"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_from_the_terminal_is_refused_under_the_persons_stop_and_asks_nothing() {
+    let dir = tempdir();
+    let (client, keeper) = vm(dir.path(), "stopped");
+    client.controller.note_stop(true).unwrap();
+
+    let refused = start_within(&client, QUICK, false).await.unwrap_err();
+
+    assert_eq!(refused.code, Code::Stopped);
+    assert_eq!(
+        refused.error,
+        "You stopped agents on work. Start it from Atlas.app."
+    );
+    assert!(keeper.runner.asked_for("start").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_persons_own_start_runs_under_their_stop_and_agents_stay_held() {
+    let dir = tempdir();
+    let (client, keeper) = vm(dir.path(), "stopped");
+    client.controller.note_stop(true).unwrap();
+
+    let refused = ensure_running_within(&client, QUICK).await.unwrap_err();
+    let started = start_within(&client, QUICK, true).await.unwrap();
+
+    assert_eq!(
+        refused.code,
+        Code::Stopped,
+        "an agent's command never starts it"
+    );
+    assert_eq!(started["running"], true, "{started}");
+    assert_eq!(keeper.runner.power(), "running");
+    assert!(
+        started["held"].as_str().unwrap().contains("stopped agents"),
+        "{started}"
+    );
+    assert!(client.stop_marked(), "the person's Stop stays");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_starts_a_stopped_vm_whose_keeper_holds_no_session() {
+    let dir = tempdir();
+    let (client, keeper) = vm(dir.path(), "stopped");
+    keeper
+        .live
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    // Its session comes up once Atlas VM says it runs and its keeper is woken.
+    let (asked, live) = (keeper.asked.clone(), keeper.live.clone());
+    tokio::spawn(async move {
+        while !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|asked| asked["op"] == "wake")
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        live.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+
+    let started = ensure_running_to_look(&client).await.unwrap();
+
+    assert!(started.is_some(), "started for the look");
+    assert_eq!(keeper.runner.asked_for("start").len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_never_starts_a_vm_under_maintenance_or_handed_over() {
+    use crate::vm::lifecycle::record::Phase;
+    let cases: [(&str, Holding); 2] = [
+        ("maintenance", |client, directory| {
+            crate::test_support::under_maintenance(directory, &client.desktop().id(), Phase::Open);
+        }),
+        ("handover", |client, directory| {
+            let folder = crate::station::Station::under(directory).path_of(&client.desktop().id());
+            std::fs::create_dir_all(&folder).unwrap();
+            handover::Record::new(Token::new(), Instance::new(41, [100, 0]))
+                .keep(&folder)
+                .unwrap();
+        }),
+    ];
+    for (case, hold) in cases {
+        let dir = tempdir();
+        let (client, keeper) = vm(dir.path(), "stopped");
+        keeper
+            .live
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        hold(&client, dir.path());
+
+        let held = ensure_running_to_look(&client).await.unwrap();
+
+        assert_eq!(held, None, "{case}");
+        assert!(keeper.runner.asked_for("start").is_empty(), "{case}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_tells_the_keeper_it_started_the_vm_so_it_lifts_its_guests_lost_stop() {
+    let dir = tempdir();
+    let (client, keeper) = vm(dir.path(), "stopped");
+
+    start_within(&client, QUICK, true).await.unwrap();
+
+    let woken = keeper.asked_for("wake");
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert_eq!(woken[0]["started"], true);
 }

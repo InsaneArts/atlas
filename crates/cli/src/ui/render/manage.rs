@@ -188,6 +188,10 @@ fn version(name: &str) -> &str {
 }
 
 pub(super) fn update(value: &Value) -> Rendered {
+    if value["vmsOnly"] == true {
+        // Each VM's line, and the failure's card when one was not updated.
+        return super::beside_failure(vms_updated(&value["vms"]), value);
+    }
     if value["updated"] == false {
         let installed = value["version"].as_str().unwrap_or("");
         let available = version(value["available"].as_str().unwrap_or(installed));
@@ -301,11 +305,25 @@ pub(super) fn desktop_added(value: &Value) -> String {
 pub(super) fn desktop_maintained(value: &Value) -> String {
     let name = text::printable(value["desktop"].as_str().unwrap_or("the VM")).into_owned();
     if value["maintenance"] == "on" {
-        let mut lines = vec![format!(
-            "{} The window of the VM \u{201c}{name}\u{201d} takes your keyboard and mouse; \
-             agents wait.",
-            style::ok()
-        )];
+        // A window closed, or behind others, is no window taking input.
+        let first = match value["window"].as_str() {
+            Some("closed") => format!(
+                "{} The VM \u{201c}{name}\u{201d} is under maintenance and agents wait, but its \
+                 window is closed.",
+                style::warn()
+            ),
+            Some("hidden") => format!(
+                "{} The VM \u{201c}{name}\u{201d} is under maintenance and agents wait, but its \
+                 window is behind other windows.",
+                style::warn()
+            ),
+            _ => format!(
+                "{} The window of the VM \u{201c}{name}\u{201d} takes your keyboard and mouse; \
+                 agents wait.",
+                style::ok()
+            ),
+        };
+        let mut lines = vec![first];
         if let Some(pending) = value["pending"].as_str() {
             lines.push(format!("  {}", text::printable(pending)));
         }
@@ -328,6 +346,57 @@ pub(super) fn desktop_maintained(value: &Value) -> String {
     )
 }
 
+/// What `atlas update --vms` brought each VM's Atlas to, a line each.
+fn vms_updated(vms: &Value) -> String {
+    let lines: Vec<String> = vms
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(vm_updated)
+        .collect();
+    if lines.is_empty() {
+        return format!("{} No VM's Atlas needs an update.", style::ok());
+    }
+    lines.join("\n")
+}
+
+/// What one VM's Atlas came to under `atlas update --vms`, by its state:
+/// updated only when it was.
+fn vm_updated(vm: &Value) -> String {
+    let name = text::printable(vm["desktop"].as_str().unwrap_or("A VM")).into_owned();
+    let why = vm["why"]
+        .as_str()
+        .or_else(|| vm["error"].as_str())
+        .or_else(|| vm["next"].as_str())
+        .map(|why| text::printable(why).into_owned());
+    let (mark, said) = match (vm["ok"] == true, vm["state"].as_str()) {
+        (true, Some("updated")) => (style::ok(), format!("{name}'s Atlas is updated.")),
+        (true, Some("current")) => (
+            style::ok(),
+            format!("{name}'s Atlas is already on this Mac's build."),
+        ),
+        (true, Some("updating" | "staging")) => (
+            style::unknown(),
+            format!("{name}'s Atlas is being updated."),
+        ),
+        (true, Some("newer")) => (
+            style::warn(),
+            format!("{name} runs a newer Atlas than this Mac."),
+        ),
+        (true, Some("unknown")) => (
+            style::warn(),
+            format!("Which Atlas {name} runs cannot be told, so it was not updated."),
+        ),
+        _ => (style::warn(), format!("{name}'s Atlas was not updated.")),
+    };
+    match why {
+        Some(why) if !matches!(vm["state"].as_str(), Some("updated" | "current")) => {
+            format!("{mark} {said}\n  {why}")
+        }
+        _ => format!("{mark} {said}"),
+    }
+}
+
 pub(super) fn desktop_started(value: &Value) -> String {
     let name = text::printable(value["desktop"].as_str().unwrap_or("the VM")).into_owned();
     if value["started"].is_null() {
@@ -336,7 +405,13 @@ pub(super) fn desktop_started(value: &Value) -> String {
             style::ok()
         );
     }
-    format!("{} The VM \u{201c}{name}\u{201d} is started.", style::ok())
+    let started = format!("{} The VM \u{201c}{name}\u{201d} is started.", style::ok());
+    match value["held"].as_str() {
+        Some(_) => {
+            format!("{started}\n  Agents wait until you resume them from the Atlas menu bar.")
+        }
+        None => started,
+    }
 }
 
 pub(super) fn desktop_removed(value: &Value) -> String {

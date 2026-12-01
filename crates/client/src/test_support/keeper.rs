@@ -122,12 +122,16 @@ pub const TAKEN_OPEN: u8 = 0xEE;
 pub struct ScriptedKeeper {
     /// Every request it was asked, in order.
     pub asked: Arc<Mutex<Vec<Value>>>,
-    /// The guest's own Stop, as its hello says it.
+    /// The guest's own Stop, as its hello says it: `clear`, `stopped`, or
+    /// [`LOST`], the Stop it saves as its session with this Mac is lost.
     pub stop: Arc<Mutex<&'static str>>,
     /// Atlas VM, which runs the VM.
     pub runner: StandInRunner,
     /// Whether the keeper reaches no guest, as while the VM is stopped.
     pub away: Arc<Mutex<bool>>,
+    /// Whether the keeper says it holds a live session to its guest: it
+    /// does at first.
+    pub live: Arc<std::sync::atomic::AtomicBool>,
     /// What the guest's input service still has to be allowed, as its hello
     /// says it; none while it takes input from agents.
     pub held: Arc<Mutex<Option<&'static str>>>,
@@ -221,6 +225,7 @@ pub fn vm_through_keeper(directory: &Path) -> (Client, ScriptedKeeper) {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let stop = Arc::new(Mutex::new("clear"));
     let away = Arc::new(Mutex::new(false));
+    let live = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let held = Arc::new(Mutex::new(None));
     let answering = Arc::new(Mutex::new(None));
     let refusing_once: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(None));
@@ -253,6 +258,7 @@ pub fn vm_through_keeper(directory: &Path) -> (Client, ScriptedKeeper) {
             input_answers.clone(),
         );
         let installed = installed.clone();
+        let session_live = live.clone();
         async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let observing = *observing.lock().unwrap_or_else(PoisonError::into_inner);
@@ -274,6 +280,7 @@ pub fn vm_through_keeper(directory: &Path) -> (Client, ScriptedKeeper) {
                     .clone();
                 let window = window.clone();
                 let generation = generation.load(std::sync::atomic::Ordering::SeqCst);
+                let live = session_live.load(std::sync::atomic::Ordering::SeqCst);
                 let input_answers = input_answers
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -327,6 +334,7 @@ pub fn vm_through_keeper(directory: &Path) -> (Client, ScriptedKeeper) {
                     } else {
                         let guest = Guest {
                             stop,
+                            live,
                             held,
                             answering,
                             leftovers,
@@ -387,6 +395,7 @@ pub fn vm_through_keeper(directory: &Path) -> (Client, ScriptedKeeper) {
             stop,
             runner,
             away,
+            live,
             held,
             answering,
             refusing_once,
@@ -492,6 +501,7 @@ pub fn under_maintenance(
         stop: None,
         start: None,
         open: None,
+        reopen: None,
         close: None,
         opened_by: None,
         settled: false,
@@ -584,6 +594,8 @@ fn environment_answered(asked: &Value) -> Value {
 struct Guest<'a> {
     /// Its own Stop.
     stop: &'a str,
+    /// Whether its keeper holds a live session to it.
+    live: bool,
     /// What its input service still has to be allowed; none while it takes
     /// input from agents.
     held: Option<&'a str>,
@@ -614,6 +626,9 @@ impl Guest<'_> {
     /// Its daemon's hello.
     fn hello(&self) -> Value {
         let mut hello = machine_hello(self.stop);
+        if self.stop == LOST {
+            hello["stop"] = lost_stop();
+        }
         if let Some(held) = self.held {
             hello["input"]["held"] = json!(held);
             hello["permissions"]["accessibility"] = json!(false);
@@ -630,6 +645,18 @@ impl Guest<'_> {
         }
         hello
     }
+}
+
+/// The scripted guest's Stop of its own, saved as its session with this Mac
+/// was lost.
+pub const LOST: &str = "control-lost";
+
+/// The run of the scripted guest's daemon its own Stop names.
+const RUN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// The scripted guest's lost Stop, as its hello says it.
+fn lost_stop() -> Value {
+    json!({"state": "stopped", "why": LOST, "epoch": {"run": RUN, "stops": 1}})
 }
 
 /// The scripted guest's one app with a window: Finder, process 812, its
@@ -654,7 +681,7 @@ fn answered(request: &Value, guest: &Guest<'_>, job_stopped: bool) -> Value {
                 "capabilities": atlas_session::compatibility::MACHINE, "version": "1.0.0",
                 "build": "b1"},
             "program": {"build": "b1"},
-            "generation": guest.generation, "live": true}),
+            "generation": guest.generation, "live": guest.live}),
         Some("observe") => json!({"ok": true, "op": "observe", "generation": guest.generation,
             "declared": {"protocol": atlas_session::compatibility::PROTOCOL,
                 "capabilities": atlas_session::compatibility::MACHINE, "version": "1.0.0"},

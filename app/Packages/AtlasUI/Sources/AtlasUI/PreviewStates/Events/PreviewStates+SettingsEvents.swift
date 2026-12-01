@@ -92,7 +92,7 @@
         next.alert = settingsStopVM.alert
       case .checkAgain, .gettingStarted, .showAppInFinder, .showAgentFile, .addApp:
         break
-      case .addDesktop, .startVM, .maintainVM, .endMaintenance, .removeVM:
+      case .addDesktop, .startVM, .maintainVM, .endMaintenance, .showVMWindow, .updateVM, .removeVM:
         break
       }
       return next

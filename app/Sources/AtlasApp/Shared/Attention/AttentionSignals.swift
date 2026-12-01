@@ -18,6 +18,8 @@ struct AttentionSignals {
   private var neededPerson = false
   /// Whether the last answer had the helper logged out, so its notification is withdrawn once it is back.
   private var wasLoggedOut = false
+  /// Whether the last answer had agents held on the VM shown, so Agents are waiting is withdrawn once they are not.
+  private var wasHeld = false
 
   /// Signals that have seen no answer yet.
   ///
@@ -49,6 +51,10 @@ struct AttentionSignals {
     let loggedOut = status.overview.mode == .loggedOut
     if firstAnswer || wasLoggedOut, !loggedOut { notifier.withdrawLoggedOut() }
     wasLoggedOut = loggedOut
+    // Agents no longer held leave no notification behind whose Resume would act on what is over.
+    let held = RecoveryNotice.heldByGuest(status.overview)
+    if firstAnswer || wasHeld, !held { notifier.withdrawAgentsWait() }
+    wasHeld = held
   }
 
   /// A Recover started from a notification did not run: a second notification says why, unless Notify me was turned

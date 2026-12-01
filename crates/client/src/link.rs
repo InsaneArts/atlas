@@ -3,7 +3,8 @@
 //! desktop's session, whose peer its handshake proves; a desktop Atlas
 //! cannot reach now has neither, and is refused.
 use atlas_core::{
-    config::desktops::Selected,
+    config::desktops::{Chosen, Selected},
+    desktop::DesktopId,
     error::{Code, Error, Result},
     files::Token,
     protocol::{self, ConnectionPhase},
@@ -31,10 +32,10 @@ use tokio::{
 mod keeper;
 
 pub use keeper::Keeper;
-pub(crate) use keeper::Launchd;
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) use keeper::Trust;
 pub(crate) use keeper::probe;
+pub(crate) use keeper::{Launchd, Patience};
 
 #[derive(Clone, Debug)]
 pub enum Link {
@@ -55,7 +56,8 @@ pub struct Session {
 }
 
 /// A desktop Atlas cannot reach now: every request is refused, saying why
-/// when that is known, before anything is opened.
+/// when that is known, before anything is opened. A VM's looks for its
+/// keeper again when it is used, and keeps the keeper it finds.
 #[derive(Clone, Debug)]
 pub struct Unreachable {
     pub selected: Arc<Selected>,
@@ -63,13 +65,106 @@ pub struct Unreachable {
     /// Why it cannot be reached now, when that is known: its keeper is not
     /// running, say, or it is not paired yet.
     pub why: Option<String>,
+    found: Found,
+}
+
+/// How an unreachable VM's keeper is looked for again: `selected`'s VM `vm`,
+/// its requests answered within `timeout`, looked at as `patience` says.
+pub(crate) type LookAgain = fn(&Selected, &DesktopId, Duration, Patience) -> Link;
+
+/// The keeper a later look found, shared by every copy of the link that
+/// looked, and how it looks.
+#[derive(Clone, Debug)]
+struct Found {
+    keeper: Arc<std::sync::Mutex<Option<Keeper>>>,
+    look: LookAgain,
 }
 
 impl Unreachable {
+    /// `selected`'s desktop, which Atlas cannot reach now, as `why` says
+    /// when that is known: its requests answered within `timeout` once its
+    /// keeper is found.
+    #[must_use]
+    pub fn new(selected: Arc<Selected>, timeout: Duration, why: Option<String>) -> Self {
+        Self {
+            selected,
+            timeout,
+            why,
+            found: Found {
+                keeper: Arc::default(),
+                look: keeper::look_again,
+            },
+        }
+    }
+
+    /// This link, its keeper looked for again by `look`.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn looking_by(mut self, look: LookAgain) -> Self {
+        self.found.look = look;
+        self
+    }
+
     /// Its refusal: that Atlas cannot reach it now, and why when that is
     /// known.
     pub fn refused(&self) -> Error {
         self.selected.not_reached(self.why.as_deref())
+    }
+
+    /// The keeper a look found since this link was made, its requests
+    /// answered within this link's deadline; none while none was found.
+    fn kept(&self) -> Option<Keeper> {
+        let found = self
+            .found
+            .keeper
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        found.map(|mut keeper| {
+            keeper.timeout = self.timeout;
+            keeper
+        })
+    }
+
+    /// The VM's keeper, looked for again off the runtime as `patience` says
+    /// when none was found yet. One found is kept by every copy of this
+    /// link, so a client made while its keeper was down reaches it once it
+    /// is up, and looks no more.
+    ///
+    /// # Errors
+    ///
+    /// Returns the link as the look found it, saying why, when it found no
+    /// keeper; a desktop that is no VM is never looked for.
+    pub(crate) async fn reached(&self, patience: Patience) -> std::result::Result<Keeper, Self> {
+        if let Some(keeper) = self.kept() {
+            return Ok(keeper);
+        }
+        let Chosen::Vm(config) = &self.selected.desktop else {
+            return Err(self.clone());
+        };
+        let (selected, vm, timeout, look) = (
+            self.selected.clone(),
+            config.id.clone(),
+            self.timeout,
+            self.found.look,
+        );
+        let looked =
+            tokio::task::spawn_blocking(move || look(&selected, &vm, timeout, patience)).await;
+        match looked {
+            Ok(Link::Keeper(keeper)) => {
+                *self
+                    .found
+                    .keeper
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(keeper.clone());
+                Ok(keeper)
+            }
+            Ok(Link::Unreachable(again)) => Err(Self {
+                why: again.why,
+                ..self.clone()
+            }),
+            Ok(Link::Unix(_) | Link::Session(_)) | Err(_) => Err(self.clone()),
+        }
     }
 }
 
@@ -94,6 +189,17 @@ impl Link {
             Self::Unreachable(unreachable) => unreachable.timeout = timeout,
         }
         self
+    }
+
+    /// The VM keeper this link reaches: its own, or the one a later look
+    /// found for an unreachable VM; none for any other link.
+    #[must_use]
+    pub fn keeper(&self) -> Option<Keeper> {
+        match self {
+            Self::Keeper(keeper) => Some(keeper.clone()),
+            Self::Unreachable(unreachable) => unreachable.kept(),
+            Self::Unix(_) | Self::Session(_) => None,
+        }
     }
 
     /// The helper login's socket, for what only it does.
@@ -208,7 +314,17 @@ impl Link {
                     Unanswered(None),
                 ));
             }
-            Self::Unreachable(unreachable) => return Err(unreachable.refused()),
+            // A VM's keeper found since goes as its own does.
+            Self::Unreachable(unreachable) => {
+                let keeper = unreachable
+                    .reached(Patience::Polled)
+                    .await
+                    .map_err(|again| again.refused())?;
+                return Ok((
+                    keeper.send_read(request, generation).await?,
+                    Unanswered(None),
+                ));
+            }
         };
         let (pending, unanswered) = self.connect(kind).await?;
         Ok((pending.dispatch(request).await?, unanswered))
@@ -246,7 +362,14 @@ impl Link {
                     session.desktop.id().as_str()
                 ),
             )),
-            Self::Unreachable(unreachable) => Err(unreachable.refused()),
+            Self::Unreachable(unreachable) => {
+                unreachable
+                    .reached(Patience::Polled)
+                    .await
+                    .map_err(|again| again.refused())?
+                    .send_bulk(request, generation)
+                    .await
+            }
         }
     }
 
@@ -276,7 +399,14 @@ impl Link {
                 Code::Platform,
                 "Only a VM desktop takes its changes through its keeper.",
             )),
-            Self::Unreachable(unreachable) => Err(unreachable.refused()),
+            Self::Unreachable(unreachable) => {
+                let keeper = unreachable
+                    .reached(Patience::Polled)
+                    .await
+                    .map_err(|again| again.refused())?;
+                let asked = keeper.change(route, request, generation)?;
+                Ok((keeper.connected().await?, asked))
+            }
         }
     }
 
@@ -306,7 +436,10 @@ impl Link {
             Self::Keeper(keeper) => {
                 crate::vm::guest_words::reply_said_of(reply, &keeper.selected.name)
             }
-            Self::Unix(_) | Self::Session(_) | Self::Unreachable(_) => reply,
+            Self::Unreachable(unreachable) => {
+                crate::vm::guest_words::reply_said_of(reply, &unreachable.selected.name)
+            }
+            Self::Unix(_) | Self::Session(_) => reply,
         })
     }
 }

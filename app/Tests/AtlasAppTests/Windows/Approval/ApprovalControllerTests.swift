@@ -28,8 +28,8 @@ struct ApprovalControllerTests {
 
   /// What the window asks of the rest of the app as it leaves.
   enum Leaving: Equatable {
-    /// The front goes back to the Atlas that keeps running.
-    case handBack
+    /// The front goes away: to the Atlas VM of the VM whose window opens, by its desktop ID, or back to Atlas.
+    case handBack(String?)
     /// The window closes.
     case close
   }
@@ -41,12 +41,18 @@ struct ApprovalControllerTests {
   }
 
   /// A reply reading a request of `kind`, `seconds` from now to answer.
-  private static func request(kind: String = "add", seconds: Int = 600, answered: String? = nil) -> String {
+  private static func request(
+    kind: String = "add",
+    seconds: Int = 600,
+    answered: String? = nil,
+    end: Bool = false
+  ) -> String {
     let until = Int64(now.timeIntervalSince1970 * 1000) + Int64(seconds) * 1000
     let vm = String(repeating: "b", count: 24)
     let answer = answered.map { #", "answered": "\#($0)""# } ?? ""
     return #"{"ok": true, "request": {"id": "\#(id)", "kind": "\#(kind)", "name": "work", "vm": "\#(vm)", "#
-      + #""settings": "~/.config/atlas.toml", "session": "a terminal", "until": \#(until)\#(answer)}}"#
+      + #""settings": "~/.config/atlas.toml", "session": "a terminal", "until": \#(until), "#
+      + #""end": \#(end)\#(answer)}}"#
   }
 
   /// A controller over scripted commands, its time `now`.
@@ -63,7 +69,7 @@ struct ApprovalControllerTests {
           closes.count += 1
           closes.asked.append(.close)
         },
-        handBack: { closes.asked.append(.handBack) },
+        handBack: { closes.asked.append(.handBack($0)) },
         now: { now },
         clock: clock
       )
@@ -150,6 +156,45 @@ struct ApprovalControllerTests {
     #expect(closes.count == 1)
   }
 
+  @Test("an allowed maintenance gives the front to the VM's Atlas VM, which opens its window, never to Atlas over it")
+  func anAllowedMaintenanceGivesTheFrontToTheVM() async throws {
+    let commands = ScriptedCommands([
+      "lifecycle request": Self.request(kind: "maintain"),
+      "lifecycle answer": #"{"ok": true, "answer": "allowed"}"#,
+    ])
+    let closes = Closes()
+    let clock = ManualClock()
+    let controller = Self.controller(commands, closes: closes, clock: clock)
+    await controller.start()
+    let allowing = Task { await controller.answer(allow: true) }
+    try await clock.untilSleeping(for: Self.hold, "the kept answer never held")
+    clock.advance(by: Self.hold)
+    await allowing.value
+    #expect(closes.asked == [.handBack(String(repeating: "b", count: 24)), .close])
+  }
+
+  @Test("an end of maintenance, or a maintenance refused, opens no window, so the front goes back to Atlas")
+  func noWindowNoVMFront() async throws {
+    for (request, answer) in [
+      (Self.request(kind: "maintain", end: true), "allowed"),
+      (Self.request(kind: "maintain"), "refused"),
+    ] {
+      let commands = ScriptedCommands([
+        "lifecycle request": request,
+        "lifecycle answer": #"{"ok": true, "answer": "\#(answer)"}"#,
+      ])
+      let closes = Closes()
+      let clock = ManualClock()
+      let controller = Self.controller(commands, closes: closes, clock: clock)
+      await controller.start()
+      let answering = Task { await controller.answer(allow: answer == "allowed") }
+      try await clock.untilSleeping(for: Self.hold, "the kept answer never held")
+      clock.advance(by: Self.hold)
+      await answering.value
+      #expect(closes.asked == [.handBack(nil), .close])
+    }
+  }
+
   @Test("however an answered window closes, the front goes back first to the Atlas that keeps running, once")
   func theFrontGoesBackBeforeTheClose() async throws {
     let commands = ScriptedCommands([
@@ -161,9 +206,9 @@ struct ApprovalControllerTests {
     await adding.start()
     #expect(allowed.asked.isEmpty, "nothing while the person may still answer")
     await adding.answer(allow: true)
-    #expect(allowed.asked == [.handBack, .close])
+    #expect(allowed.asked == [.handBack(nil), .close])
     #expect(adding.mayQuit())
-    #expect(allowed.asked == [.handBack, .close], "the app ending hands nothing back again")
+    #expect(allowed.asked == [.handBack(nil), .close], "the app ending hands nothing back again")
 
     commands.answer("lifecycle answer", #"{"ok": true, "answer": "refused"}"#)
     let refused = Closes()
@@ -175,7 +220,7 @@ struct ApprovalControllerTests {
     #expect(refused.asked.isEmpty, "not while the answer still shows")
     refusing.send(.close)
     try await settle("Done never closed the window") { refused.count == 1 }
-    #expect(refused.asked == [.handBack, .close])
+    #expect(refused.asked == [.handBack(nil), .close])
   }
 
   @Test("Quit while an answer still shows hands the front back as the app ends, and the close hands back no more")
@@ -192,10 +237,10 @@ struct ApprovalControllerTests {
     try await clock.untilSleeping(for: Self.hold, "the refusal never held")
     #expect(closes.asked.isEmpty)
     #expect(controller.mayQuit())
-    #expect(closes.asked == [.handBack])
+    #expect(closes.asked == [.handBack(nil)])
     clock.advance(by: Self.hold)
     try await settle("the window never closed") { closes.count == 1 }
-    #expect(closes.asked == [.handBack, .close])
+    #expect(closes.asked == [.handBack(nil), .close])
   }
 
   @Test("a window with nothing left to answer hands the front back as it closes too")
@@ -207,7 +252,7 @@ struct ApprovalControllerTests {
     #expect(controller.phase == .expired)
     #expect(closes.asked.isEmpty)
     controller.send(.close)
-    #expect(closes.asked == [.handBack, .close])
+    #expect(closes.asked == [.handBack(nil), .close])
   }
 
   @Test("closing the window before an answer refuses the request, then closes")

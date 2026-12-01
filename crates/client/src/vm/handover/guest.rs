@@ -174,7 +174,10 @@ fn judged(keepers: &dyn Keepers, desk: &Desk, retry: bool) -> Option<Value> {
     let refused = |error: Error| Some(json!(error.with("desktop", json!(desk.name))));
     match keepers.loaded(&desk.vm) {
         Ok(true) => {}
-        Ok(false) => return Some(not_asked(desk, "No session keeper runs for it.")),
+        Ok(false) => {
+            let why = format!("No session keeper runs for {} now", desk.name);
+            return Some(owed(desk, &why).unwrap_or_else(|error| json!(error)));
+        }
         Err(error) => return refused(error),
     }
     let hello = match hello_of(keepers, desk) {
@@ -182,6 +185,14 @@ fn judged(keepers: &dyn Keepers, desk: &Desk, retry: bool) -> Option<Value> {
         Err(error) => return refused(error),
     };
     let facts = Facts::of_hello(&hello);
+    // A VM whose keeper says it holds no session now, stopped or still
+    // starting, cannot say what it runs: its keeper begins the update it is
+    // owed once it hears its guest older at its next start, agents stopped
+    // for it then as for any. Nothing is stopped for it now.
+    if hello["live"] == false && facts.verdict() == Verdict::Unknown && takes_updates(&hello) {
+        let why = format!("{} is not running", desk.name);
+        return Some(owed(desk, &why).unwrap_or_else(|error| json!(error)));
+    }
     let left = || {
         let mut said = crate::vm::update::said(&desk.name, &facts);
         said["ok"] = json!(true);
@@ -286,6 +297,20 @@ fn stopped_for_update(desk: &Desk) -> bool {
     desk.controller
         .stop_revision()
         .is_ok_and(|revision| revision.is_some_and(|revision| revision.why() == StopWhy::Update))
+}
+
+/// Keep the update `desk`'s VM is owed, which its keeper begins when it next
+/// hears its guest older than its build, and say so, as `why` says it
+/// cannot be now.
+///
+/// # Errors
+///
+/// Returns the failure to keep it, naming the desktop.
+fn owed(desk: &Desk, why: &str) -> Result<Value> {
+    crate::vm::keeper::owe_update(&desk.folder)
+        .map_err(|error| error.with("desktop", json!(desk.name)))?;
+    Ok(json!({"ok": true, "desktop": desk.name, "state": "owed",
+        "why": format!("{why}; its Atlas is updated when it next starts.")}))
 }
 
 fn not_asked(desk: &Desk, why: &str) -> Value {

@@ -125,6 +125,8 @@ final class SettingsController {
     case .askStopVM(let id): ask(.stopVM(id))
     case .maintainVM(let id): Task { await maintain(id, end: false) }
     case .endMaintenance(let id): Task { await maintain(id, end: true) }
+    case .showVMWindow(let id): Task { await showWindow(id) }
+    case .updateVM(let id): Task { await updateVM(id) }
     case .removeVM(let id): Task { await remove(id) }
     case .checkAgain: Task { await checkAgain() }
     case .askSwitch: ask(.helper(.switchToHelper))

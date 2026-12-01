@@ -388,6 +388,8 @@ routes! {
         // Viewing another desktop, and the person's start or stop of a VM.
         View => "view",
         Power => "desktops/power",
+        // The person's Show Window on a VM open for maintenance.
+        ShowWindow => "desktops/show-window",
     }
 }
 
@@ -395,7 +397,7 @@ impl Route {
     /// Whether only the Atlas app may ask for it: the person's questions
     /// with what would be sent, their answers, accounts and sign-ins, the
     /// menu bar's emergency stop, which ends a sign-in, viewing another
-    /// desktop and a VM's power. Taking,
+    /// desktop, a VM's power and showing its maintenance window. Taking,
     /// renewing, giving back and using control, and Stop, stay open to the
     /// terminal viewer too, but for a VM's control ([`Route::persons_on_vm`]);
     /// Resume is the app's alone, by its body.
@@ -417,7 +419,8 @@ impl Route {
                 | Change::SignInCancel
                 | Change::SignInInterrupted
                 | Change::View
-                | Change::Power,
+                | Change::Power
+                | Change::ShowWindow,
             ) => true,
             Self::Service
             | Self::Events
@@ -470,7 +473,8 @@ impl Route {
                 | Change::Answer
                 | Change::EndAllowed
                 | Change::View
-                | Change::Power,
+                | Change::Power
+                | Change::ShowWindow,
             ) => false,
         }
     }
@@ -509,7 +513,8 @@ impl Route {
                 | Change::ResetStart
                 | Change::SignInRenew
                 | Change::View
-                | Change::Power,
+                | Change::Power
+                | Change::ShowWindow,
             ) => false,
         }
     }
@@ -652,7 +657,7 @@ async fn reply_to(viewer: Arc<Viewer>, request: Request) -> Response {
             // viewing one and a VM's power name their own.
             Ok(body)
                 if (change == Change::Hold && body["on"] == true)
-                    || matches!(change, Change::View | Change::Power) =>
+                    || matches!(change, Change::View | Change::Power | Change::ShowWindow) =>
             {
                 apply(&viewer, change, &body).await
             }
@@ -890,6 +895,7 @@ async fn apply(viewer: &Arc<Viewer>, change: Change, body: &Value) -> Response {
         },
         Change::View => viewer.view(body).await,
         Change::Power => viewer.power(body).await,
+        Change::ShowWindow => viewer.show_window(body).await,
         Change::Input => viewer.input(lease, frame, &body["actions"]).await,
         Change::Acquire => viewer.acquire(frame).await,
         Change::Renew => viewer.renew(lease, frame).await,

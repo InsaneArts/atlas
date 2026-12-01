@@ -267,8 +267,12 @@ async fn execute_with(
     // changes it: a preview of an environment changes nothing and needs the
     // VM running all the same.
     let mut started = None;
-    let (changes, starts) = (policy.changes_helper(), starts_vm(&command));
-    if changes || starts {
+    let (changes, starts, looks) = (
+        policy.changes_helper(),
+        starts_vm(&command),
+        looks_at_vm(&command),
+    );
+    if changes || starts || looks {
         let client = client()?;
         let admitted = async {
             // A VM is never logged out: refused in its own words before
@@ -281,6 +285,8 @@ async fn execute_with(
             }
             if starts {
                 started = atlas_client::vm::start::ensure_running(&client).await?;
+            } else if looks {
+                started = atlas_client::vm::start::ensure_running_to_look(&client).await?;
             }
             if changes && let Err(held) = client.require_going().await {
                 return Err(said_started(held, started.as_ref()));
@@ -375,6 +381,16 @@ fn starts_vm(command: &Command) -> bool {
                     ..
                 })
         )
+}
+
+/// Whether `command` looks at a VM's screen: a screenshot, its windows or
+/// elements, and a wait on them. A look starts a VM Atlas VM
+/// says is stopped, unless the person's Stop or maintenance holds it.
+fn looks_at_vm(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Screenshot(_) | Command::Windows { .. } | Command::Elements(_) | Command::Wait(_)
+    )
 }
 
 /// `error`, which held a command after `started` started its VM, saying so.

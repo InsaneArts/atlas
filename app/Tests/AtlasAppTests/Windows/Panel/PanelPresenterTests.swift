@@ -286,4 +286,56 @@ struct PanelPresenterTests {
       #expect(PanelPresenter.moreMenu(snapshot).showsOpenAtlas == !mainOpens, "\(row)")
     }
   }
+
+  /// The VM `work` shown, the service saying it is `vm`, in `mode` and `state`, its maintenance window `window`.
+  ///
+  /// - Parameters:
+  ///   - vm: The service's word for the VM.
+  ///   - mode: The service's mode; unavailable by default.
+  ///   - state: The service's state; not ready by default.
+  ///   - window: Whether its maintenance window shows; not said by default.
+  /// - Returns: The snapshot.
+  /// - Throws: A decoding error, which a fixed reply never gives.
+  private static func vmShown(
+    _ vm: String,
+    mode: String = "unavailable",
+    state: String = "notReady",
+    window: String? = nil
+  ) throws -> PanelSnapshot {
+    var overview: [String: Any] = ["mode": mode, "state": state, "vm": vm]
+    overview["vmWindow"] = window
+    var snapshot = PanelSnapshot(
+      status: try status(["overview": overview]),
+      isOnConsole: true
+    )
+    snapshot.desktops = DesktopLists.two(shown: "work")
+    return snapshot
+  }
+
+  @Test("a VM open for maintenance says so and offers Show Window and End Maintenance, never Atlas checks again")
+  func aVMInMaintenanceOffersItsWindow() throws {
+    let state = PanelPresenter.state(try Self.vmShown("maintenance"))
+    #expect(state.picture.look == .empty(message: "Agents wait until you end it."))
+    #expect(state.controls.main.event == .showVMWindow)
+    #expect(state.controls.main.title == PanelWords.showWindow)
+    #expect(state.controls.secondary?.event == .endMaintenance)
+  }
+
+  @Test("a stopped VM says it starts when an agent needs it and offers Start")
+  func aStoppedVMOffersStart() throws {
+    let state = PanelPresenter.state(try Self.vmShown("off"))
+    #expect(state.picture.look == .empty(message: "It starts when an agent needs it."))
+    #expect(state.controls.main.event == .startVM)
+    #expect(state.controls.secondary == nil)
+  }
+
+  @Test("a closed maintenance window is said, and a VM stopped under the person's Stop offers Start, never Resume")
+  func aClosedWindowAndAStoppedOffVM() throws {
+    let closed = PanelPresenter.state(try Self.vmShown("maintenance", window: "closed"))
+    #expect(closed.picture.look == .empty(message: "Its window is closed."))
+    let off = PanelPresenter.state(try Self.vmShown("stoppedOff", mode: "stopped", state: "stopped"))
+    #expect(off.picture.look == .empty(message: "work is stopped."))
+    #expect(off.controls.main.event == .startVM)
+    #expect(off.controls.agent == nil, "a Resume reaches only a running VM")
+  }
 }

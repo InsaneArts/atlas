@@ -47,6 +47,12 @@ struct DesktopCardsTests {
     #expect(DesktopSetUpCard.button == "Set Up…")
   }
 
+  @Test("once a VM is set up the card reads Add Another VM, never a second card of that VM")
+  func theSetUpCardAddsAnother() {
+    #expect(DesktopSetUpCard.anotherTitle == "Add Another VM")
+    #expect(DesktopSetUpCard.anotherLine == "Another VM fits on this Mac")
+  }
+
   @Test("selecting a VM's card shows its rows, and Second Login's shows the helper's")
   func selectingACardShowsItsRows() {
     let vm = PreviewStates.settings(PreviewStates.settingsDesktopsOne, applying: .selectDesktop("vm-id"))

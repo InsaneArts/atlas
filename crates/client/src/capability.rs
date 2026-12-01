@@ -45,8 +45,22 @@ pub(crate) enum VmMode {
     /// The person's maintenance holds it, and why: no Resume is offered, as
     /// it is refused until the maintenance ends.
     Maintained(String),
-    /// The guest says agents are stopped there: Resume is offered.
-    Stopped,
+    /// This Mac's Stop holds agents there: the person's own, or the one an
+    /// update of its Atlas keeps (`update`), still under way (`updating`) or
+    /// done, with the VM stopped (`off`) or running. Resume is offered while
+    /// it runs and no update is under way; while it is stopped, Start.
+    StationStopped {
+        update: bool,
+        updating: bool,
+        off: bool,
+    },
+    /// Atlas VM says the VM is stopped: it starts when an agent needs it,
+    /// or with the person's Start.
+    Off,
+    /// The guest says agents are stopped there, and why it says, when it
+    /// does (`person`, or a Stop of its own such as `control-lost`):
+    /// Resume is offered.
+    Stopped(Option<String>),
     /// Ready for agents, as [`crate::client::readiness_of`] judges it.
     Ready,
     /// Anything else, and why.
@@ -95,10 +109,11 @@ impl Doctor {
             .unwrap_or_else(|| refusal.error.clone());
         let guest = &status["guest"];
         let stop = if guest["ok"] == true {
-            &guest["stop"]["state"]
+            &guest["stop"]
         } else {
-            &status["keeper"]["report"]["stop"]["state"]
+            &status["keeper"]["report"]["stop"]
         };
+        let off = status["runner"]["power"] == "stopped" && status["runner"]["confirmed"] == true;
         // Said by the station's own record, a status that failed included;
         // the guest's Stop stays in the status as it is.
         let maintained = status["station"]["maintenance"]["state"]
@@ -109,10 +124,22 @@ impl Doctor {
                 crate::vm::maintenance::holds(name, &status["station"]["maintenance"])
                     .unwrap_or_default()
             });
+        // This Mac's own Stop, said before the VM's power: the person's Start
+        // runs under it, and their Resume lifts it.
+        let station = &status["station"]["stop"];
         let mode = if let Some(why) = maintained {
             VmMode::Maintained(why)
-        } else if status["ok"] == true && stop == "stopped" {
-            VmMode::Stopped
+        } else if status["ok"] == true && station["state"] == "stopped" {
+            VmMode::StationStopped {
+                update: station["why"] == "update",
+                updating: station["why"] == "update"
+                    && crate::vm::update::under_way(&status["keeper"]["update"]),
+                off,
+            }
+        } else if status["ok"] == true && off {
+            VmMode::Off
+        } else if status["ok"] == true && stop["state"] == "stopped" {
+            VmMode::Stopped(stop["why"].as_str().map(str::to_owned))
         } else if status["ok"] != true {
             VmMode::Unavailable(
                 status["why"]

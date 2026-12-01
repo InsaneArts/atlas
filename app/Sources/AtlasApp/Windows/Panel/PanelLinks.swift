@@ -25,6 +25,9 @@ struct PanelLinks {
   var closeWindows: @MainActor () -> Void = {}
   /// Quits Atlas.
   var quit: @MainActor () -> Void = {}
+  /// Brings the window of the VM with this ID, open for the person's maintenance, to the front: whether it is on
+  /// screen then.
+  var showVMWindow: @MainActor (_ desktop: String) async -> Bool = { _ in true }
   /// Hands on each status reading that ended: the service's answer, or nil when the reading failed. The panel reads
   /// the status all the time, so what Atlas shows outside its windows follows it.
   var read: @MainActor (ViewerStatus?) -> Void = { _ in }

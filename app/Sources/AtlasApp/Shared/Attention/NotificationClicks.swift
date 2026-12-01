@@ -15,6 +15,8 @@ nonisolated final class NotificationClicks: NSObject, UNUserNotificationCenterDe
     case open
     /// Recover the helper.
     case recover
+    /// Let agents go on, while they are still held as the notification said.
+    case resume
     /// Answer a question Atlas asks the person.
     ///
     /// - Parameters:
@@ -25,10 +27,15 @@ nonisolated final class NotificationClicks: NSObject, UNUserNotificationCenterDe
     case none
   }
 
+  /// Where an Agents are waiting notification keeps the hold it told: its words, which name the VM.
+  static let heldKey = "atlas.held"
+
   /// Opens the main window.
   private let open: @MainActor @Sendable () -> Void
   /// Recovers the helper as the alert's Recover does.
   private let recover: @MainActor @Sendable () async -> Void
+  /// Lets agents go on as the panel's Resume does, given the hold the notification told, which it checks still holds.
+  private let resume: @MainActor @Sendable (String) async -> Void
   /// Whether the main window is on screen now.
   private let viewerShows: @MainActor @Sendable () -> Bool
   /// The id of the question the person sees now, in the open panel or over the viewer's Screen; nil for none.
@@ -41,25 +48,28 @@ nonisolated final class NotificationClicks: NSObject, UNUserNotificationCenterDe
   /// - Parameters:
   ///   - open: Opens the main window.
   ///   - recover: Recovers the helper.
+  ///   - resume: Lets agents go on, given the hold told; nothing by default.
   ///   - viewerShows: Whether the main window is on screen now; never, by default.
   ///   - answer: Answers a question as the person; nothing by default.
   ///   - askInView: The id of the question the person sees now; none by default.
   init(
     open: @escaping @MainActor @Sendable () -> Void,
     recover: @escaping @MainActor @Sendable () async -> Void,
+    resume: @escaping @MainActor @Sendable (String) async -> Void = { _ in },
     viewerShows: @escaping @MainActor @Sendable () -> Bool = { false },
     answer: @escaping @MainActor @Sendable (String, AskAnswer) async -> Void = { _, _ in },
     askInView: @escaping @MainActor @Sendable () -> String? = { nil }
   ) {
     self.open = open
     self.recover = recover
+    self.resume = resume
     self.viewerShows = viewerShows
     self.answerAsk = answer
     self.askInView = askInView
   }
 
-  /// What a response's action asks for: Recover recovers; a question's answer, on the question it carries, answers it;
-  /// a dismissal does nothing; a click, or any other action, opens Atlas.
+  /// What a response's action asks for: Recover recovers; Resume lets agents go on; a question's answer, on the
+  /// question it carries, answers it; a dismissal does nothing; a click, or any other action, opens Atlas.
   ///
   /// - Parameters:
   ///   - action: The response's action identifier.
@@ -69,6 +79,7 @@ nonisolated final class NotificationClicks: NSObject, UNUserNotificationCenterDe
     if let ask, let answer = AskNotifications.answer(of: action) { return .answer(ask, answer) }
     return switch action {
     case NotificationWords.recoverAction: .recover
+    case NotificationWords.resumeAction: .resume
     case UNNotificationDismissActionIdentifier: .none
     default: .open
     }
@@ -88,6 +99,9 @@ nonisolated final class NotificationClicks: NSObject, UNUserNotificationCenterDe
     case .recover:
       // Unstructured, so Notification Center is answered at once while the recovery, which may take a while, runs on.
       Task { await recover() }
+    case .resume:
+      let held = response.notification.request.content.userInfo[Self.heldKey] as? String ?? ""
+      Task { await resume(held) }
     case .none: return
     }
   }

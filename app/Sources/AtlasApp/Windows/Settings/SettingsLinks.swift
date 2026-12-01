@@ -40,8 +40,13 @@ struct SettingsLinks {
   var desktops: @MainActor () async -> DesktopList? = { nil }
   /// Starts or stops a VM as the person, by its ID, through the service.
   var setPower: @MainActor (_ desktop: String, _ on: Bool) async throws -> Void = { _, _ in }
+  /// Shows the window of the maintenance open on a VM as the person, by its ID, through the service.
+  var showWindow: @MainActor (_ desktop: String) async throws -> Void = { _ in }
   /// Opens the setup window on its choice of a desktop to add.
   var addDesktop: @MainActor () -> Void = {}
+  /// Brings the window of the VM with this ID, open for the person's maintenance, to the front: whether it is on
+  /// screen then.
+  var showVMWindow: @MainActor (_ desktop: String) async -> Bool = { _ in true }
   /// Starts a held sign-in in the main window, which comes forward on the Screen: what it is for, the site and the
   /// browser. Returns why it couldn't start, or nil when it did.
   var startSignIn: @MainActor (SignInPurpose, String, String?) async -> String? = { _, _, _ in nil }

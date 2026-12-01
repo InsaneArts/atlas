@@ -154,6 +154,11 @@ pub struct Maintenance {
     /// The change that opens its window with input, once one is kept.
     #[serde(default)]
     pub open: Option<Token>,
+    /// The change that opens its window again once it is open, as the
+    /// person asks when it was closed or is out of their sight: kept before
+    /// it is claimed and asked, until Atlas VM said what it came to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reopen: Option<Token>,
     /// The change that turns its window's input off, once one is kept.
     #[serde(default)]
     pub close: Option<Token>,

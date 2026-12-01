@@ -90,7 +90,7 @@ fn ready() -> Value {
 type Failing = (fn(&mut Value), &'static str);
 
 /// How each rule fails on its own, in the order they are judged.
-fn each_rule_failing() -> [Failing; 21] {
+fn each_rule_failing() -> [Failing; 22] {
     [
         (
             |status| {
@@ -138,6 +138,13 @@ fn each_rule_failing() -> [Failing; 21] {
         (
             |status| status["station"]["stop"] = json!({"state": "stopped", "why": "person"}),
             "The person stopped agents on work. Ask them before doing anything more there.",
+        ),
+        (
+            |status| {
+                status["station"]["stop"] = json!({"state": "stopped", "why": "update"});
+                status["keeper"]["update"] = json!({"phase": "staged"});
+            },
+            "Atlas in work is being updated; agents wait until it is done.",
         ),
         (
             |status| status["station"]["stop"] = json!({"state": "stopped", "why": "update"}),

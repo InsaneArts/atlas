@@ -293,7 +293,7 @@ impl Viewer {
             ));
         }
         let powered = if on {
-            atlas_client::vm::start::start(&desk.client).await
+            atlas_client::vm::start::start_as_person(&desk.client).await
         } else {
             let client = desk.client.clone();
             tokio::task::spawn_blocking(move || atlas_client::vm::power_off(&client))
@@ -303,6 +303,38 @@ impl Viewer {
         // The shared look says how it stood before.
         self.forget_look();
         powered
+    }
+
+    /// The person's Show Window on the VM `body` names by its ID: the
+    /// window of the maintenance open there, opened again or brought
+    /// forward with their input. Only the Atlas app asks it; it never begins
+    /// a maintenance or asks a grant.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a request naming no desktop, a desktop not served or not a
+    /// VM, and what showing the window refuses: none under maintenance among
+    /// them.
+    pub(super) async fn show_window(self: &Arc<Self>, body: &Value) -> Result<Value> {
+        let Some(named) = body["desktop"].as_str() else {
+            return Err(Error::new(Code::Input, "Name the VM by its ID"));
+        };
+        self.follow_settings().await;
+        let desk = self.desk(named).ok_or_else(super::http::another_desktop)?;
+        if !matches!(desk.client.desktop().kind(), Kind::Vm(_)) {
+            return Err(Error::new(
+                Code::Usage,
+                format!("{} is not a VM; only a VM has a window.", desk.name),
+            ));
+        }
+        let client = desk.client.clone();
+        let shown = tokio::task::spawn_blocking(move || {
+            atlas_client::vm::show_window(&client, &|_: &str| {})
+        })
+        .await
+        .map_err(|_| Error::new(Code::Interrupted, "Showing the VM's window stopped."))?;
+        self.forget_look();
+        shown
     }
 }
 

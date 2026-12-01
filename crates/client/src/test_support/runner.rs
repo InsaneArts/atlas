@@ -68,6 +68,9 @@ struct Known {
     run: String,
     /// Whether its window is open.
     window: bool,
+    /// Whether its open window is behind other windows, out of the
+    /// person's sight; a window-on brings it forward.
+    hidden: bool,
     /// Why each window change is refused; none lets it be done.
     refuses_window: Option<String>,
     /// How many window replies are lost once the change is done.
@@ -216,6 +219,19 @@ impl StandInRunner {
     /// Atlas VM.
     pub fn close_by_hand(&self) {
         self.known().window = false;
+    }
+
+    /// Put its open window behind other windows, as the person may: it
+    /// stays open, out of their sight.
+    pub fn hide_by_hand(&self) {
+        self.known().hidden = true;
+    }
+
+    /// Whether its window is open and the person can see it.
+    #[must_use]
+    pub fn window_seen(&self) -> bool {
+        let known = self.known();
+        known.window && !known.hidden
     }
 
     /// Whether its window is open.
@@ -399,7 +415,11 @@ fn serve(known: &Mutex<Known>, stream: std::os::unix::net::UnixStream) {
             let known = lock();
             reply["power"] = json!(known.power);
             reply["confirmed"] = json!(!known.blind);
-            reply["window"] = json!(if known.window { "open" } else { "closed" });
+            reply["window"] = json!(match (known.window, known.hidden) {
+                (false, _) => "closed",
+                (true, true) => "hidden",
+                (true, false) => "open",
+            });
             if let Some(gone) = known.earlier_gone {
                 reply["earlierGone"] = json!(gone);
             }
@@ -569,6 +589,7 @@ fn change_asked(known: &Mutex<Known>, request: &Value, change: &str) -> Option<V
             Some(reason) => json!({"state": "refused", "reason": reason}),
             None => {
                 known.window = op == "window-on";
+                known.hidden = false;
                 json!({"state": "done"})
             }
         },

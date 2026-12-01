@@ -18,8 +18,10 @@ public enum ControlOperation: Equatable, Sendable {
   case stop(ChangeID)
   /// Open the VM's window with input, or close it. One opened for a new
   /// VM's setup shows a guide beside the VM while it takes input, with its
-  /// administrator for macOS's prompt there.
-  case window(ChangeID, input: Bool, setup: Bool = false)
+  /// administrator for macOS's prompt there. One opened is titled `title`,
+  /// the desktop's name, when its station gives it; the title is no part of
+  /// the change, so a record keeps none.
+  case window(ChangeID, input: Bool, setup: Bool = false, title: String? = nil)
   /// Put Atlas inside the VM's guest.
   case install(ChangeID, InstallRequest)
   /// Go on with the install of this change, already handed its secret,
@@ -51,7 +53,7 @@ public enum ControlOperation: Equatable, Sendable {
     switch self {
     case .hello, .state, .latest, .outcome, .guide:
       nil
-    case .create(let change), .start(let change), .stop(let change), .window(let change, _, _),
+    case .create(let change), .start(let change), .stop(let change), .window(let change, _, _, _),
       .install(let change, _), .installResume(let change), .paired(let change, _, _), .closed(let change, _),
       .forget(let change), .void(let change):
       change
@@ -79,10 +81,17 @@ public enum ControlOperation: Equatable, Sendable {
     }
   }
 
-  /// It as a record keeps it: an install's secret as its digest alone.
+  /// It as a record keeps it: an install's secret as its digest alone, and
+  /// a window's title left out.
   public var recorded: ControlOperation {
-    guard case .install(let change, let request) = self else { return self }
-    return .install(change, request.recorded)
+    switch self {
+    case .install(let change, let request):
+      .install(change, request.recorded)
+    case .window(let change, let input, let setup, _):
+      .window(change, input: input, setup: setup)
+    default:
+      self
+    }
   }
 
   /// Whether, left pending, it goes on when asked again: an install, whose
@@ -125,6 +134,7 @@ extension ControlOperation: Codable {
     case restarting
     case asking
     case checking
+    case title
   }
 
   /// The two permissions of a guide, as it names them.
@@ -162,7 +172,8 @@ extension ControlOperation: Codable {
       self = .window(
         try fields.decode(ChangeID.self, forKey: .change),
         input: try fields.decode(Bool.self, forKey: .input),
-        setup: try fields.decodeIfPresent(Bool.self, forKey: .setup) ?? false
+        setup: try fields.decodeIfPresent(Bool.self, forKey: .setup) ?? false,
+        title: try fields.decodeIfPresent(String.self, forKey: .title)
       )
     case "install":
       self = .install(
@@ -217,13 +228,15 @@ extension ControlOperation: Codable {
     case .outcome(let change), .create(let change), .start(let change), .stop(let change), .forget(let change),
       .installResume(let change), .void(let change):
       try fields.encode(change, forKey: .change)
-    case .window(let change, let input, let setup):
+    case .window(let change, let input, let setup, let title):
       try fields.encode(change, forKey: .change)
       try fields.encode(input, forKey: .input)
-      // Written only when set, so a window of before reads as it was kept.
+      // Each written only when set, so a window of before reads as it was
+      // kept.
       if setup {
         try fields.encode(setup, forKey: .setup)
       }
+      try fields.encodeIfPresent(title, forKey: .title)
     case .install(let change, let request):
       try fields.encode(change, forKey: .change)
       try fields.encode(request.bundle, forKey: .bundle)

@@ -13,7 +13,7 @@ public struct ControlReply: Codable, Equatable, Sendable {
   public var power: PowerState?
   /// Whether `power` was seen just now.
   public var confirmed: Bool?
-  /// Whether its window is open, for a state.
+  /// Whether its window is open, and seen, for a state.
   public var window: WindowState?
   /// Its picture fence, for a state: read before its window, so a window
   /// opened since shows as open there or as a fence moved on in the next.

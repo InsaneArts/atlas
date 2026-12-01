@@ -138,6 +138,14 @@ pub(crate) fn unfinished(
     unfinished_in(&Station::under(lifecycle.home()).path_of(vm), name)
 }
 
+/// Whether an update of the VM `vm`'s Atlas, kept in its station in the
+/// home `lifecycle` is kept in, is still under way, as
+/// [`super::keeper::update_under_way`] judges it.
+#[must_use]
+pub(crate) fn update_under_way(lifecycle: &super::lifecycle::Lifecycle, vm: &DesktopId) -> bool {
+    super::keeper::update_under_way(&Station::under(lifecycle.home()).path_of(vm))
+}
+
 pub(super) fn unfinished_in(folder: &Path, name: &str) -> Option<String> {
     (!matches!(Record::kept(folder), Ok(None))).then(|| {
         format!(
@@ -601,6 +609,35 @@ pub fn hold_for_update(allow_disrupt: bool) -> Result<Held> {
         desks,
         allow_disrupt,
     )
+}
+
+/// [`hold_for_update`] for bringing the VMs' Atlas alone to this Mac's
+/// build, as `atlas update --vms` does: nothing new is installed here, so a
+/// VM the person's maintenance holds is only left out, said so in its own
+/// words, and the rest are held.
+///
+/// # Errors
+///
+/// As [`hold_for_update`], for the VMs held.
+pub fn hold_for_guests(allow_disrupt: bool) -> Result<(Held, Vec<Value>)> {
+    let lifecycle = super::lifecycle::Lifecycle::own()?;
+    let mut held = Vec::new();
+    let mut left = Vec::new();
+    for found in discover()? {
+        let desk = Desk::own(found.selected.name.clone(), found.vm.clone())?;
+        match updatable(&lifecycle, &desk) {
+            Ok(()) => held.push((found, desk)),
+            Err(refused) => left.push(json!(refused.with("desktop", json!(desk.name)))),
+        }
+    }
+    let (found, desks): (Vec<_>, Vec<_>) = held.into_iter().unzip();
+    let held = hold(
+        &lifecycle,
+        Box::new(Launchd::of(&found)),
+        desks,
+        allow_disrupt,
+    )?;
+    Ok((held, left))
 }
 
 fn hold(

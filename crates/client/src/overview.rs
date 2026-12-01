@@ -86,6 +86,14 @@ pub async fn helper_report(
             }
             late
         });
+    // A VM's overview names it, its status failed or late included.
+    let mut reply = reply;
+    if matches!(client.desktop().kind(), Kind::Vm(_))
+        && reply.is_object()
+        && reply["desktop"].is_null()
+    {
+        reply["desktop"] = json!({"kind": "vm", "name": client.selected.name});
+    }
     let mut doctor = match client.desktop().kind() {
         Kind::User(login) => crate::user::overview::user_report(login, reply, until, idle).await,
         Kind::Vm(_) => crate::capability::Doctor::vm(reply, client.not_reached(None))
@@ -403,10 +411,16 @@ pub fn overview(
     // it started may still run: the person's Stop stays offered for that
     // work while the VM is otherwise not ready.
     value["workMayRun"] = json!(vm_work_may_run(report));
-    if report.vm.is_some() {
+    if let Some(vm) = &report.vm {
         let status = &diagnosis.value;
         value["guest"] = json!({"stop": status["stop"], "work": status["work"],
             "leftovers": status["leftovers"]});
+        value["vm"] = json!(vm_state(vm));
+        // Whether the window of a VM open for maintenance shows: `open`,
+        // `hidden` or `closed`, as Atlas VM says it; none while it cannot.
+        if matches!(vm, crate::capability::VmMode::Maintained(_)) {
+            value["vmWindow"] = status["station"]["maintenance"]["window"].clone();
+        }
     }
     Overview {
         mode,
@@ -414,6 +428,85 @@ pub fn overview(
         pending,
         agent_holds: observation.native.control_active == Some(true),
         value,
+    }
+}
+
+/// What the app shows of a VM in the mode `vm`, by one word: `maintenance`
+/// while the person's maintenance holds it, `off` while Atlas VM says it is
+/// stopped, `held` while its guest holds agents by a Stop of its own the
+/// person's Resume lifts, `updating` while an update of its Atlas still under
+/// way holds them, `stopped` while the person's own Stop holds them, else
+/// `on`.
+fn vm_state(vm: &crate::capability::VmMode) -> &'static str {
+    use crate::capability::VmMode;
+    match vm {
+        VmMode::Maintained(_) => "maintenance",
+        VmMode::StationStopped { off: true, .. } => "stoppedOff",
+        VmMode::StationStopped { updating: true, .. } => "updating",
+        VmMode::StationStopped { update: true, .. } => "held",
+        VmMode::StationStopped { .. } => "stopped",
+        VmMode::Off => "off",
+        VmMode::Stopped(Some(why)) if why == "setup" => "setup",
+        VmMode::Stopped(Some(why)) if why != "person" => "held",
+        VmMode::Stopped(_) => "stopped",
+        VmMode::Ready | VmMode::Unavailable(_) => "on",
+    }
+}
+
+/// Why agents wait on the VM `name` while this Mac's Stop holds them: the
+/// person's own, or an update's (`update`), still under way (`updating`) or
+/// done, the VM stopped (`off`) or not, in the person's words.
+fn held_here(name: &str, update: bool, updating: bool, off: bool) -> String {
+    if updating {
+        return if off {
+            format!("Atlas in {name} is being updated. Start it so the update can finish.")
+        } else {
+            format!("Atlas in {name} is being updated; agents wait until it is done.")
+        };
+    }
+    match (update, off) {
+        (false, false) => "You stopped the agent. It waits until you resume it.".to_owned(),
+        (false, true) => format!("You stopped agents on {name}. Start it, then Resume."),
+        (true, false) => {
+            format!("Atlas in {name} was updated, so agents wait until you resume them.")
+        }
+        (true, true) => format!("Atlas in {name} was updated. Start it, then Resume."),
+    }
+}
+
+/// Why agents wait on the VM `name` while the person's maintenance, as
+/// `said`, holds it, in the app's words, with no command to type: whether
+/// its window shows is said beside it (`vmWindow`).
+fn maintained(name: &str, said: &Value) -> String {
+    match said["state"].as_str() {
+        Some("on") => format!("{name} is open for maintenance."),
+        Some("ending") => format!("{name}'s maintenance is ending. Agents wait until it does."),
+        _ => format!("Whether {name} is open for maintenance cannot be read, so agents wait."),
+    }
+}
+
+/// Why agents wait on the VM `name` while its guest's own Stop holds them,
+/// as it says `why`, in the person's words: a session lost as its guest
+/// restarted (`booted`) is said as the restart.
+fn held_by_guest(name: &str, why: Option<&str>, booted: bool) -> String {
+    match why {
+        Some("control-lost") if booted => {
+            format!("{name} restarted, so agents wait until you resume them.")
+        }
+        Some("control-lost" | "lapsed") => {
+            format!("{name} lost its connection to this Mac, so agents wait until you resume them.")
+        }
+        Some("restarted") => format!(
+            "Atlas in {name} restarted while work may have run on, so agents wait until you \
+             resume them."
+        ),
+        Some("recording") => format!(
+            "Atlas in {name} restarted to record its screen, so agents wait until you resume \
+             them."
+        ),
+        Some("revoked") => format!("{name}'s pairing with this Mac was revoked."),
+        Some("person") => "You stopped the agent. It waits until you resume it.".to_owned(),
+        _ => format!("Agents wait in {name} until you resume them."),
     }
 }
 
@@ -483,25 +576,39 @@ fn mode(
 ) -> (Mode, String) {
     // A VM: the person's maintenance first, which no Resume ends, then its
     // guest's own Stop, then whether it is ready.
+    let name = report.diagnosis.value["desktop"]["name"]
+        .as_str()
+        .unwrap_or("the VM");
     match &report.vm {
-        Some(crate::capability::VmMode::Maintained(why)) => {
-            return (Mode::Unavailable, why.clone());
+        Some(crate::capability::VmMode::Maintained(_)) => {
+            let said = &report.diagnosis.value["station"]["maintenance"];
+            return (Mode::Unavailable, maintained(name, said));
+        }
+        Some(crate::capability::VmMode::Off) => {
+            return (Mode::Unavailable, format!("{name} is stopped."));
         }
         // A VM set up and still being added waits for the Resume that ends
         // its add.
-        Some(crate::capability::VmMode::Stopped) if report.diagnosis.value["setup"] == "done" => {
+        Some(
+            crate::capability::VmMode::Stopped(_)
+            | crate::capability::VmMode::StationStopped { .. },
+        ) if report.diagnosis.value["setup"] == "done" => {
             return (Mode::Stopped, crate::vm::add::READY.to_owned());
         }
-        Some(crate::capability::VmMode::Stopped) => {
-            return (
-                Mode::Stopped,
-                "You stopped the agent. It waits until you resume it.".to_owned(),
-            );
+        // The person's own Stop, or one the guest saved itself: said as the
+        // guest says it, as the person's Resume lifts either.
+        Some(crate::capability::VmMode::StationStopped {
+            update,
+            updating,
+            off,
+        }) => {
+            return (Mode::Stopped, held_here(name, *update, *updating, *off));
+        }
+        Some(crate::capability::VmMode::Stopped(why)) => {
+            let booted = report.diagnosis.value["keeper"]["booted"] == true;
+            return (Mode::Stopped, held_by_guest(name, why.as_deref(), booted));
         }
         Some(crate::capability::VmMode::Ready) => {
-            let name = report.diagnosis.value["desktop"]["name"]
-                .as_str()
-                .unwrap_or("the VM");
             let acting = report.diagnosis.observation.native.control_active == Some(true);
             return ready_vm(name, pending, recent || acting);
         }

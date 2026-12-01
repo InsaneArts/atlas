@@ -9,6 +9,8 @@ struct FrontHandBackTests {
   final class Activated {
     /// The processes, in order.
     var pids: [pid_t] = []
+    /// The VMs whose Atlas VM was given the front, by desktop ID, in order.
+    var vms: [String] = []
   }
 
   /// Where the approval window's own app is on disk.
@@ -29,9 +31,23 @@ struct FrontHandBackTests {
   /// - Parameters:
   ///   - running: The apps running under Atlas's identifier.
   ///   - activated: Where the processes brought forward are kept.
+  ///   - vmFound: Whether a VM's Atlas VM is found to give the front to.
   /// - Returns: The hand-back.
-  private static func handBack(_ running: [RunningAtlas], into activated: Activated) -> FrontHandBack {
-    FrontHandBack(running: { running }, own: 10, bundle: app, activate: { activated.pids.append($0) })
+  private static func handBack(
+    _ running: [RunningAtlas],
+    into activated: Activated,
+    vmFound: Bool = true
+  ) -> FrontHandBack {
+    FrontHandBack(
+      running: { running },
+      own: 10,
+      bundle: app,
+      activate: { activated.pids.append($0) },
+      showVM: { vm in
+        activated.vms.append(vm)
+        return vmFound
+      }
+    )
   }
 
   @Test("the front goes to the other Atlas that shows windows, never to the approval window's own app")
@@ -62,6 +78,22 @@ struct FrontHandBackTests {
     #expect(FrontHandBack.other(among: running, own: 10, bundle: Self.app) == Self.atlas(30))
     let activated = Activated()
     Self.handBack(running, into: activated)()
+    #expect(activated.pids == [30])
+  }
+
+  @Test("an answer that opens a VM's window hands the front to that VM's Atlas VM, never to Atlas over it")
+  func theVMWindowComesForward() {
+    let activated = Activated()
+    Self.handBack([Self.atlas(10), Self.atlas(30)], into: activated)(opening: "vm-7f3a")
+    #expect(activated.vms == ["vm-7f3a"])
+    #expect(activated.pids.isEmpty, "Atlas's windows would cover the VM's")
+  }
+
+  @Test("when that VM's Atlas VM cannot be found, the front goes back to Atlas as for any other answer")
+  func noAtlasVMFallsBack() {
+    let activated = Activated()
+    Self.handBack([Self.atlas(10), Self.atlas(30)], into: activated, vmFound: false)(opening: "vm-7f3a")
+    #expect(activated.vms == ["vm-7f3a"])
     #expect(activated.pids == [30])
   }
 

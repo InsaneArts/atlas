@@ -105,6 +105,12 @@ struct SettingsDesktopsTests {
     #expect(!SettingsPresenter.state(SettingsSnapshot()).desktops.offersVM, "not before setup's facts are read")
   }
 
+  @Test("the card that sets up a VM adds another once a VM is listed")
+  func setUpCardAddsAnother() {
+    #expect(!SettingsPresenter.state(snapshot([Self.secondLogin], fits: true)).desktops.addsAnotherVM)
+    #expect(SettingsPresenter.state(snapshot([Self.secondLogin, Self.work], fits: true)).desktops.addsAnotherVM)
+  }
+
   @Test("whether another VM fits is read from setup's facts as the window comes forward")
   @MainActor
   func theRoomIsRead() async throws {
@@ -217,6 +223,7 @@ struct SettingsDesktopsTests {
     #expect(rows[0].button?.isEnabled == false)
     #expect(rows[1].detail == "Agents wait until you end it")
     #expect(rows[1].button == SettingsVMButton(title: "End…", event: .endMaintenance("vm-id")))
+    #expect(rows[1].secondButton == SettingsVMButton(title: "Show Window", event: .showVMWindow("vm-id")))
   }
 
   @Test("with two desktops the sidebar's Desktops row names one that needs setup")
@@ -324,5 +331,51 @@ struct SettingsDesktopsTests {
     #expect(controller.state.desktops.selected == "user-id")
     #expect(controller.state.desktops.notice?.text == "work was removed.", "said under the cards")
     #expect(controller.state.helper.notice == nil)
+  }
+
+  @Test("an update available offers Update, which waits saying why while maintenance is kept")
+  func updateRow() throws {
+    var older = Self.work
+    older.facts?.atlas = "available"
+    let free = try #require(SettingsPresenter.state(snapshot([Self.secondLogin, older], selected: "vm-id")).vm)
+      .sections
+      .flatMap(\.rows)
+    let atlas = try #require(free.first { $0.id == "atlas" })
+    #expect(atlas.button == SettingsVMButton(title: "Update", event: .updateVM("vm-id")))
+    #expect(atlas.detail == "Update available")
+    older.facts?.maintenance = "on"
+    older.can = ["end"]
+    let held = try #require(SettingsPresenter.state(snapshot([Self.secondLogin, older], selected: "vm-id")).vm)
+      .sections
+      .flatMap(\.rows)
+    let waiting = try #require(held.first { $0.id == "atlas" })
+    #expect(waiting.button?.isEnabled == false)
+    #expect(waiting.detail == "End maintenance, then update")
+  }
+
+  @Test("Show Window goes through the service as the person's, not a command; Update runs update --vms")
+  @MainActor
+  func showWindowAndUpdate() async {
+    let commands = ScriptedCommands(["update --vms": #"{"ok": true}"#])
+    let shown = PowerLog()
+    let controller = SettingsController.scripted(
+      commands: commands,
+      edit: { dependencies in
+        dependencies.links.desktops = { DesktopList(viewed: "user-id", desktops: [Self.secondLogin, Self.work]) }
+        dependencies.links.showWindow = { id in shown.calls.append("show \(id)") }
+        dependencies.links.showVMWindow = { id in
+          shown.calls.append("front \(id)")
+          return false
+        }
+      }
+    )
+    await controller.readDesktops()
+    controller.send(.selectDesktop("vm-id"))
+    await controller.showWindow("vm-id")
+    #expect(shown.calls == ["show vm-id", "front vm-id"])
+    #expect(controller.state.vm?.notice?.text == "work's window could not be shown.")
+    #expect(!commands.ran.contains { $0.first == "desktop" }, "no command, so no approval")
+    await controller.updateVM("vm-id")
+    #expect(commands.ran.contains(Action.updateVMs.arguments))
   }
 }

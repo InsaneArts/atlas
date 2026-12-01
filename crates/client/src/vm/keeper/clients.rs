@@ -257,7 +257,7 @@ async fn admitted(stream: &UnixStream, admit: Arc<dyn Admit>) -> bool {
 }
 
 /// What a client asked the guest be told.
-enum Telling {
+pub(super) enum Telling {
     Stop,
     /// The person's Resume, and the station's Stop as it was read before it
     /// was asked: lifted by the keeper once the guest resumed. The add's
@@ -317,6 +317,15 @@ async fn answer(mut writing: UnixStream, keeper: &Keeper, grant: &Grant, admit: 
             let mut hello = keeper.hello();
             hello["update"] = keeper.update_said().await;
             let _ = say(&mut writing, &hello).await;
+        }
+        // Atlas VM says the VM runs: its session is dialled at once, and
+        // after a start, its guest's lost Stop is looked at.
+        Some("wake") => {
+            if request["started"] == true {
+                keeper.lift_after_start();
+            }
+            keeper.wake();
+            let _ = say(&mut writing, &json!({"ok": true, "op": "wake"})).await;
         }
         Some("stop") => {
             let _ = say(&mut writing, &told(keeper, Telling::Stop, deadline).await).await;
@@ -483,7 +492,7 @@ async fn answer(mut writing: UnixStream, keeper: &Keeper, grant: &Grant, admit: 
 /// Resume the guest answered resumed lifts the station's Stop it was asked
 /// for, under the keeper's turn, before anything else is said: a Stop given
 /// since stays, and one given before it was asked refuses it unsaid.
-async fn told(keeper: &Keeper, telling: Telling, deadline: Duration) -> Value {
+pub(super) async fn told(keeper: &Keeper, telling: Telling, deadline: Duration) -> Value {
     let unsaid = |why: Option<String>| json!({"ok": true, "said": false, "outcome": "unconfirmed", "why": why});
     let Some(session) = keeper.shared.live() else {
         return unsaid(keeper.shared.state().why.clone());

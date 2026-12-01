@@ -24,11 +24,37 @@ extension SettingsWords {
   /// What maintenance is, while it is not on.
   static let maintenanceDetail = "Use the VM yourself, such as to update macOS. Agents wait."
   /// What maintenance means while it is on.
-  static let maintenanceOn = "Agents wait until you end it"
+  static let maintenanceOnLine = "Agents wait until you end it"
+
+  /// The maintenance row's line while it is on, as its window shows (`open`, `hidden` or `closed`).
+  ///
+  /// - Parameter window: The window, or nil when it is not said.
+  /// - Returns: The line.
+  static func maintenanceOn(window: String?) -> String {
+    switch window {
+    case "closed": "Its window is closed."
+    case "hidden": "Its window is behind other windows."
+    default: maintenanceOnLine
+    }
+  }
   /// The maintenance row's button while it is not on.
   static let openMaintenance = "Open…"
   /// The maintenance row's button while it is on.
   static let endMaintenance = "End…"
+  /// The maintenance row's second button while it is on, which brings the VM's window to the front.
+  static let showWindow = "Show Window"
+  /// The Atlas row's button while an update is available.
+  static let update = "Update"
+  /// The Atlas row's line while an update is available and maintenance is on.
+  static let updateAfterMaintenance = "End maintenance, then update"
+
+  /// The Atlas row's line while agents work in a VM an update would hold.
+  ///
+  /// - Parameter title: That VM's title.
+  /// - Returns: The line.
+  static func updateAfterWork(_ title: String) -> String {
+    "Agents are working in \(title). Update once they finish."
+  }
   /// The disk row's title.
   static let disk = "Disk"
   /// The Atlas row's title.
@@ -149,6 +175,22 @@ extension SettingsWords {
   /// - Returns: "Starting work…"
   static func starting(_ title: String) -> String {
     "Starting \(title)…"
+  }
+
+  /// Why a VM's window shown again is still not on screen.
+  ///
+  /// - Parameter title: The VM's title.
+  /// - Returns: The words.
+  static func windowNotShown(_ title: String) -> String {
+    "\(title)'s window could not be shown."
+  }
+
+  /// What a VM's rows wait on while its Atlas is updated.
+  ///
+  /// - Parameter title: The VM's title.
+  /// - Returns: The words.
+  static func updating(_ title: String) -> String {
+    "Updating Atlas in \(title)…"
   }
 
   /// What a VM's rows say when its Start or Stop was refused.

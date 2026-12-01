@@ -502,6 +502,10 @@ updating_test!(
             Record::kept(&fixture.keeper.folder).unwrap().unwrap().phase,
             Phase::Intended
         ));
+        assert!(
+            super::under_way(&fixture.keeper.folder),
+            "an owed update is under way"
+        );
         fixture
             .keeper
             .stop
@@ -2098,3 +2102,135 @@ updating_test!(
         assert!(matches!(updating.phase(), Phase::Asked { .. }));
     }
 );
+
+/// Whether an update is kept owed in `updating`'s station folder.
+fn owed(updating: &Updating) -> bool {
+    std::fs::symlink_metadata(updating.keeper().folder.join(OWED)).is_ok()
+}
+
+updating_test!(
+    an_update_owed_to_an_older_guest_is_begun_once_it_is_heard_its_agents_stopped_for_it,
+    async {
+        let updating = Updating::new().await;
+        owe(&updating.keeper().folder).unwrap();
+
+        updating.keeper().owed_update(&updating.session()).await;
+
+        let stop = updating.keeper().stop.stop_revision().unwrap().unwrap();
+        assert_eq!(
+            stop.why(),
+            StopWhy::Update,
+            "stopped as an update stops them"
+        );
+        let record = updating.record().unwrap();
+        assert_eq!(record.target.build, updating.own());
+        assert!(owed(&updating), "owed until its stage is asked");
+        *updating.serving.fixture.guest.stop.lock().unwrap() = "stopped";
+        updating.confirmed().await;
+        updating.keeper().owner_waking.notify_one();
+        let keeper = updating.keeper().clone();
+        until("staged", move || {
+            std::fs::symlink_metadata(keeper.folder.join(OWED)).is_err()
+        })
+        .await;
+        assert!(
+            !matches!(updating.phase(), Phase::Intended),
+            "begun for real"
+        );
+    }
+);
+
+updating_test!(
+    an_owed_update_never_stops_agents_over_the_persons_own_stop_and_stays_owed,
+    async {
+        let updating = Updating::new().await;
+        owe(&updating.keeper().folder).unwrap();
+        updating.keeper().stop.note_stop(true).unwrap();
+
+        updating.keeper().owed_update(&updating.session()).await;
+
+        let stop = updating.keeper().stop.stop_revision().unwrap().unwrap();
+        assert_eq!(
+            stop.why(),
+            StopWhy::Person,
+            "the person's Stop stays theirs"
+        );
+        assert!(updating.record().is_none());
+        assert!(owed(&updating), "still owed");
+    }
+);
+
+updating_test!(
+    an_older_guest_with_nothing_owed_is_never_updated_or_stopped_by_its_keeper,
+    async {
+        let updating = Updating::new().await;
+
+        updating.keeper().owed_update(&updating.session()).await;
+
+        assert!(updating.keeper().stop.stop_revision().unwrap().is_none());
+        assert!(updating.record().is_none());
+    }
+);
+
+updating_test!(
+    an_owed_update_waits_while_maintenance_is_kept_or_a_change_is_pending,
+    async {
+        let updating = Updating::new().await;
+        owe(&updating.keeper().folder).unwrap();
+        let claim = updating.keeper().stop.quarantine().unwrap();
+
+        updating.keeper().owed_update(&updating.session()).await;
+
+        assert!(updating.keeper().stop.stop_revision().unwrap().is_none());
+        assert!(updating.record().is_none());
+        assert!(owed(&updating), "still owed");
+        drop(claim);
+
+        let updating = Updating::new().await;
+        owe(&updating.keeper().folder).unwrap();
+        let keeper = updating.keeper();
+        crate::test_support::under_maintenance(
+            keeper.lifecycle.home(),
+            &keeper.vm,
+            crate::vm::lifecycle::record::Phase::Open,
+        );
+
+        updating.keeper().owed_update(&updating.session()).await;
+
+        assert!(updating.keeper().stop.stop_revision().unwrap().is_none());
+        assert!(updating.record().is_none());
+        assert!(owed(&updating), "still owed");
+    }
+);
+
+updating_test!(
+    a_guest_of_this_build_owes_nothing_and_is_never_stopped,
+    async {
+        let updating = Updating::new().await;
+        *updating.saying.daemon.lock().unwrap() =
+            Some((updating.own(), atlas_core::VERSION.to_owned()));
+        let updating = updating.restarted().await;
+        owe(&updating.keeper().folder).unwrap();
+
+        updating.keeper().owed_update(&updating.session()).await;
+
+        assert!(updating.keeper().stop.stop_revision().unwrap().is_none());
+        assert!(updating.record().is_none());
+        assert!(!owed(&updating));
+    }
+);
+
+#[test]
+fn an_update_is_under_way_only_while_its_record_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+
+    let none = super::under_way(folder.path());
+    std::fs::write(folder.path().join(record::RECORD), b"{").unwrap();
+    let unreadable = super::under_way(folder.path());
+
+    assert!(!none, "no record is no update");
+    assert!(
+        !unreadable,
+        "an unreadable record never keeps the person's Resume from them"
+    );
+}

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// One row of a VM's page: its title over what it means, and at its end its value in the secondary colour, or its
-/// small button, Remove… in the destructive tint, dimmed while it cannot run.
+/// small buttons, Remove… in the destructive tint, each dimmed while it cannot run.
 struct VMRowView: View {
   /// The row.
   let row: SettingsVMRow
@@ -18,7 +18,7 @@ struct VMRowView: View {
           .lineLimit(1)
           .monospacedDigit()
       }
-      if let button = row.button {
+      ForEach([row.secondButton, row.button].compactMap { $0 }, id: \.title) { button in
         Button(button.title) { send(button.event) }
           .buttonStyle(.capsule(button.isDestructive ? .destructive : .secondary, size: .row))
           .disabled(!button.isEnabled)

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 
@@ -50,5 +51,31 @@ struct VMWindowFrontTests {
     #expect(VMWindowFront.runner(of: "../vm-1", in: folder) == nil)
     #expect(VMWindowFront.runner(of: "", in: folder) == nil)
     #expect(VMWindowFront.bundle == "com.insanearts.atlas.vm")
+  }
+
+  @Test("only an ordinary window of that Atlas VM counts as on screen, not a menu bar item or another app's")
+  func onScreen() {
+    let owner = kCGWindowOwnerPID as String
+    let layer = kCGWindowLayer as String
+    let window: [String: Any] = [owner: 4242, layer: 0]
+    let item: [String: Any] = [owner: 4242, layer: 25]
+    let other: [String: Any] = [owner: 77, layer: 0]
+
+    #expect(VMWindowFront.shows([item, window], of: 4242))
+    #expect(!VMWindowFront.shows([item, other], of: 4242), "a menu bar item and another app's window")
+    #expect(!VMWindowFront.shows([], of: 4242), "closed or minimized, it is listed nowhere")
+  }
+
+  @Test("only the Atlas VM inside this Atlas is given the front, never another app under its identifier")
+  func onlyThisAtlasVM() {
+    let installed = URL(fileURLWithPath: "/Applications/Atlas.app/Contents/Library/Atlas VM.app", isDirectory: true)
+    let elsewhere = URL(fileURLWithPath: "/Users/someone/Downloads/Atlas VM.app", isDirectory: true)
+    let dotted = URL(fileURLWithPath: "/Applications/Utilities/../Atlas.app/Contents/Library/Atlas VM.app/")
+
+    #expect(VMWindowFront.isAtlasVM(at: installed, named: VMWindowFront.bundle, installed: installed))
+    #expect(VMWindowFront.isAtlasVM(at: dotted, named: VMWindowFront.bundle, installed: installed))
+    #expect(!VMWindowFront.isAtlasVM(at: elsewhere, named: VMWindowFront.bundle, installed: installed))
+    #expect(!VMWindowFront.isAtlasVM(at: installed, named: "com.example.other", installed: installed))
+    #expect(!VMWindowFront.isAtlasVM(at: nil, named: VMWindowFront.bundle, installed: installed))
   }
 }

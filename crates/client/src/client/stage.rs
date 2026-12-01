@@ -49,7 +49,7 @@ impl Client {
         source: &Path,
         generation: u64,
     ) -> Result<Value> {
-        self.reachable()?;
+        self.reach().await?;
         if !matches!(self.desktop().kind(), Kind::Vm(_)) {
             return Err(self.unreachable());
         }

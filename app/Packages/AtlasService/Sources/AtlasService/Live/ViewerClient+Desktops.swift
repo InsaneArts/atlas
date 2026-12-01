@@ -3,6 +3,19 @@ import Foundation
 /// Every desktop the service serves, and the one the app views: reading `desktops.json`, viewing another, and a VM's
 /// power.
 extension ViewerClient {
+  /// How long a VM's Start or Stop may take, in seconds: 240, past the service's own waits for the keeper, the
+  /// VM's boot and its session (180 s), and its keeper's lift after a start (20 s).
+  static let powerTimeout: TimeInterval = 240
+  /// How long showing a VM's maintenance window may take, in seconds: 90, past Atlas VM's answer to the window's
+  /// change.
+  static let showWindowTimeout: TimeInterval = 90
+  /// How long a Resume may take, in seconds: 60, past a VM keeper's patient look (10 s) and its guest's Resume (30 s).
+  static let resumeTimeout: TimeInterval = 60
+  /// What a VM's Start, Stop or window says when no reply came in time: never the helper's words.
+  static let vmLateReply = "The VM did not answer in time. Atlas may still be finishing; look again in a moment."
+  /// What a Resume says when no reply came in time, whichever desktop it was for.
+  static let resumeLate = "Resume did not finish in time. Look again in a moment."
+
   /// Reads `desktops.json`, and views from then on the desktop it says the service views.
   ///
   /// - Returns: Every desktop, in the settings' order, every missing field at its safe default.
@@ -66,6 +79,29 @@ extension ViewerClient {
       /// Whether it starts.
       let on: Bool
     }
-    _ = try await post("desktops/power", Body(desktop: desktop, on: on))
+    _ = try await post(
+      "desktops/power",
+      Body(desktop: desktop, on: on),
+      timeout: Self.powerTimeout,
+      late: Self.vmLateReply
+    )
+  }
+
+  /// Posts to `desktops/show-window`: the person shows the window of the maintenance open on the VM `desktop` names.
+  ///
+  /// - Parameter desktop: The VM's ID.
+  /// - Throws: ``ServiceError`` when the service refuses, as for a VM no longer open for maintenance.
+  public func showWindow(_ desktop: String) async throws {
+    /// The request: the VM.
+    struct Body: Encodable {
+      /// The VM's ID.
+      let desktop: String
+    }
+    _ = try await post(
+      "desktops/show-window",
+      Body(desktop: desktop),
+      timeout: Self.showWindowTimeout,
+      late: Self.vmLateReply
+    )
   }
 }

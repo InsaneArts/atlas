@@ -8,8 +8,8 @@ import Observation
 /// the command line too, which alone judges it. Once kept, the answer holds for
 /// ``AtlasUI/Motion/Duration/doneHold`` on the injected clock, or until Done, and the window closes; an allowed add
 /// holds nothing and closes at once, as a done mark would read as the VM made
-/// (``AtlasUI/ApprovalState/showsAnswer``). However the window closes, the front goes back first to the Atlas that
-/// keeps running (``FrontHandBack``). A way out while the person may still answer refuses; nothing here allows
+/// (``AtlasUI/ApprovalState/showsAnswer``). However the window closes, the front goes first to the Atlas that keeps
+/// running, or, for a maintenance allowed, to the Atlas VM that opens the VM's window (``FrontHandBack``). A way out while the person may still answer refuses; nothing here allows
 /// without the person's press. ``ApprovalPresenter`` decides what the window says.
 @Observable
 final class ApprovalController {
@@ -160,11 +160,19 @@ final class ApprovalController {
     links.close()
   }
 
-  /// Gives the front back to the Atlas that keeps running, once.
+  /// Gives the front away, once: to the Atlas VM whose window the person's answer opens, else back to the Atlas that
+  /// keeps running.
   private func handBack() {
     guard !handedBack else { return }
     handedBack = true
-    links.handBack()
+    links.handBack(opening)
+  }
+
+  /// The desktop ID of the VM whose window the person's answer opens: a maintenance they allowed, not its end. Its
+  /// window may open in the moment the front is given away, and Atlas there would cover it.
+  private var opening: String? {
+    guard phase == .answered(allowed: true), let request, request.kind == .maintain, !request.end else { return nil }
+    return request.vm
   }
 
   /// The request's time ran out before an answer: nothing changes, and the window offers Close alone.

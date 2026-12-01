@@ -551,3 +551,52 @@ async fn a_vms_power_stop_is_refused_during_maintenance_and_kept_until_atlas_vm_
     assert!(settled.sent(&change).is_none());
     assert!(pending(&client).is_empty(), "its claim cleared");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ending_a_maintenance_that_started_the_vm_asks_the_keeper_to_look_at_the_stop_its_boot_left()
+ {
+    let dir = tempdir();
+    let (client, keeper) = quiet_vm(dir.path());
+    keeper.runner.set_power("stopped");
+    let person = Person::default();
+    asked(&client, BEGIN, person.allowing()).await.unwrap();
+    let woken_while_on = keeper.asked_for("wake").len();
+
+    asked(&client, END, person.allowing()).await.unwrap();
+
+    assert_eq!(
+        woken_while_on, 0,
+        "nothing lifts while the maintenance holds"
+    );
+    let woken = keeper.asked_for("wake");
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert_eq!(woken[0]["started"], true);
+    let released = keeper.asked_for("release");
+    let asked = keeper.asked.lock().unwrap().clone();
+    let release_at = asked.iter().position(|asked| asked["op"] == "release");
+    let wake_at = asked.iter().position(|asked| asked["op"] == "wake");
+    assert!(!released.is_empty());
+    assert!(release_at < wake_at, "once the maintenance is let go");
+    assert!(maintenance(&client).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ending_a_maintenance_that_never_started_the_vm_still_asks_the_keeper_to_look() {
+    let dir = tempdir();
+    let (client, keeper) = quiet_vm(dir.path());
+    let person = Person::default();
+    asked(&client, BEGIN, person.allowing()).await.unwrap();
+    let woken_while_on = keeper.asked_for("wake").len();
+
+    asked(&client, END, person.allowing()).await.unwrap();
+
+    // The guest may have restarted itself meanwhile: the keeper lifts only
+    // when its boot changed.
+    assert_eq!(
+        woken_while_on, 0,
+        "nothing lifts while the maintenance holds"
+    );
+    let woken = keeper.asked_for("wake");
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert_eq!(woken[0]["started"], true);
+}

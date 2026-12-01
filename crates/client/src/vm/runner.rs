@@ -305,12 +305,16 @@ pub enum Power {
     Unknown,
 }
 
-/// Whether the VM's window is open, as its runner sees it: anything it
-/// says that this build does not know is unknown.
+/// Whether the VM's window is open, and whether the person can see it, as
+/// its runner sees it: anything it says that this build does not know is
+/// unknown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Window {
     Open,
+    /// Open, but the person cannot see it: minimized, behind other windows
+    /// or on another Space. It keeps its input.
+    Hidden,
     Closed,
     #[serde(other)]
     Unknown,
@@ -516,7 +520,7 @@ impl Runner {
         keep(record)?;
         let reply = reply(super::control::ask_within(
             &self.socket,
-            &operation.request(),
+            &titled(operation, record),
             within,
         )?)?;
         answers(&reply, operation)?;
@@ -561,9 +565,20 @@ fn change(
 ) -> Result<Reply> {
     record.sending(operation)?;
     keep(record)?;
-    let reply = ask(system, socket, operation)?;
+    let reply = reply(system.ask(socket, &titled(operation, record))?)?;
     answers(&reply, operation)?;
     Ok(reply)
+}
+
+/// The request line the change `operation` of the VM `record` keeps is sent
+/// as: a window it opens is titled with the VM's name, which is no part of
+/// the change, so neither its digest nor Atlas VM's record of it holds it.
+fn titled(operation: &Operation, record: &Record) -> Value {
+    let mut request = operation.request();
+    if matches!(operation, Operation::Window { input: true, .. }) {
+        request["title"] = json!(record.name);
+    }
+    request
 }
 
 /// Refuse `reply` when it is served for another change than `operation`.

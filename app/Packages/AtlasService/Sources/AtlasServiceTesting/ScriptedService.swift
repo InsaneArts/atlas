@@ -201,6 +201,16 @@ public final class ScriptedService: ViewerService {
     try await pause("power")
   }
 
+  /// Records showing a VM's window, as "show ID", unless held or failed.
+  ///
+  /// - Parameter desktop: The VM's ID.
+  /// - Throws: A ``ServiceError`` when the route fails.
+  @MainActor
+  public func showWindow(_ desktop: String) async throws {
+    log.append("show \(desktop)")
+    try await pause("show")
+  }
+
   /// Records viewing `desktop`, and marks it the one viewed in ``desktopList``, unless held or failed.
   ///
   /// - Parameter desktop: The desktop's ID.

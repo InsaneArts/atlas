@@ -694,6 +694,11 @@ async fn change(
     result
 }
 
+/// The most a loose build's own executable may be, copied for a request:
+/// its own file, not one an agent gave, and a debug build with its symbols
+/// is several times a release one.
+const MAX_EXECUTABLE: u64 = 1024 * 1024 * 1024;
+
 /// Write one request (its packet and, for a loose build, the executable that
 /// runs it) into `invocation`: the argv that runs it in the helper.
 fn stage_request(
@@ -712,7 +717,7 @@ fn stage_request(
         source
     } else {
         let executable = invocation.join("atlas");
-        atomic_write(&executable, &read_limited(&source, MAX_FILE)?, 0o700)?;
+        atomic_write(&executable, &read_limited(&source, MAX_EXECUTABLE)?, 0o700)?;
         allow_helper(&executable, helper, true)?;
         executable
     };

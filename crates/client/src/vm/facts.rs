@@ -142,7 +142,7 @@ pub(crate) fn facts(seen: &Seen<'_>) -> Value {
         "disk": disk(seen.word),
         "macos": macos(seen.system, seen.word),
         "maintenance": Kept::of(seen.record.and_then(|record| record.maintenance.clone()))
-            .said(seen.name),
+            .said_seeing(seen.name, seen.word.served().and_then(|state| state.window)),
         "atlas": seen.atlas,
         "adder": adder(seen.record),
         "setup": setup(seen.record),

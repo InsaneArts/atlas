@@ -6,12 +6,14 @@ import AtlasStatus
 extension AppContainer {
   /// Makes the signals at launch. Nothing asks for consent here: Settings asks when the person turns Notify me on, and
   /// the questions' signals when an account joins the list.
-  /// Clicking a notification opens the main window on Screen; its Recover recovers the helper.
+  /// Clicking a notification opens the main window on Screen; its Recover recovers the helper, and Resume lets agents
+  /// go on.
   func startSignals() {
     signals = AttentionSignals(
       notifier: .live(
         open: { [weak coordinator] in coordinator?.openViewer(place: .screen) },
         recover: { [weak self] in await self?.recoverFromNotification() },
+        resume: { [weak self] held in await self?.resumeHeld(held) },
         // On screen, not merely open: a minimised or covered main window says nothing.
         viewerShows: { [weak self] in self?.viewerOnScreen() ?? false },
         answer: { [weak self] id, answer in await self?.actions?.asks.answer(id, with: answer) },
@@ -105,6 +107,21 @@ extension AppContainer {
       tell: { [weak self] reason in self?.signals?.tell(reason) }
     )
     await recovery.run()
+  }
+
+  /// Agents are waiting's Resume: the panel's own Resume while agents are still held on the VM shown as the
+  /// notification said, its words naming that VM; otherwise nothing is resumed and the main window opens on Screen,
+  /// as a click on the notification does.
+  ///
+  /// - Parameter held: The hold the notification told, in its words.
+  func resumeHeld(_ held: String) async {
+    guard let panel else { return }
+    let overview = panel.status.overview
+    guard RecoveryNotice.resumes(overview, held: held) else {
+      coordinator.openViewer(place: .screen)
+      return
+    }
+    await panel.resumeAgent()
   }
 
   /// Shows or hides the Dock icon.

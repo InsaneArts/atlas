@@ -338,9 +338,7 @@ impl Client {
     pub fn reachable(&self) -> Result<()> {
         match self.desktop().kind() {
             Kind::User(_) => Ok(()),
-            Kind::Vm(_)
-                if self.admission() == Admission::Open && matches!(self.link, Link::Keeper(_)) =>
-            {
+            Kind::Vm(_) if self.admission() == Admission::Open && self.link.keeper().is_some() => {
                 Ok(())
             }
             Kind::Vm(_) => Err(match &self.link {
@@ -348,6 +346,38 @@ impl Client {
                 _ => self.unreachable(),
             }),
         }
+    }
+
+    /// [`Client::reachable`], a VM's keeper not reached when this client
+    /// was made looked for again first, as a polled read looks: one found is
+    /// kept for every later request.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::reachable`], saying why the look found no keeper.
+    pub async fn reach(&self) -> Result<()> {
+        self.reach_as(crate::link::Patience::Polled).await
+    }
+
+    /// [`Client::reach`] for the person's own action, such as their Start:
+    /// the keeper is given longer to answer, and looked for once more.
+    ///
+    /// # Errors
+    ///
+    /// As [`Client::reach`].
+    pub async fn reach_for_person(&self) -> Result<()> {
+        self.reach_as(crate::link::Patience::Person).await
+    }
+
+    async fn reach_as(&self, patience: crate::link::Patience) -> Result<()> {
+        if let Link::Unreachable(unreachable) = &self.link
+            && matches!(self.desktop().kind(), Kind::Vm(_))
+            && self.admission() == Admission::Open
+            && let Err(again) = unreachable.reached(patience).await
+        {
+            return Err(self.not_reached(again.why.as_deref()));
+        }
+        self.reachable()
     }
 
     /// Refuse a VM desktop before anything is read or sent, for what this

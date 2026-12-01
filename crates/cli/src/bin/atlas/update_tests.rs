@@ -102,6 +102,7 @@ async fn updates_and_handover_refuse_active_work_before_replacing_anything() {
                     version: None,
                     check: false,
                     retry_vms: false,
+                    vms: false,
                 },
                 None,
                 false,
@@ -597,4 +598,29 @@ fn a_failed_handover_still_has_each_keeper_handed_over_before_it_update_its_gues
         vms,
         vec![json!({"ok": true, "op": "update-guest", "state": "updating", "desktop": "work"})]
     );
+}
+
+#[test]
+fn an_update_of_vms_alone_fails_naming_each_vm_left_as_it_was_in_plain_words() {
+    let brought = vms_brought(vec![
+        json!({"ok": true, "desktop": "work", "state": "updating"}),
+        json!({"ok": true, "desktop": "home", "state": "owed", "why": "home is not running."}),
+    ]);
+    let left = vms_brought(vec![
+        json!({"ok": true, "desktop": "work", "state": "updated"}),
+        json!({"ok": true, "desktop": "test", "state": "refused", "why": "The copy failed.",
+            "next": "Run atlas update --retry-vms to try again."}),
+        json!({"ok": false, "desktop": "lab", "code": "busy",
+            "error": "lab is under maintenance, so its Atlas is not updated."}),
+    ]);
+
+    assert_eq!(brought["ok"], true, "{brought}");
+    assert!(brought.get("error").is_none());
+    assert_eq!(left["ok"], false, "{left}");
+    assert_eq!(
+        left["error"],
+        "Atlas in test was not updated: The copy failed. Atlas in lab was not updated: lab is \
+         under maintenance, so its Atlas is not updated."
+    );
+    assert!(!left["error"].as_str().unwrap().contains("atlas update"));
 }

@@ -52,10 +52,10 @@ struct DesktopRulesTests {
     #expect(
       VMPageRows.of(running) == [
         .power(.running, button: .stop(enabled: true)),
-        .maintenance(isOn: false, enabled: true),
+        .maintenance(isOn: false, enabled: true, window: nil),
         .disk(used: 28_000_000_000, size: 128_000_000_000),
         .macOS(version: "27.2.1", newer: "27.3"),
-        .atlas(.current, next: nil),
+        .atlas(.current, next: nil, update: nil),
         .remove,
       ]
     )
@@ -79,7 +79,7 @@ struct DesktopRulesTests {
     #expect(
       VMPageRows.of(same) == [
         .power(.stopped, button: .start(enabled: true)), .macOS(version: "27.3", newer: nil),
-        .atlas(.available, next: "Run atlas update."), .remove,
+        .atlas(.available, next: "Run atlas update.", update: true), .remove,
       ],
       "no maintenance while it can be neither opened nor ended, and no newer macOS when it is not newer"
     )
@@ -90,13 +90,32 @@ struct DesktopRulesTests {
     let on = vm(power: "running", standing: .idle, maintenance: "on", can: ["end", "remove"])
     #expect(
       VMPageRows.of(on).prefix(2) == [
-        .power(.running, button: .stop(enabled: false)), .maintenance(isOn: true, enabled: true),
+        .power(.running, button: .stop(enabled: false)), .maintenance(isOn: true, enabled: true, window: nil),
       ]
     )
     let ending = vm(power: "running", standing: .idle, maintenance: "ending", can: ["remove"])
-    #expect(VMPageRows.of(ending).contains(.maintenance(isOn: true, enabled: false)))
+    #expect(VMPageRows.of(ending).contains(.maintenance(isOn: true, enabled: false, window: nil)))
+    let closed = vm(
+      power: "running",
+      standing: .idle,
+      maintenance: "on",
+      can: ["end"],
+      facts: DesktopList.Facts(maintenanceWindow: "closed")
+    )
+    #expect(VMPageRows.of(closed).contains(.maintenance(isOn: true, enabled: true, window: "closed")))
     let stopping = vm(power: "stopping", standing: .idle, can: ["maintain", "remove"])
     #expect(VMPageRows.of(stopping).first == .power(.stopping, button: nil), "no button while it stops")
+  }
+
+  @Test("an update available offers Update, which waits while maintenance holds the VM")
+  func update() {
+    let older = DesktopList.Facts(atlas: "available", atlasNext: "End maintenance, then update.")
+    let free = vm(power: "running", standing: .idle, can: ["maintain"], facts: older)
+    #expect(VMPageRows.of(free).contains(.atlas(.available, next: older.atlasNext, update: true)))
+    let held = vm(power: "running", standing: .idle, maintenance: "on", can: ["end"], facts: older)
+    #expect(VMPageRows.of(held).contains(.atlas(.available, next: older.atlasNext, update: false)))
+    let current = vm(power: "running", standing: .idle, facts: DesktopList.Facts(atlas: "current"))
+    #expect(VMPageRows.of(current).contains(.atlas(.current, next: nil, update: nil)), "nothing to update")
   }
 
   @Test("the sound row is hidden for a desktop without sound")

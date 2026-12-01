@@ -7,7 +7,7 @@
 //! VM.
 use super::{Actor, Client, Pinned, Verified};
 use crate::{
-    link::{Keeper, Link},
+    link::{Keeper, Link, Patience},
     vm::{maintenance::Kept, proof::Observed},
 };
 use atlas_core::{
@@ -19,6 +19,7 @@ use atlas_core::{
 use atlas_session::compatibility::{Declared, MACHINE, PROTOCOL, Usable, judge};
 use serde_json::{Value, json};
 
+mod lift;
 mod recover;
 
 /// How long a status waits for the station's pending changes to be read.
@@ -94,30 +95,26 @@ impl Client {
     /// was not there looks again: a long-lived one, the viewer's, meets the
     /// keeper once it starts.
     async fn keeper(&self) -> Result<Keeper> {
-        let link = match (&self.link, &self.selected.desktop) {
-            (Link::Unreachable(unreachable), Chosen::Vm(config)) => {
-                let (selected, vm, timeout) = (
-                    self.selected.clone(),
-                    config.id.clone(),
-                    unreachable.timeout,
-                );
-                tokio::task::spawn_blocking(move || crate::link::probe(&selected, &vm, timeout))
-                    .await
-                    .map_err(|_| self.not_reached(None))?
-            }
-            (link, _) => link.clone(),
+        self.keeper_as(Patience::Polled).await
+    }
+
+    /// [`Client::keeper`], looked for as `patience` says when this client
+    /// has not reached it yet: one found is kept.
+    async fn keeper_as(&self, patience: Patience) -> Result<Keeper> {
+        let unreachable = match &self.link {
+            Link::Keeper(keeper) => return Ok(keeper.clone()),
+            Link::Unreachable(unreachable) => unreachable,
+            Link::Unix(_) | Link::Session(_) => return Err(self.unreachable()),
         };
-        match link {
-            Link::Keeper(keeper) => Ok(keeper),
-            Link::Unreachable(unreachable) => {
-                let refused = self.not_reached(unreachable.why.as_deref());
-                Err(match unreachable.why {
-                    Some(why) => refused.with("why", json!(why)),
-                    None => refused,
-                })
-            }
-            Link::Unix(_) | Link::Session(_) => Err(self.unreachable()),
-        }
+        let again = match unreachable.reached(patience).await {
+            Ok(keeper) => return Ok(keeper),
+            Err(again) => again,
+        };
+        let refused = self.not_reached(again.why.as_deref());
+        Err(match again.why {
+            Some(why) => refused.with("why", json!(why)),
+            None => refused,
+        })
     }
 
     /// What the person is told while an update is still handing this VM's
@@ -192,6 +189,25 @@ impl Client {
             .is_ok_and(|proved| proved.session.is_ok())
     }
 
+    /// Whether the VM's keeper says it holds a live session to its guest now:
+    /// its hello alone, nothing proved.
+    pub(crate) async fn keeper_live(&self) -> bool {
+        let Ok(keeper) = self.keeper().await else {
+            return false;
+        };
+        keeper
+            .one(&json!({"op": "hello"}))
+            .await
+            .is_ok_and(|hello| hello["live"] == true)
+    }
+
+    /// `failed`, a proof of the VM that failed, or the VM stopped when Atlas
+    /// VM says it is: not ready, with how it starts, never a connection that
+    /// failed.
+    async fn or_stopped(&self, failed: Error) -> Error {
+        crate::vm::start::stopped_now(self).await.unwrap_or(failed)
+    }
+
     /// A VM verified now for one of the commands this build runs on it (an
     /// agent's `run`, a job's start or stop): proved afresh in one
     /// generation of its keeper's session, its guest's own Stop clear, its
@@ -212,8 +228,14 @@ impl Client {
             return Err(held);
         }
         let keeper = self.keeper().await?;
-        let proved = self.verify_machine(&keeper).await?;
-        let machine = proved.session?;
+        let proved = match self.verify_machine(&keeper).await {
+            Ok(proved) => proved,
+            Err(failed) => return Err(self.or_stopped(failed).await),
+        };
+        let machine = match proved.session {
+            Ok(machine) => machine,
+            Err(failed) => return Err(self.or_stopped(failed).await),
+        };
         let status = &proved.observed.status;
         if let Some(held) = guest_held(&self.selected.name, status) {
             return Err(held);
@@ -265,8 +287,14 @@ impl Client {
             return Err(held);
         }
         let keeper = self.keeper().await?;
-        let proved = self.verify_machine(&keeper).await?;
-        let machine = proved.session?;
+        let proved = match self.verify_machine(&keeper).await {
+            Ok(proved) => proved,
+            Err(failed) => return Err(self.or_stopped(failed).await),
+        };
+        let machine = match proved.session {
+            Ok(machine) => machine,
+            Err(failed) => return Err(self.or_stopped(failed).await),
+        };
         let status = &proved.observed.status;
         admitted(status)?;
         if capture && !machine.capture {
@@ -307,8 +335,14 @@ impl Client {
     pub(crate) async fn reproved(&self, before: &Pinned) -> Result<()> {
         self.still_visible_since(before)?;
         let keeper = self.keeper().await?;
-        let proved = self.verify_machine(&keeper).await?;
-        let machine = proved.session?;
+        let proved = match self.verify_machine(&keeper).await {
+            Ok(proved) => proved,
+            Err(failed) => return Err(self.or_stopped(failed).await),
+        };
+        let machine = match proved.session {
+            Ok(machine) => machine,
+            Err(failed) => return Err(self.or_stopped(failed).await),
+        };
         let fence = proved.observed.runner.fence();
         let same = machine.epoch == before.epoch
             && proved.observed.generation == before.generation
@@ -496,20 +530,38 @@ impl Client {
         if !matches!(self.desktop().kind(), atlas_core::desktop::Kind::Vm(_)) {
             return Error::stopped();
         }
-        Error::new(
-            Code::Stopped,
+        let name = &self.selected.name;
+        // An update's own Stop is said as the update's, never as the person's.
+        let updated = self.controller.stop_revision().is_ok_and(|revision| {
+            revision.is_some_and(|revision| revision.why() == atlas_control::StopWhy::Update)
+        });
+        let why = if updated && self.update_under_way() {
+            format!("Atlas in {name} is being updated; agents wait until it is done.")
+        } else if updated {
+            format!("Atlas in {name} was updated, so agents wait until the person resumes them.")
+        } else {
             format!(
-                "The person stopped agents on {}. Ask them before doing anything more there.",
-                self.selected.name
-            ),
-        )
+                "The person stopped agents on {name}. Ask them before doing anything more there."
+            )
+        };
+        Error::new(Code::Stopped, why)
+    }
+
+    /// Whether an update of this VM's Atlas its keeper owns is still under
+    /// way, as its station keeps it: never for Second Login.
+    fn update_under_way(&self) -> bool {
+        let (Chosen::Vm(config), Some(lifecycle)) = (&self.selected.desktop, &self.lifecycle)
+        else {
+            return false;
+        };
+        crate::vm::handover::update_under_way(lifecycle, &config.id)
     }
 
     /// Tell the VM's guest it may forget what `changes` came to, the
     /// station's claims on them cleared: best effort, as its keeper settles
     /// them by itself once it sees them unclaimed.
     pub(super) async fn settle_guest(&self, changes: &[Token]) {
-        if let Link::Keeper(keeper) = &self.link {
+        if let Some(keeper) = self.link.keeper() {
             let _ = keeper
                 .one(&json!({"op": "settle", "changes": changes}))
                 .await;
@@ -524,7 +576,12 @@ impl Client {
         // whether or not its keeper answers, and an update still handing it
         // over, are said on every path, the keeper's own failure kept.
         let maintenance = self.maintenance();
-        let said = maintenance.said(&self.selected.name);
+        // Said with its window, once one is open: whether the person sees it.
+        let window = match maintenance {
+            Kept::On(_) => crate::vm::start::window_now(self).await,
+            Kept::None | Kept::Ending(_) | Kept::Unreadable => None,
+        };
+        let said = maintenance.said_seeing(&self.selected.name, window);
         let handing = |error| handing_over(error, self.handover_unfinished(), &said);
         // A VM still being added answers nothing but the person's Stop, and
         // once set up, its Resume.
@@ -558,7 +615,14 @@ impl Client {
             (None, false) => crate::vm::start::stopped_now(self).await,
         };
         let session = match &stopped {
-            Some(stopped) => Err(Error::new(stopped.code, stopped.error.clone())),
+            // Said whole, with how it starts, where doctor and the readiness say it.
+            Some(stopped) => Err(Error::new(
+                stopped.code,
+                match stopped.details.get("next").and_then(Value::as_str) {
+                    Some(next) => format!("{} {next}", stopped.error),
+                    None => stopped.error.clone(),
+                },
+            )),
             None => session,
         };
         let guest = match (&observed, &stopped) {
@@ -812,7 +876,7 @@ impl Client {
     /// Tell the keeper the person's Resume, with its `capability` and the
     /// Stop noted here as read now: what it came to.
     async fn resume_told(&self, capability: &str) -> Result<Value> {
-        let keeper = self.keeper().await?;
+        let keeper = self.keeper_as(Patience::Person).await?;
         let revision = self.controller.stop_revision()?;
         let told = keeper
             .one(&json!({"op": "resume", "capability": capability, "revision": revision}))
@@ -1093,7 +1157,7 @@ impl Rule {
                 Err(crate::capability::vm_input_held(guest).error)
             }
             Self::Allowed => Ok(()),
-            Self::Clear => match station_held(name, &status["station"]["stop"]) {
+            Self::Clear => match station_held(name, status) {
                 Some(why) => Err(why),
                 None => guest_held(name, guest).map_or(Ok(()), |held| Err(held.error)),
             },
@@ -1164,12 +1228,20 @@ fn kept(name: &str, status: &Value) -> std::result::Result<(), String> {
     Ok(())
 }
 
-/// Why the Stop this Mac keeps for the VM `name`, as its status says it,
-/// `stop`, holds agents: none when it is clear, and unknown is never clear.
-fn station_held(name: &str, stop: &Value) -> Option<String> {
+/// Why the Stop this Mac keeps for the VM `name`, as its `status` says it,
+/// holds agents: none when it is clear, and unknown is never clear.
+fn station_held(name: &str, status: &Value) -> Option<String> {
     let resume = "until the person resumes them from the Atlas menu bar";
+    let stop = &status["station"]["stop"];
     match (stop["state"].as_str(), stop["why"].as_str()) {
         (Some("clear"), _) => None,
+        (Some("stopped"), Some("update"))
+            if crate::vm::update::under_way(&status["keeper"]["update"]) =>
+        {
+            Some(format!(
+                "Atlas in {name} is being updated; agents wait until it is done."
+            ))
+        }
         (Some("stopped"), Some("update")) => Some(format!(
             "An update of Atlas stopped agents on {name}; they wait {resume}."
         )),
@@ -1294,10 +1366,18 @@ fn declared_of(status: &Value) -> Declared {
 /// status read through its keeper, or its keeper's hello alone as
 /// `{"keeper": hello}`.
 pub(crate) fn guest_update(name: &str, status: &Value) -> Value {
-    crate::vm::update::with_owner(
+    let mut said = crate::vm::update::with_owner(
         crate::vm::update::said(name, &update_facts(status)),
         &status["keeper"]["update"],
-    )
+    );
+    // No update is made while the person's maintenance is kept.
+    let maintained = status["station"]["maintenance"]["state"]
+        .as_str()
+        .is_some_and(|state| state != "none");
+    if maintained && said["state"] == "available" {
+        said["next"] = json!("End maintenance, then update.");
+    }
+    said
 }
 
 fn update_facts(status: &Value) -> crate::vm::update::Facts {

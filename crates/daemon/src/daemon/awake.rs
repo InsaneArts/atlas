@@ -1,9 +1,10 @@
 //! A machine desktop's display, kept awake and woken. Its screen is its
 //! own and is seen only through pictures: asleep, it draws nothing, a
 //! picture of it is black, and nothing an agent does there wakes it. So
-//! its daemon holds it awake for as long as it runs, wakes it as it starts
-//! serving, and wakes it before a picture, which is refused, never taken
-//! black, when it stays asleep.
+//! its daemon holds it awake for as long as it runs, sets its own
+//! account's screen saver never to start by itself as it starts serving,
+//! wakes it then, and wakes it before a picture, which is refused, never
+//! taken black, when it stays asleep.
 //!
 //! Never for the hidden login: its display is the person's Mac's own, and
 //! theirs to let sleep.
@@ -31,17 +32,23 @@ pub(super) struct Display {
     pub(super) wake: fn() -> bool,
     /// Hold it awake for the rest of this process: whether it is held.
     pub(super) hold: fn() -> bool,
+    /// Set this account's screen saver never to start by itself, as this
+    /// process may without root: whether it was set. A guest set up before
+    /// its setup did so gets it this way.
+    pub(super) settle: fn() -> bool,
     /// How long it is waited for once told to wake.
     pub(super) waking: Duration,
 }
 
 impl Display {
     /// The person's Mac's own, as the hidden login has it: never read as
-    /// asleep, never woken and never held awake.
+    /// asleep, never woken, never held awake and its settings never
+    /// touched.
     pub(super) const PERSONS: Self = Self {
         asleep: || false,
         wake: || false,
         hold: || false,
+        settle: || false,
         waking: Duration::ZERO,
     };
 
@@ -50,15 +57,18 @@ impl Display {
         asleep: atlas_native::native::power::display_asleep,
         wake: atlas_native::native::power::declare_user_activity,
         hold: atlas_native::native::power::keep_awake,
+        settle: crate::machine::setup::own_screen_saver_never,
         waking: WAKING,
     };
 
-    /// Hold it awake from now, and wake it: what a machine's daemon does as
-    /// it starts serving, whatever the guest's own settings say.
+    /// Hold it awake from now, set its account's screen saver never to
+    /// start, and wake it: what a machine's daemon does as it starts
+    /// serving, whatever the guest's own settings say. Safe to repeat.
     pub(super) fn keep(self) {
         // Best effort, each alone: a picture wakes it again, and says so
         // when it cannot.
         let _ = (self.hold)();
+        let _ = (self.settle)();
         let _ = (self.wake)();
     }
 

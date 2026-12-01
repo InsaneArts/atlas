@@ -682,3 +682,46 @@ fn an_update_never_tried_in_the_guest_is_brought_again_by_a_plain_update_and_a_r
     assert_eq!(station.stop_why(), None);
     assert_eq!(keeper.updates_asked(), 0);
 }
+
+#[test]
+fn a_vm_that_cannot_say_what_it_runs_is_owed_its_update_and_never_stopped_for_it_now() {
+    let station = Station::new();
+    let stopped = Keeper::of_guest(&older());
+    {
+        let mut hello = stopped.hello.lock().unwrap();
+        hello["live"] = json!(false);
+        hello["guest"] = Value::Null;
+    }
+    let mut unloaded = Keeper::of_guest(&older());
+    unloaded.loaded = false;
+
+    let said: Vec<Value> = [stopped, unloaded]
+        .into_iter()
+        .map(|keeper| {
+            let keeper = Arc::new(keeper);
+            let brought = station
+                .held(&keeper, false)
+                .unwrap()
+                .brought(&station.lifecycle(), (false, false), Duration::ZERO)
+                .unwrap();
+            assert_eq!(keeper.updates_asked(), 0);
+            brought[0].clone()
+        })
+        .collect();
+
+    for owed in &said {
+        assert_eq!(owed["state"], "owed", "{owed}");
+        assert!(
+            owed["why"]
+                .as_str()
+                .unwrap()
+                .ends_with("its Atlas is updated when it next starts."),
+            "{owed}"
+        );
+    }
+    assert!(
+        station.station().join("guest-update-owed").exists(),
+        "kept for its keeper"
+    );
+    assert_eq!(station.stop_why(), None, "nothing stopped now");
+}

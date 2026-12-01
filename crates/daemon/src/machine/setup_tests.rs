@@ -517,3 +517,51 @@ fn a_guest_with_no_such_account_still_never_sleeps() {
     assert_eq!(set["awake"], json!({"power": true, "screenSaver": false}));
     assert_eq!(*fake.settings.lock().unwrap(), ["never sleep"]);
 }
+
+#[test]
+fn the_installers_start_sets_never_sleep_only_on_a_vm_never_on_a_mac_of_its_own_or_one_it_cannot_tell()
+ {
+    let fake = Fake::default();
+
+    let vm = on_a_vm(Some(true), || fake.never_sleep());
+    let mac = on_a_vm(Some(false), || fake.never_sleep());
+    let untold = on_a_vm(None, || fake.never_sleep());
+
+    assert_eq!(vm, Some(true));
+    assert_eq!((mac, untold), (None, None));
+    assert_eq!(*fake.settings.lock().unwrap(), ["never sleep"]);
+}
+
+#[test]
+fn every_setup_phase_is_refused_on_a_mac_of_its_own_or_one_that_cannot_say_it_is_a_vm() {
+    assert!(in_a_vm(Some(true)).is_ok());
+    for in_vm in [Some(false), None] {
+        let refused = in_a_vm(in_vm).unwrap_err();
+        assert_eq!(refused.code, Code::Identity, "{in_vm:?}");
+        assert!(refused.error.contains("inside a VM alone"), "{refused:?}");
+    }
+}
+
+#[test]
+fn a_guests_daemon_writes_the_setups_own_screen_saver_setting_as_its_account_without_root() {
+    let command = system::screen_saver_never();
+
+    assert_eq!(command.get_program(), "/usr/bin/defaults");
+    assert_eq!(
+        command.get_args().collect::<Vec<_>>(),
+        [
+            "-currentHost",
+            "write",
+            "com.apple.screensaver",
+            "idleTime",
+            "-int",
+            "0"
+        ],
+        "an idle time of zero, never, written again the same each time"
+    );
+    assert_eq!(
+        command.get_envs().count(),
+        0,
+        "its own home and account, as it runs"
+    );
+}

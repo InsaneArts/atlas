@@ -425,21 +425,36 @@ async fn a_client_change_asking_the_guest_to_update_is_refused_unsent() {
     assert!(client.controller.pending().unwrap().is_empty());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_client_that_hangs_up_before_its_final_reply_has_its_changes_lane_cancelled() {
-    let serving = serving(true).await;
+/// Ask the keeper for `change`, a command that runs `echo`, while the guest
+/// holds its reply, on a connection of its own: the connection, once the
+/// guest has taken it.
+async fn asked_while_held(serving: &Serving, change: &Token) -> UnixStream {
     serving.fixture.guest.proving();
-    let guest = serving.fixture.guest.standin.clone();
-    guest.holding.store(true, SeqCst);
-    let change = Token::new();
+    serving.fixture.guest.standin.holding.store(true, SeqCst);
     let request = json!({"op": "change", "lane": "change", "change": change,
-        "generation": live(&serving),
+        "generation": live(serving),
         "request": {"op": "run", "argv": ["/bin/echo", "hi"], "change": change}});
     let mut stream = UnixStream::connect(&serving.socket).await.unwrap();
     let mut line = serde_json::to_vec(&request).unwrap();
     line.push(b'\n');
     stream.write_all(&line).await.unwrap();
-    until("asked for", || record(&serving, &change).is_some()).await;
+    until("asked for", || record(serving, change).is_some()).await;
+    stream
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_hangs_up_before_its_final_reply_has_its_changes_lane_cancelled() {
+    let serving = serving(true).await;
+    // Claimed as a command claims its change before asking it, so the
+    // guest keeps what it came to until the claim goes.
+    let change = Token::new();
+    let _claim = serving
+        .fixture
+        .keeper
+        .stop
+        .quarantine_by(change.as_str(), Executor::Guest)
+        .unwrap();
+    let stream = asked_while_held(&serving, &change).await;
 
     drop(stream);
 
@@ -451,6 +466,30 @@ async fn a_client_that_hangs_up_before_its_final_reply_has_its_changes_lane_canc
         record(&serving, &change).flatten().unwrap()["code"],
         "cancelled"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_change_whose_claim_goes_is_settled_and_forgotten_by_the_guest() {
+    let serving = serving(true).await;
+    let stop = serving.fixture.keeper.stop.clone();
+    let change = Token::new();
+    let claim = stop
+        .quarantine_by(change.as_str(), Executor::Guest)
+        .unwrap();
+    let stream = asked_while_held(&serving, &change).await;
+    drop(stream);
+    until("its lane cancelled", || {
+        record(&serving, &change).flatten().is_some()
+    })
+    .await;
+
+    stop.clear_if(&claim).unwrap();
+
+    // With no claim left, what it came to is settled at the keeper's next
+    // look and the guest forgets it: a look after that finds nothing, as one
+    // found nothing when no claim was ever made.
+    until("settled", || settled(&serving).contains(&change)).await;
+    assert_eq!(record(&serving, &change), None);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

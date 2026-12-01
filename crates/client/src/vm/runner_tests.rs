@@ -205,6 +205,7 @@ fn a_state_says_its_window_and_one_this_build_does_not_know_is_unknown() {
     };
 
     assert_eq!(window(json!("open")), Some(Window::Open));
+    assert_eq!(window(json!("hidden")), Some(Window::Hidden));
     assert_eq!(window(json!("closed")), Some(Window::Closed));
     assert_eq!(window(json!("minimized")), Some(Window::Unknown));
     assert_eq!(window(json!(null)), None);
@@ -252,6 +253,41 @@ fn a_change_is_kept_in_the_record_before_it_is_sent() {
     let kept = lifecycle.record(&record.id).unwrap().unwrap();
     assert_eq!(kept.sent(&change).unwrap().op, "create");
     assert_eq!(fake.asked.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_window_it_opens_is_titled_with_the_vms_name_which_is_no_part_of_the_change() {
+    let (home_folder, vms) = home();
+    let fake = Fake::new();
+    let (lifecycle, mut record) = record(home_folder.path());
+    let (on, off) = (Token::new(), Token::new());
+    let window = |change: &Token, input| Operation::Window {
+        change: change.clone(),
+        input,
+        setup: false,
+    };
+
+    for operation in [window(&on, true), window(&off, false)] {
+        *fake.reply.lock().unwrap() =
+            Some(json!({"ok": true, "change": operation.change(), "pending": true}));
+        super::change(
+            &fake,
+            &socket(&vms, &desktop()),
+            &mut record,
+            |record| lifecycle.keep_record(record),
+            &operation,
+        )
+        .unwrap();
+    }
+
+    let asked = fake.asked.lock().unwrap().clone();
+    assert_eq!(asked[0]["title"], "work");
+    assert_eq!(asked[1].get("title"), None, "a window-off opens nothing");
+    assert_eq!(
+        record.sent(&on).unwrap().request,
+        window(&on, true).digest(),
+        "kept as the change it is, whatever the VM is called"
+    );
 }
 
 #[test]

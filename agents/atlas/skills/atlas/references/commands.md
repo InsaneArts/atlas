@@ -1966,6 +1966,9 @@ Options:
       --retry-vms
           Try again to bring a VM's Atlas to this build when that failed before
 
+      --vms
+          Only bring each VM's Atlas to this Mac's build: nothing is checked for or installed on this Mac
+
   -h, --help
           Print help (see a summary with '-h')
 
@@ -2092,7 +2095,7 @@ Commands:
   add       Add a desktop, once you allow it in Atlas.app. Asked again, an add cut short goes on from where it got
   remove    Remove a VM desktop, once you allow it in Atlas.app: the VM, its settings entry and what Atlas kept of it. Asked again, a removal cut short goes on from where it got
   list      Every desktop, by kind: a VM's power, whether Atlas reaches it, and whether it is still being added
-  start     Start a VM, as a command that needs it running does: never while it is being removed, handed to a new build or under maintenance
+  start     Start a VM, as a command that needs it running does: never while it is being removed, handed to a new build or under maintenance, nor while you stopped agents there (start it from Atlas.app then)
   maintain  Open a VM's window for your own maintenance, once you allow it in Atlas.app: it takes your keyboard and mouse, and agents wait until you end it with --end
   help      Print this message or the help of the given subcommand(s)
 
@@ -2210,7 +2213,7 @@ Global options:
 ## atlas desktop start
 
 ```text
-Start a VM, as a command that needs it running does: never while it is being removed, handed to a new build or under maintenance
+Start a VM, as a command that needs it running does: never while it is being removed, handed to a new build or under maintenance, nor while you stopped agents there (start it from Atlas.app then)
 
 Usage: atlas desktop start [OPTIONS] <NAME>
 

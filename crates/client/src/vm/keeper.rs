@@ -42,6 +42,7 @@ mod change;
 mod clients;
 mod held;
 mod lanes;
+mod lift;
 mod mirrors;
 mod observe;
 mod picture;
@@ -58,7 +59,7 @@ use program::Program;
 pub(crate) use stage::deadline as stage_deadline;
 pub(crate) use update::{
     CAPABILITY as UPDATE_GUEST, failed_for as update_failed_for, installing as update_installing,
-    unsettled as update_unsettled,
+    owe as owe_update, under_way as update_under_way, unsettled as update_unsettled,
 };
 
 use super::{
@@ -301,6 +302,8 @@ async fn started(
         lanes: lanes::Lanes::default(),
         owner: tokio::sync::Mutex::default(),
         owner_waking: tokio::sync::Notify::new(),
+        dialling: tokio::sync::Notify::new(),
+        lifting: lift::Lifting::default(),
         update_writes: Arc::default(),
         mirrors: mirrors::Mirrors::new(Arc::new(super::mirrors::Account::default())),
     });
@@ -496,6 +499,12 @@ struct Keeper {
     owner: tokio::sync::Mutex<update::Owner>,
     /// Told when a client begins an update, so it is carried on at once.
     owner_waking: tokio::sync::Notify,
+    /// Told once Atlas VM says the VM runs, so a session lost is dialled
+    /// again at once rather than after its wait.
+    dialling: tokio::sync::Notify,
+    /// Its own lift of its guest's lost Stop after Atlas VM started the VM
+    /// ([`lift`]).
+    lifting: lift::Lifting,
     /// Held through each write of the update's record, to its end: one
     /// at a time, and none of a generation that ended after the next's.
     update_writes: Arc<update::Writes>,
@@ -622,7 +631,7 @@ impl Keeper {
                     self.unlive(why);
                     // Never dialled again until what it was judged on changes.
                     loop {
-                        tokio::time::sleep(backoff).await;
+                        self.waited(backoff).await;
                         backoff = (backoff * 2).min(MOST);
                         if self.reach.facts().await.as_ref() != Some(&facts) {
                             break;
@@ -631,9 +640,26 @@ impl Keeper {
                     continue;
                 }
             };
-            tokio::time::sleep(wait).await;
-            backoff = (wait * 2).min(MOST);
+            backoff = if self.waited(wait).await {
+                FIRST
+            } else {
+                (wait * 2).min(MOST)
+            };
         }
+    }
+
+    /// Wait `wait` before dialling again, or less once Atlas VM says the VM
+    /// runs: whether that cut it short.
+    async fn waited(&self, wait: Duration) -> bool {
+        tokio::select! {
+            () = tokio::time::sleep(wait) => false,
+            () = self.dialling.notified() => true,
+        }
+    }
+
+    /// Dial again at once, as Atlas VM says the VM runs now.
+    pub(super) fn wake(&self) {
+        self.dialling.notify_one();
     }
 
     /// How long a picture's client is given to take each chunk the guest
@@ -646,6 +672,12 @@ impl Keeper {
         let mut state = self.shared.state();
         state.session = None;
         state.why = Some(why);
+        // Its Stop and work are said only by a live session; what it runs
+        // stays as it last said until it is heard again.
+        if let Some(report) = state.report.as_mut().and_then(Value::as_object_mut) {
+            report.remove("stop");
+            report.remove("work");
+        }
     }
 
     /// One generation: paired first if need be, then opened and held until
@@ -715,10 +747,12 @@ impl Keeper {
             let reported = async {
                 let report = report(&session).await;
                 self.shared.state().report = Some(report);
+                self.owed_update(&session).await;
                 tokio::join!(
                     self.reconciled(&session),
                     self.recovering(&session),
-                    self.updating(&session)
+                    self.updating(&session),
+                    self.lifts(&session)
                 );
             };
             // Mirrors never wait for the guest's report.
@@ -822,6 +856,8 @@ impl Keeper {
             "mirrors": self.mirrors.said(&self.name),
             "instance": self.instance,
             "program": self.program.said(),
+            "lifting": self.lifting.asked(),
+            "booted": self.lifting.booted(),
         })
     }
 
@@ -941,7 +977,8 @@ async fn reported(session: &Session) -> Value {
                 Value::Null
             };
             json!({"stop": hello["stop"], "work": hello["work"],
-                "build": said("build"), "version": said("version"), "system": system})
+                "build": said("build"), "version": said("version"), "system": system,
+                "boot": hello["machine"]["boot"]})
         })
 }
 

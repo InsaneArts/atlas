@@ -18,6 +18,22 @@ struct AttentionSignalsTests {
     return status
   }
 
+  @Test("agents waiting on a VM are told once the hold lasts, and the notification goes once it clears")
+  func agentsWaitAreToldAndWithdrawn() {
+    let log = SignalLog()
+    log.notify = true
+    var signals = log.signals
+    var held = reading(.stopped, .stopped)
+    held.overview.vm = .held
+    held.overview.reason = "work lost its connection to this Mac, so agents wait until you resume them."
+    let idle = reading(.observing, .idle)
+    for status in [idle, idle, held, held] { signals.read(status) }
+    #expect(log.posted == [.agentsWait(held.overview.reason ?? "")])
+    let before = log.withdrawnAgentsWait
+    signals.read(idle)
+    #expect(log.withdrawnAgentsWait == before + 1, "the Resume it carried would act on what is over")
+  }
+
   @Test("the first successful reading withdraws notifications that became stale before relaunch")
   func theFirstReadingReconcilesDeliveredNotifications() {
     let log = SignalLog()

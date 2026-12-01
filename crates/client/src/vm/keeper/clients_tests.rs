@@ -1633,7 +1633,7 @@ async fn a_vm_set_up_reads_as_stopped_waiting_for_the_persons_resume() {
     assert_eq!(status["notReady"], resume, "{status}");
     assert_eq!(
         doctor.vm,
-        Some(VmMode::Stopped),
+        Some(VmMode::Stopped(Some("setup".to_owned()))),
         "the menu bar offers its Resume"
     );
     assert_eq!(shown["mode"], "stopped", "{shown}");

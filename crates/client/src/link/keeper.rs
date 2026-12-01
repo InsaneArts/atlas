@@ -642,17 +642,71 @@ fn shared_look(
         })
         .map_or_else(
             || {
-                Link::Unreachable(Unreachable {
-                    selected: Arc::new(selected.clone()),
+                Link::Unreachable(Unreachable::new(
+                    Arc::new(selected.clone()),
                     timeout,
-                    why: Some(format!(
-                        "{}'s session keeper is not answering yet",
-                        selected.name
-                    )),
-                })
+                    Some(not_answering(&selected.name)),
+                ))
             },
             |link| link.with_timeout(timeout),
         )
+}
+
+/// How patiently a VM's keeper is looked for: as a polled read looks, or for
+/// the person's own action, such as their Start or Resume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Patience {
+    /// One look shared with every other caller, its hello given [`HELLO`].
+    Polled,
+    /// A look of its own, its hello given [`HELLO_PERSON`], and one more
+    /// within that when the first finds none.
+    Person,
+}
+
+/// How long the keeper has to answer its hello when the person's own action
+/// needs it, both looks included.
+const HELLO_PERSON: Duration = Duration::from_secs(10);
+/// How long a person's second look waits after the first found no keeper.
+const LOOK_AGAIN: Duration = Duration::from_millis(500);
+
+/// The link to `selected`'s VM `vm`, looked for as `patience` says.
+pub(crate) fn look_again(
+    selected: &Selected,
+    vm: &DesktopId,
+    timeout: Duration,
+    patience: Patience,
+) -> Link {
+    match patience {
+        Patience::Polled => probe(selected, vm, timeout),
+        Patience::Person => patiently(selected, vm, timeout, looked_within),
+    }
+}
+
+/// The link to `selected`'s VM `vm` for the person's own action: a look
+/// whose hello has [`HELLO_PERSON`], and when it finds no keeper, one more
+/// a moment later with what is left of that.
+fn patiently(
+    selected: &Selected,
+    vm: &DesktopId,
+    timeout: Duration,
+    look: fn(&Selected, &DesktopId, Duration, Duration) -> Link,
+) -> Link {
+    let until = Instant::now() + HELLO_PERSON;
+    let first = look(selected, vm, timeout, HELLO_PERSON);
+    if matches!(first, Link::Keeper(_)) {
+        return first;
+    }
+    std::thread::sleep(LOOK_AGAIN);
+    let left = until.saturating_duration_since(Instant::now());
+    if left < LOOK_AGAIN {
+        return first;
+    }
+    look(selected, vm, timeout, left)
+}
+
+/// What a keeper that is there but has not answered yet is said to be.
+fn not_answering(name: &str) -> String {
+    format!("{name}'s session keeper is not answering yet")
 }
 
 /// Why the keeper of `name`, whose station folder is `folder`, does not
@@ -664,17 +718,33 @@ fn not_running(name: &str, folder: &Path) -> String {
     )
 }
 
+/// Why the keeper of `name` was not reached when its hello failed with
+/// `error`: `not_running` only when nothing took the connection, not
+/// answering yet when it was too slow, and the failure itself otherwise.
+fn unanswered(name: &str, not_running: String, error: &Error) -> String {
+    let kind = error
+        .source
+        .as_deref()
+        .and_then(|source| source.downcast_ref::<std::io::Error>())
+        .map(std::io::Error::kind);
+    match kind {
+        Some(std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound) => not_running,
+        Some(std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock) => not_answering(name),
+        _ => error.error.trim_end_matches('.').to_owned(),
+    }
+}
+
 /// One look at `selected`'s VM `vm`'s keeper. It waits on the keeper and
 /// launchd briefly.
 fn looked(selected: &Selected, vm: &DesktopId, timeout: Duration) -> Link {
+    looked_within(selected, vm, timeout, HELLO)
+}
+
+/// [`looked`], the keeper's hello given `hello`.
+fn looked_within(selected: &Selected, vm: &DesktopId, timeout: Duration, hello: Duration) -> Link {
     let selected = Arc::new(selected.clone());
-    let unreachable = |why: String| {
-        Link::Unreachable(Unreachable {
-            selected: selected.clone(),
-            timeout,
-            why: Some(why),
-        })
-    };
+    let unreachable =
+        |why: String| Link::Unreachable(Unreachable::new(selected.clone(), timeout, Some(why)));
     let Ok(station) = Station::own() else {
         return unreachable(format!("{}'s session keeper is not running", selected.name));
     };
@@ -693,9 +763,12 @@ fn looked(selected: &Selected, vm: &DesktopId, timeout: Duration) -> Link {
         timeout,
         Arc::new(Launchd),
     );
-    let hello = match keeper.exchange(&json!({"op": "hello"}), HELLO) {
-        Ok(mut answer) => answer.pop().unwrap_or_default(),
-        Err(error) => return unreachable(format!("{not_running}: {}", error.error)),
+    let hello = match keeper.exchange(&json!({"op": "hello"}), hello) {
+        Ok(mut answer) => match answer.pop() {
+            Some(hello) => hello,
+            None => return unreachable(not_answering(&selected.name)),
+        },
+        Err(error) => return unreachable(unanswered(&selected.name, not_running, &error)),
     };
     if let Some(refused) = spoken(&hello, &selected.name) {
         return unreachable(refused.error);

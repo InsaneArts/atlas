@@ -1045,12 +1045,16 @@ pub(super) struct Update {
     #[arg(long)]
     pub(super) version: Option<String>,
     /// Only say whether a newer release is out; install nothing.
-    #[arg(long, conflicts_with_all = ["allow_unnotarized", "force", "retry_vms"])]
+    #[arg(long, conflicts_with_all = ["allow_unnotarized", "force", "retry_vms", "vms"])]
     pub(super) check: bool,
     /// Try again to bring a VM's Atlas to this build when that failed
     /// before.
     #[arg(long)]
     pub(super) retry_vms: bool,
+    /// Only bring each VM's Atlas to this Mac's build: nothing is checked
+    /// for or installed on this Mac.
+    #[arg(long, conflicts_with_all = ["allow_unnotarized", "force", "version"])]
+    pub(super) vms: bool,
 }
 
 #[derive(clap::Args)]
@@ -1618,7 +1622,8 @@ pub(super) enum Desktop {
     /// whether it is still being added.
     List,
     /// Start a VM, as a command that needs it running does: never while it
-    /// is being removed, handed to a new build or under maintenance.
+    /// is being removed, handed to a new build or under maintenance, nor
+    /// while you stopped agents there (start it from Atlas.app then).
     Start {
         /// The VM's name, as atlas desktop list shows it.
         name: String,

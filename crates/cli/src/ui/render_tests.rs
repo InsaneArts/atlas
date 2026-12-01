@@ -1756,6 +1756,74 @@ fn a_vms_maintenance_says_whether_its_window_takes_your_input_and_how_it_ends() 
 }
 
 #[test]
+fn an_update_of_each_vm_says_updated_only_for_one_it_updated_and_why_for_the_rest() {
+    let said = |vm: Value| {
+        show(
+            View::Update,
+            json!({"ok": true, "updated": false, "vmsOnly": true, "vms": [vm]}),
+        )
+        .out
+    };
+
+    assert_eq!(
+        said(json!({"ok": true, "desktop": "work", "state": "updated"})),
+        "✓ work's Atlas is updated."
+    );
+    assert_eq!(
+        said(json!({"ok": true, "desktop": "work", "state": "current"})),
+        "✓ work's Atlas is already on this Mac's build."
+    );
+    assert_eq!(
+        said(json!({"ok": true, "desktop": "work", "state": "updating"})),
+        "– work's Atlas is being updated."
+    );
+    assert_eq!(
+        said(json!({"ok": true, "desktop": "work", "state": "owed",
+            "why": "work is not running; its Atlas is updated when it next starts."})),
+        "! work's Atlas was not updated.\n  work is not running; its Atlas is updated when it \
+         next starts."
+    );
+    assert_eq!(
+        said(json!({"ok": true, "desktop": "work", "state": "refused",
+            "why": "The update did not finish."})),
+        "! work's Atlas was not updated.\n  The update did not finish."
+    );
+    assert_eq!(
+        said(json!({"ok": false, "desktop": "work", "error": "work is busy."})),
+        "! work's Atlas was not updated.\n  work is busy."
+    );
+    for state in ["newer", "unknown", "available"] {
+        let out = said(json!({"ok": true, "desktop": "work", "state": state}));
+        assert!(!out.contains('✓'), "{state}: {out}");
+    }
+}
+
+#[test]
+fn a_vms_maintenance_with_its_window_closed_or_behind_others_never_says_it_takes_your_input() {
+    let said = |window: &str| {
+        show(
+            View::DesktopMaintain,
+            json!({"ok": true, "desktop": "work", "maintenance": "on", "window": window,
+                   "already": true, "shown": false,
+                   "next": "Show Window in Atlas.app's Settings shows it."}),
+        )
+        .out
+    };
+
+    assert_eq!(
+        said("closed"),
+        "! The VM \u{201c}work\u{201d} is under maintenance and agents wait, but its window is \
+         closed.\n  Show Window in Atlas.app's Settings shows it."
+    );
+    assert_eq!(
+        said("hidden"),
+        "! The VM \u{201c}work\u{201d} is under maintenance and agents wait, but its window is \
+         behind other windows.\n  Show Window in Atlas.app's Settings shows it."
+    );
+    assert!(said("unknown").starts_with("✓ The window of the VM"));
+}
+
+#[test]
 fn a_vm_started_says_whether_it_was_started_or_running_already() {
     let started = show(
         View::DesktopStart,
@@ -1923,4 +1991,23 @@ fn a_vms_restart_says_what_it_cleared_and_kept_and_who_carries_each_out_never_th
             shown.out
         );
     }
+}
+
+#[test]
+fn an_update_of_vms_that_left_one_as_it_was_shows_each_vm_and_the_failure() {
+    let shown = show(
+        View::Update,
+        json!({"ok": false, "updated": false, "vmsOnly": true,
+            "error": "Atlas in work was not updated: The copy failed.",
+            "vms": [{"ok": true, "desktop": "work", "state": "refused", "why": "The copy failed."}]}),
+    );
+
+    assert!(shown.out.contains("work"), "{}", shown.out);
+    assert!(
+        shown
+            .err
+            .contains("Atlas in work was not updated: The copy failed."),
+        "{}",
+        shown.err
+    );
 }

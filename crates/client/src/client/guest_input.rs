@@ -63,7 +63,7 @@ impl Client {
         verified: &Verified,
         check: Option<Expect>,
     ) -> Result<Value> {
-        self.reachable()?;
+        self.reach().await?;
         let pinned = verified.machine().ok_or_else(|| self.unreachable())?;
         if let Some((code, held)) = &pinned.input_held {
             return Err(Error::new(*code, held.clone()));
@@ -226,6 +226,23 @@ impl Client {
                      and allow what Atlas asks for in Privacy & Security there."
                 ),
             });
+        }
+        // The shared steps for these are Second Login's own: its account,
+        // its login window, its input service. A VM has none of them.
+        if matches!(
+            code,
+            Code::NotReady
+                | Code::LoggedOut
+                | Code::Logout
+                | Code::LogoutHeld
+                | Code::OnConsole
+                | Code::Switch
+                | Code::Startup
+                | Code::Platform
+        ) {
+            return Some(format!(
+                "Run atlas doctor to see what {name} waits for, then try again."
+            ));
         }
         // The shared steps are fixed words of the station's, naming nothing
         // but the helper, so the VM is put in their place.

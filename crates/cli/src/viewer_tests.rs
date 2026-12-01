@@ -2932,7 +2932,7 @@ fn walk(folder: &Path) -> Vec<PathBuf> {
 }
 
 #[tokio::test]
-async fn only_the_app_may_answer_change_accounts_sign_in_or_revoke() {
+async fn only_the_app_may_answer_change_accounts_sign_in_revoke_or_a_vms_power_and_window() {
     let dir = tempfile::tempdir().unwrap();
     let viewer = http::configured(client(dir.path()), "127.0.0.1:0".into(), None);
     *unpoisoned(&viewer.accounts_home) = Some(dir.path().join("home"));
@@ -2951,6 +2951,8 @@ async fn only_the_app_may_answer_change_accounts_sign_in_or_revoke() {
         "sign-in/cancel",
         "sign-in/interrupted",
         "control/revoke",
+        "desktops/power",
+        "desktops/show-window",
     ] {
         for secret in [None, Some(wrong.as_str()), Some("short")] {
             let (status, reply) = posted_with(&viewer, route, "{}", secret).await;

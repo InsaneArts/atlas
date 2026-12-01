@@ -219,7 +219,7 @@ impl Client {
             if self.stop_marked() {
                 return Err(self.stopped());
             }
-            self.reachable()?;
+            self.reach().await?;
             return match self.guest_stopped().await {
                 Some(held) => Err(held),
                 None => Ok(()),

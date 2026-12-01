@@ -221,12 +221,12 @@ fn eligible(runner: &Runner, observation: &Observation) -> bool {
 }
 
 /// Whether the person's hands are off a VM: its window is closed. Open is
-/// on; a window Atlas VM does not say, as one of a build before it said so
-/// does not, is unknown.
+/// on, whether or not the person can see it; a window Atlas VM does not
+/// say, as one of a build before it said so does not, is unknown.
 fn hands_off(runner: &Runner) -> Option<bool> {
     match runner.window? {
         Window::Closed => Some(true),
-        Window::Open => Some(false),
+        Window::Open | Window::Hidden => Some(false),
         Window::Unknown => None,
     }
 }

@@ -121,9 +121,13 @@ actor FakeHost: VMHost {
   /// Keep `password` as the VM's creation kept its administrator's.
   func setAdminPassword(_ password: String) { adminPassword = password }
 
-  func openWindow(setup: Bool) async throws {
+  /// The title each window opened was given, in order.
+  var titles: [String?] = []
+
+  func openWindow(setup: Bool, title: String?) async throws {
     try call("openWindow")
     setups.append(setup)
+    titles.append(title)
     shownHint = AdminHint(setup: setup, password: adminPassword)
     if holdsWindow {
       await withCheckedContinuation { continuation in
@@ -134,7 +138,10 @@ actor FakeHost: VMHost {
         waitingWindow = []
       }
     }
+    // One open already comes forward.
     windowIsOpen = true
+    windowMinimized = false
+    windowHidden = false
   }
 
   /// Whether each window opening is held, the window not yet open, until
@@ -191,8 +198,14 @@ actor FakeHost: VMHost {
     windowMinimized = false
   }
 
-  func windowOpen() async -> Bool {
-    WindowState(visible: windowIsOpen, minimized: windowMinimized) == .open
+  /// Whether the open window is behind other windows, as the person may put it.
+  var windowHidden = false
+
+  /// Cover the window with others', as the person may: open, and not seen.
+  func hideWindow() { windowHidden = true }
+
+  func window() async -> WindowState {
+    WindowState(open: windowIsOpen || windowMinimized, seen: windowIsOpen && !windowMinimized && !windowHidden)
   }
 
   var earlierAreGone = true

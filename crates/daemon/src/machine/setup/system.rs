@@ -156,17 +156,9 @@ impl System for Real {
 
     fn no_screen_saver(&self, account: &Account) -> bool {
         // The account's own setting for this Mac, so written as the account,
-        // through its own preferences: an idle time of zero is never.
+        // through its own preferences.
         succeeded(
-            Command::new("/usr/bin/defaults")
-                .args([
-                    "-currentHost",
-                    "write",
-                    "com.apple.screensaver",
-                    "idleTime",
-                    "-int",
-                    "0",
-                ])
+            screen_saver_never()
                 .uid(account.uid)
                 .gid(account.gid)
                 .env("HOME", &account.home),
@@ -176,4 +168,25 @@ impl System for Real {
     fn root(&self) -> bool {
         nix::unistd::geteuid().is_root()
     }
+}
+
+/// Set the screen saver of whoever runs it never to start by itself on this
+/// Mac: whether it was set.
+pub(super) fn own_screen_saver_never() -> bool {
+    succeeded(&mut screen_saver_never())
+}
+
+/// `defaults` writing the screen saver's idle time on this Mac as zero,
+/// which is never, for the account it runs as.
+pub(super) fn screen_saver_never() -> Command {
+    let mut command = Command::new("/usr/bin/defaults");
+    command.args([
+        "-currentHost",
+        "write",
+        "com.apple.screensaver",
+        "idleTime",
+        "-int",
+        "0",
+    ]);
+    command
 }

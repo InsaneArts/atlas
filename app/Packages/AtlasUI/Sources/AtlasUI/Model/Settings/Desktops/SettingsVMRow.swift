@@ -11,6 +11,8 @@ public struct SettingsVMRow: Equatable, Sendable, Identifiable {
   public var value: String?
   /// A button at its end; nil for none.
   public var button: SettingsVMButton?
+  /// A second button before it, such as Show Window beside End…; nil for none.
+  public var secondButton: SettingsVMButton?
 
   /// Creates a row.
   ///
@@ -20,17 +22,20 @@ public struct SettingsVMRow: Equatable, Sendable, Identifiable {
   ///   - detail: What it means; none by default.
   ///   - value: A value at its end; none by default.
   ///   - button: A button at its end; none by default.
+  ///   - secondButton: A second button before it; none by default.
   public init(
     id: String,
     title: String,
     detail: String? = nil,
     value: String? = nil,
-    button: SettingsVMButton? = nil
+    button: SettingsVMButton? = nil,
+    secondButton: SettingsVMButton? = nil
   ) {
     self.id = id
     self.title = title
     self.detail = detail
     self.value = value
     self.button = button
+    self.secondButton = secondButton
   }
 }

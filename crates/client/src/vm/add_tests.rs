@@ -42,6 +42,10 @@ enum Look {
     PersonStops,
     /// The person closes the window.
     PersonCloses,
+    /// The person puts the window behind other windows.
+    PersonCovers,
+    /// The person brings the window forward again.
+    PersonUncovers,
 }
 
 /// Where a stand-in run is killed, as `kill` would: at a numbered call to
@@ -113,6 +117,8 @@ struct Vm {
     /// The run of Atlas VM answering now.
     run: &'static str,
     window_open: bool,
+    /// Whether the open window is behind other windows.
+    window_hidden: bool,
     /// The run that did each window change, by its ID.
     done_by: BTreeMap<String, &'static str>,
     /// Whether the run answering says every earlier run's VM is gone.
@@ -201,6 +207,7 @@ impl Vm {
             events: Vec::new(),
             run: FIRST_RUN,
             window_open: false,
+            window_hidden: false,
             done_by: BTreeMap::new(),
             earlier_gone: None,
             withholds_off: false,
@@ -437,6 +444,7 @@ impl Vm {
                         });
                     }
                     vm.window_open = true;
+                    vm.window_hidden = false;
                     vm.events.push("window-on");
                     vm.shown = Some(vm.admin_password);
                 } else {
@@ -699,7 +707,11 @@ impl Means for World {
             }
             Operation::State => reply(json!({
                 "ok": true, "op": "state", "power": vm.power, "confirmed": true,
-                "window": if vm.window_open { "open" } else { "closed" },
+                "window": match (vm.window_open, vm.window_hidden) {
+                    (false, _) => "closed",
+                    (true, true) => "hidden",
+                    (true, false) => "open",
+                },
                 "earlierGone": vm.earlier_gone, "incarnation": vm.incarnation(),
             })),
             Operation::Outcome(change) => vm.outcome("outcome", change),
@@ -816,6 +828,8 @@ impl Means for World {
             }
             Some(Look::PersonStops) => vm.person_stops(),
             Some(Look::PersonCloses) => vm.window_open = false,
+            Some(Look::PersonCovers) => vm.window_hidden = true,
+            Some(Look::PersonUncovers) => vm.window_hidden = false,
             None => {}
         }
         Ok(Posture::of(&vm.hello()))
@@ -2181,6 +2195,67 @@ fn a_setup_window_the_person_closed_opens_again_when_the_add_is_asked_again() {
     assert_eq!(changes.len(), 3, "a window-on of its own each time");
     let setup: Setup = record.setup.unwrap();
     assert_eq!(setup.opened_by.as_deref(), Some(FIRST_RUN));
+}
+
+#[test]
+fn a_setup_window_behind_other_windows_is_said_once_each_time_it_goes_behind_and_the_add_waits_on()
+{
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.recording = false;
+        vm.looks = VecDeque::from([
+            Look::PersonCovers,
+            Look::PersonCovers,
+            Look::PersonUncovers,
+            Look::PersonCovers,
+            Look::Says {
+                recording: true,
+                accessibility: true,
+            },
+        ]);
+    }
+
+    let (added, said) = world.add(Some("work"), Kill::Never);
+
+    added.unwrap();
+    added_once(&world);
+    let behind = said
+        .iter()
+        .filter(|line| line.starts_with("The VM's window is behind other windows."))
+        .count();
+    assert_eq!(behind, 2, "{said:?}");
+    assert_eq!(windows(&world), [true, false], "the window opened once");
+}
+
+#[test]
+fn a_setup_window_left_behind_other_windows_comes_forward_when_the_add_is_asked_again() {
+    let world = World::new();
+    {
+        let mut vm = world.vm.borrow_mut();
+        vm.recording = false;
+        vm.looks = VecDeque::from([Look::PersonCovers]);
+    }
+
+    let (waiting, _) = world.add(Some("work"), Kill::Never);
+
+    assert!(waiting.unwrap_err().error.contains("its window stays open"));
+    assert!(world.vm.borrow().window_hidden);
+    world.vm.borrow_mut().recording = true;
+    world.add(Some("work"), Kill::Never).0.unwrap();
+
+    added_once(&world);
+    assert_eq!(
+        windows(&world),
+        [true, true, false],
+        "asked again, it is brought forward"
+    );
+    let setup: Setup = world.record().setup.unwrap();
+    assert_eq!(
+        setup.opened_by.as_deref(),
+        Some(FIRST_RUN),
+        "its first opener stays"
+    );
 }
 
 #[test]

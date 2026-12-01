@@ -157,11 +157,11 @@ static COUNTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize:
 fn counting(selected: &Selected, _: &DesktopId, timeout: Duration) -> Link {
     COUNTED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(300));
-    Link::Unreachable(Unreachable {
-        selected: Arc::new(selected.clone()),
+    Link::Unreachable(Unreachable::new(
+        Arc::new(selected.clone()),
         timeout,
-        why: Some("looked".to_owned()),
-    })
+        Some("looked".to_owned()),
+    ))
 }
 
 #[test]
@@ -276,4 +276,75 @@ async fn a_keeper_that_never_accepts_or_whose_judgement_lingers_is_given_up_with
         assert_eq!(refused.code, Code::Transport, "{refused:?}");
         assert!(!refused.uncertain, "nothing was sent: {refused:?}");
     }
+}
+
+#[test]
+fn a_keeper_is_said_not_running_only_when_nothing_takes_its_connection() {
+    let failed = |kind: std::io::ErrorKind| {
+        Error::new(Code::Transport, "work's session keeper did not answer.")
+            .with_source(std::io::Error::from(kind))
+    };
+    let not_running = || "work's session keeper is not running".to_owned();
+
+    for kind in [
+        std::io::ErrorKind::ConnectionRefused,
+        std::io::ErrorKind::NotFound,
+    ] {
+        assert_eq!(
+            unanswered("work", not_running(), &failed(kind)),
+            not_running()
+        );
+    }
+    for kind in [std::io::ErrorKind::TimedOut, std::io::ErrorKind::WouldBlock] {
+        assert_eq!(
+            unanswered("work", not_running(), &failed(kind)),
+            "work's session keeper is not answering yet"
+        );
+    }
+    let untrusted = Error::new(
+        Code::Identity,
+        "The VM's session keeper was not trusted: it is not signed as Atlas.",
+    );
+    assert_eq!(
+        unanswered("work", not_running(), &untrusted),
+        "The VM's session keeper was not trusted: it is not signed as Atlas"
+    );
+}
+
+/// How many looks [`late_then_found`] made.
+static PATIENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A look that finds no keeper the first time and the keeper after, each
+/// given what is left of the person's wait.
+fn late_then_found(
+    selected: &Selected,
+    vm: &DesktopId,
+    timeout: Duration,
+    hello: Duration,
+) -> Link {
+    assert!(hello <= HELLO_PERSON, "{hello:?}");
+    if PATIENT.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+        return Link::Unreachable(Unreachable::new(
+            Arc::new(selected.clone()),
+            timeout,
+            Some("work's session keeper is not running".to_owned()),
+        ));
+    }
+    Link::Keeper(Keeper::at(
+        Arc::new(selected.clone()),
+        vm.clone(),
+        PathBuf::from("/nonexistent/keeper.sock"),
+        timeout,
+        Arc::new(Refusing),
+    ))
+}
+
+#[test]
+fn the_persons_own_action_looks_for_the_keeper_once_more_when_the_first_look_finds_none() {
+    let vm = DesktopId::parse(crate::test_support::VM_ID).unwrap();
+
+    let link = patiently(&selected(), &vm, Duration::from_secs(5), late_then_found);
+
+    assert!(matches!(link, Link::Keeper(_)), "{link:?}");
+    assert_eq!(PATIENT.load(std::sync::atomic::Ordering::SeqCst), 2);
 }

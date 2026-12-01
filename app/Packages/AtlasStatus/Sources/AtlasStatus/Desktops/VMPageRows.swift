@@ -3,8 +3,8 @@ import AtlasService
 /// Which rows a VM's page shows, from what the service says the person can do with it (`can`) and what its newest
 /// status read said: only the rows it can show now, in the page's order. Its power while it is said, the button as
 /// `can` allows, Stop… kept but waiting while maintenance holds it; maintenance while it can be opened or ended, or is
-/// on; its disk while its size is said; its macOS while its version is; its Atlas while its standing is; Remove while
-/// it can be removed.
+/// on; its disk while its size is said; its macOS while its version is; its Atlas while its standing is, with Update
+/// while an update is available, waiting while maintenance holds it; Remove while it can be removed.
 public enum VMPageRows {
   /// The rows of `entry`'s page.
   ///
@@ -19,7 +19,13 @@ public enum VMPageRows {
       rows.append(.power(power, button: button(power, can: can)))
     }
     if can.contains("maintain") || can.contains("end") || maintained {
-      rows.append(.maintenance(isOn: maintained, enabled: can.contains(maintained ? "end" : "maintain")))
+      rows.append(
+        .maintenance(
+          isOn: maintained,
+          enabled: can.contains(maintained ? "end" : "maintain"),
+          window: maintained ? facts.maintenanceWindow : nil
+        )
+      )
     }
     if let size = facts.diskSize, size > 0 {
       rows.append(.disk(used: facts.diskUsed, size: size))
@@ -28,7 +34,10 @@ public enum VMPageRows {
       rows.append(.macOS(version: version, newer: facts.newerMacOS == true ? facts.latestMacOS : nil))
     }
     if facts.atlas != nil {
-      rows.append(.atlas(VMPageRow.AtlasState(word: facts.atlas), next: facts.atlasNext))
+      let state = VMPageRow.AtlasState(word: facts.atlas)
+      // No update is made while the person's maintenance is kept: Update waits until it ends.
+      let update: Bool? = state == .available ? !maintained : nil
+      rows.append(.atlas(state, next: facts.atlasNext, update: update))
     }
     if can.contains("remove") { rows.append(.remove) }
     return rows

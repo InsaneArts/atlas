@@ -70,8 +70,8 @@ public actor ControlService {
       var reply = ControlReply.served("state", by: incarnation)
       reply.power = power.value
       reply.confirmed = power.confirmed
-      let shown = await host.windowOpen()
-      reply.window = shown || fence.mayHaveOpened(since: reading) ? .open : .closed
+      let shown = await host.window()
+      reply.window = !shown.isOpen && fence.mayHaveOpened(since: reading) ? .open : shown
       reply.fence = reading.value
       // Only a run that recovered holding the lock knows every earlier run
       // ended, so only it can say their VMs, and windows, are gone.
@@ -146,7 +146,7 @@ public actor ControlService {
   private func guided(_ window: ChangeID, _ guide: SetupGuide) async -> ControlReply {
     let name = ControlOperation.guide(window: window, guide).name
     // Looked at again past the wait: another window may have opened.
-    guard setupWindow == window, await host.windowOpen(), setupWindow == window else {
+    guard setupWindow == window, await host.window().isOpen, setupWindow == window else {
       return .refused("That is not the setup window open now.", by: incarnation)
     }
     guard await host.guide(guide) else {
@@ -198,7 +198,7 @@ public actor ControlService {
     // Closed before anything is awaited, so no change, report or removal
     // comes in while it looks; opened again when it may not go.
     retiring = true
-    let windowed = await host.windowOpen()
+    let windowed = await host.window().isOpen
     let power = await host.power()
     guard !windowed, power.confirmed, power.value == .stopped || power.value == .absent, inFlight == 0 else {
       retiring = false
@@ -372,14 +372,14 @@ public actor ControlService {
         try await host.start()
       case .stop:
         try await host.stop()
-      case .window(let change, input: true, let setup):
+      case .window(let change, input: true, let setup, let title):
         // Moved on before the window can take any input.
         fence.beginOpening()
         defer { fence.endOpening() }
         setupWindow = nil
-        try await host.openWindow(setup: setup)
+        try await host.openWindow(setup: setup, title: title)
         setupWindow = setup ? change : nil
-      case .window(_, input: false, _):
+      case .window(_, input: false, _, _):
         setupWindow = nil
         try await host.closeWindow()
       case .install(let change, let request):
@@ -426,9 +426,9 @@ public actor ControlService {
       guard power.confirmed else { return nil }
       return effect(of: operation, on: power.value)
         .map { $0 ? .done : refusal }
-    case .window(_, let input, _):
-      // Off only once it is seen gone.
-      return await host.windowOpen() == input ? .done : refusal
+    case .window(_, let input, _, _):
+      // Off only once it is seen gone; on while it is open, seen or not.
+      return await host.window().isOpen == input ? .done : refusal
     case .install, .installResume, .paired, .closed, .forget:
       // Told only by doing it, or by the station's word.
       return nil
@@ -470,7 +470,7 @@ public actor ControlService {
       let power = await host.power()
       guard power.confirmed, let held = effect(of: operation, on: power.value) else { return nil }
       return held ? .done : .refused("Its runner went before it was seen done; it is not in effect.")
-    case .window(_, let input, _):
+    case .window(_, let input, _, _):
       guard vmGone else { return nil }
       // No window of that run's is left: off holds, on does not.
       return input ? .refused("Its runner went; its window is closed.") : .done

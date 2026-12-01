@@ -11,6 +11,7 @@ fn maintenance(phase: Phase) -> Maintenance {
         stop: None,
         start: None,
         open: None,
+        reopen: None,
         close: None,
         opened_by: None,
         settled: false,
@@ -170,6 +171,55 @@ fn a_status_says_the_maintenance_and_one_that_does_not_say_holds_agents() {
     assert_eq!(holds("work", &on).as_deref(), on["reason"].as_str());
     assert_eq!(holds("work", &ending).as_deref(), ending["reason"].as_str());
     assert!(holds("work", &Value::Null).is_some(), "not said");
+}
+
+#[test]
+fn a_status_says_when_the_maintenance_window_is_closed_or_out_of_sight_and_how_to_bring_it_back() {
+    let open = Kept::On(maintenance(Phase::Open));
+
+    let closed = open.said_seeing("work", Some(Window::Closed));
+    let hidden = open.said_seeing("work", Some(Window::Hidden));
+    let seen = open.said_seeing("work", Some(Window::Open));
+    let unread = open.said_seeing("work", None);
+    let opening = Kept::On(maintenance(Phase::Opening)).said_seeing("work", Some(Window::Closed));
+
+    assert_eq!(closed["window"], "closed");
+    assert_eq!(
+        closed["reason"],
+        "work is under maintenance, but its window is closed; open it again with Show Window \
+         in Atlas.app's Settings."
+    );
+    assert_eq!(hidden["window"], "hidden");
+    assert_eq!(
+        hidden["reason"],
+        "work is under maintenance, but the VM's window is behind other windows; bring it \
+         forward with Show Window in Atlas.app's Settings."
+    );
+    for said in [&closed, &hidden] {
+        assert!(
+            !said["reason"]
+                .as_str()
+                .unwrap()
+                .contains("atlas desktop maintain"),
+            "only the person's Show Window shows it: {said}"
+        );
+    }
+    assert_eq!(seen["window"], "open");
+    assert_eq!(seen["reason"], open.said("work")["reason"]);
+    assert_eq!(
+        unread,
+        open.said("work"),
+        "nothing said of a window not read"
+    );
+    assert_eq!(
+        opening.get("window"),
+        None,
+        "its window is not open yet, whatever Atlas VM says"
+    );
+    for said in [&closed, &hidden] {
+        assert_eq!(said["state"], "on");
+        assert_eq!(holds("work", said).as_deref(), said["reason"].as_str());
+    }
 }
 
 #[test]

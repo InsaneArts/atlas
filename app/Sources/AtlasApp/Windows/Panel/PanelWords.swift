@@ -20,6 +20,20 @@ enum PanelWords {
   /// The empty stage's words while the helper isn't ready for a reason Recover can't fix, such as a service that
   /// isn't answering.
   static let notReadyWaitPicture = "Atlas checks again by itself. Settings shows what the helper needs."
+  /// The main action while a VM is open for the person's maintenance.
+  static let showWindow = "Show Window"
+  /// The second action while a VM is open for the person's maintenance.
+  static let endMaintenance = "End Maintenance"
+  /// The main action while a VM is stopped.
+  static let start = "Start"
+  /// Why a VM's window shown again is still not on screen.
+  ///
+  /// - Parameter title: The VM's title.
+  /// - Returns: The words.
+  static func windowNotShown(_ title: String) -> String {
+    "\(title)'s window could not be shown."
+  }
+
   /// The main action that opens the main window.
   static let openAtlas = "Open Atlas"
   /// Open Atlas's tooltip.

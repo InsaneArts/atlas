@@ -49,7 +49,7 @@ struct DesktopCardGrid: View {
         .focused($focused, equals: stop)
       }
     case .setUp:
-      DesktopSetUpCard(send: send, focus: $focused)
+      DesktopSetUpCard(addsAnother: state.addsAnotherVM, send: send, focus: $focused)
     }
   }
 

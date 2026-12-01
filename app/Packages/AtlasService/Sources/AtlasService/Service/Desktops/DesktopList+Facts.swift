@@ -18,6 +18,8 @@ extension DesktopList {
     public var newerMacOS: Bool?
     /// Where its maintenance stands: `none`, `on`, `ending` or `unknown`.
     public var maintenance: String?
+    /// Whether the window of its maintenance shows, once it is open: `open`, `hidden` or `closed`; nil while not said.
+    public var maintenanceWindow: String?
     /// How its Atlas stands to this Mac's: `current`, `available`, `newer`, `updating` or `unknown`.
     public var atlas: String?
     /// What brings its Atlas to this Mac's, in the station's words, when it is not this Mac's.
@@ -34,6 +36,7 @@ extension DesktopList {
     ///   - latestMacOS: The newest macOS this Mac can install; not said by default.
     ///   - newerMacOS: Whether that one is newer; not known by default.
     ///   - maintenance: Where its maintenance stands; not said by default.
+    ///   - maintenanceWindow: Whether its maintenance's window shows; not said by default.
     ///   - atlas: How its Atlas stands; not said by default.
     ///   - atlasNext: What brings its Atlas to this Mac's; none by default.
     public init(
@@ -45,6 +48,7 @@ extension DesktopList {
       latestMacOS: String? = nil,
       newerMacOS: Bool? = nil,
       maintenance: String? = nil,
+      maintenanceWindow: String? = nil,
       atlas: String? = nil,
       atlasNext: String? = nil
     ) {
@@ -56,6 +60,7 @@ extension DesktopList {
       self.latestMacOS = latestMacOS
       self.newerMacOS = newerMacOS
       self.maintenance = maintenance
+      self.maintenanceWindow = maintenanceWindow
       self.atlas = atlas
       self.atlasNext = atlasNext
     }
@@ -77,7 +82,7 @@ extension DesktopList {
 
     /// The fields of a state said with its next step: its maintenance's, its Atlas's, the newest macOS's version.
     private enum SaidKeys: String, CodingKey {
-      case state, next, version
+      case state, next, version, window
     }
 
     /// Decodes the facts, keeping the default of anything missing or of the wrong type.
@@ -99,8 +104,9 @@ extension DesktopList {
         latestMacOS = (try? macos.nestedContainer(keyedBy: SaidKeys.self, forKey: .latest))?
           .lenientText(.version)
       }
-      maintenance = (try? container.nestedContainer(keyedBy: SaidKeys.self, forKey: .maintenance))?
-        .lenientText(.state)
+      let said = try? container.nestedContainer(keyedBy: SaidKeys.self, forKey: .maintenance)
+      maintenance = said?.lenientText(.state)
+      maintenanceWindow = said?.lenientText(.window)
       if let said = try? container.nestedContainer(keyedBy: SaidKeys.self, forKey: .atlas) {
         atlas = said.lenientText(.state)
         atlasNext = said.lenientText(.next)

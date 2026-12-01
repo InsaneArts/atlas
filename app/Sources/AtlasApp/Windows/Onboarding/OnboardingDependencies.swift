@@ -42,7 +42,9 @@ struct OnboardingDependencies {
   /// An account's picture as macOS shows it at login, by the account's short name.
   var accountPicture: @MainActor (String) -> IconImage? = AccountPictures.picture(of:)
   /// Brings the window of the VM being added, by its desktop ID, to the front, as Show the VM’s Window asks.
-  var showVMWindow: @MainActor (_ vm: String?) -> Void = VMWindowFront.bringForward
+  var showVMWindow: @MainActor (_ vm: String?) -> Void = { vm in
+    Task { await VMWindowFront.bringForward(vm) }
+  }
   /// Shows a file selected in the Finder, such as Atlas.app when it must move.
   var reveal: @MainActor (URL) -> Void = { url in
     NSWorkspace.shared

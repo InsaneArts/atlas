@@ -2518,3 +2518,26 @@ async fn a_vm_desktop_atlas_cannot_reach_refuses_its_job_list_never_an_empty_lis
         refused.error
     );
 }
+
+#[test]
+fn a_vms_refusal_never_carries_advice_only_second_login_can_follow() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = crate::test_support::vm_client(dir.path(), None);
+
+    let waiting = client
+        .said_on_vm(Err(Error::new(Code::NotReady, "work is not ready.")))
+        .unwrap_err();
+    let stopped = client
+        .said_on_vm(Err(crate::vm::start::stopped("work")))
+        .unwrap_err();
+
+    assert_eq!(
+        waiting.details["next"],
+        "Run atlas doctor to see what work waits for, then try again."
+    );
+    assert_eq!(stopped.error, "work is stopped.");
+    assert_eq!(
+        stopped.details["next"],
+        "Run atlas desktop start work, or any command that needs it starts it."
+    );
+}

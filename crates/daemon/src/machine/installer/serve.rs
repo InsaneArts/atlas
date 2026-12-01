@@ -52,7 +52,8 @@ enum Request {
     },
 }
 
-/// Serve as the guest's root installer until it fails.
+/// Serve as the guest's root installer until it fails, the guest set never
+/// to sleep first, again at each start.
 ///
 /// # Errors
 ///
@@ -69,6 +70,10 @@ pub fn serve_blocking() -> Result<()> {
         .worker_threads(2)
         .enable_all()
         .build()?;
+    // A guest set up before its setup set this gets it once an updated
+    // installer starts; nothing is set unless this is a VM. Best effort, and
+    // out of serving's way: nothing waits on it.
+    drop(runtime.spawn_blocking(crate::machine::setup::never_sleep));
     runtime.block_on(serve(Layout::guest()))
 }
 

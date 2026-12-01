@@ -19,15 +19,17 @@ public protocol VMHost: Sendable {
   /// Stop the VM.
   func stop() async throws
   /// Open the VM's window, with input: for a new VM's setup when `setup`,
-  /// with a guide beside the VM and its administrator for macOS's prompt.
-  func openWindow(setup: Bool) async throws
+  /// with a guide beside the VM and its administrator for macOS's prompt,
+  /// titled `title`, the desktop's name, when given. One open already,
+  /// minimized or behind other windows, is brought forward.
+  func openWindow(setup: Bool, title: String?) async throws
   /// Tell the setup window open now where its setup stands, for the guide
   /// beside the VM: whether one showed it.
   func guide(_ guide: SetupGuide) async -> Bool
   /// Close the VM's window, returning once it is gone.
   func closeWindow() async throws
-  /// Whether the VM's window is open now.
-  func windowOpen() async -> Bool
+  /// Whether the VM's window is open now, and whether the person can see it.
+  func window() async -> WindowState
   /// Whether every VM an earlier run of the runner ran is seen gone now.
   func earlierGone() async -> Bool
   /// Put Atlas inside the guest for the install change `change`, as far as

@@ -49,7 +49,7 @@ pub enum Step {
 /// # Errors
 ///
 /// Refuses unless it runs as root from an Atlas signed with its Developer
-/// ID; fails when a phase cannot be done, saying why.
+/// ID, inside a VM; fails when a phase cannot be done, saying why.
 pub fn run(step: Step, input: &mut impl std::io::Read) -> Result<Value> {
     if !nix::unistd::geteuid().is_root() {
         return Err(Error::new(
@@ -64,6 +64,7 @@ pub fn run(step: Step, input: &mut impl std::io::Read) -> Result<Value> {
             "Atlas's setup runs from Atlas alone.",
         ));
     }
+    in_a_vm(atlas_core::process::in_virtual_machine())?;
     let places = Places::guest();
     let system = system::Real;
     match step {
@@ -82,6 +83,43 @@ pub fn run(step: Step, input: &mut impl std::io::Read) -> Result<Value> {
         Step::Demote { account } => account::demote(&system, &account),
         Step::Close => account::close(&system),
     }
+}
+
+/// Set the guest never to sleep, as its root installer does each time it
+/// starts, so a guest set up before its setup did so gets it once an
+/// updated installer runs: only on a VM, as its kernel says, never a Mac
+/// of a person's own. Safe to repeat: whether it held; none when nothing
+/// was set.
+pub(crate) fn never_sleep() -> Option<bool> {
+    on_a_vm(atlas_core::process::in_virtual_machine(), || {
+        system::Real.never_sleep()
+    })
+}
+
+/// `set`, done only when `in_vm` says this runs in a VM: what it came to;
+/// none when it was not done, as when that cannot be told.
+fn on_a_vm(in_vm: Option<bool>, set: impl FnOnce() -> bool) -> Option<bool> {
+    (in_vm == Some(true)).then(set)
+}
+
+/// Refuse every phase of the setup unless `in_vm` says this runs in a VM:
+/// each would change a Mac of a person's own, its sleep, its accounts and
+/// Remote Login among them. One that cannot be told is refused too.
+fn in_a_vm(in_vm: Option<bool>) -> Result<()> {
+    if in_vm == Some(true) {
+        return Ok(());
+    }
+    Err(Error::new(
+        Code::Identity,
+        "Atlas's setup runs inside a VM alone; this Mac is not one, or cannot say.",
+    ))
+}
+
+/// Set the screen saver of the account this runs as never to start by
+/// itself, as a guest's daemon does without root each time it starts
+/// serving. Safe to repeat: whether it was set.
+pub(crate) fn own_screen_saver_never() -> bool {
+    system::own_screen_saver_never()
 }
 
 /// Where the setup works: `/` in the guest; a temporary root in tests.
