@@ -20,6 +20,8 @@ struct DesktopCardButton: View {
     }
     .buttonStyle(DesktopCardStyle(isSelected: isSelected))
     .accessibilityElement(children: .ignore)
+    // An element made anew keeps none of the button's own action: it is given back, so VoiceOver can select it.
+    .accessibilityAction { select() }
     .accessibilityLabel(Text(card.title))
     .accessibilityValue(Text(card.line))
     .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
