@@ -31,6 +31,8 @@ extension PanelController {
           titles: actions.desktops.titles,
           noun: DesktopNoun.shown(actions.desktops.list)
         )
+      } else if !stopped {
+        session.notice = HelperWords.resumeHeld(outcome)
       }
     } catch {
       session.notice = Words.sentence(error.localizedDescription)

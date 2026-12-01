@@ -60,7 +60,7 @@
       case .askRestart:
         return viewerRestart
       case .copyPicture, .showPictureInFinder, .previousPicture, .nextPicture, .thumbnailNeeded, .moveCorner,
-        .openSettings, .showDaySessions, .showDesktops, .view:
+        .openSettings, .showDaySessions, .showDesktops, .pickDesktop, .view:
         return state
       case .toggleSidebar, .dismissSidebarOverlay, .toggleEnded, .openSearch, .search, .closeSearch:
         return viewerSidebar(state, applying: event)

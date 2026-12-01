@@ -244,14 +244,23 @@ async fn start_within(client: &Client, patience: Patience, person: bool) -> Resu
             ),
         ));
     }
-    // Only the person's own Start in Atlas.app runs under their Stop.
+    // Only the person's own Start in Atlas.app runs under their Stop, said
+    // as whose it is: theirs, or the one an update of Atlas left.
     if !person && client.stop_marked() {
+        let name = &client.selected.name;
+        let by_update = client.controller.stop_revision().is_ok_and(|revision| {
+            revision.is_some_and(|revision| revision.why() == atlas_control::StopWhy::Update)
+        });
         return Err(Error::new(
             Code::Stopped,
-            format!(
-                "You stopped agents on {}. Start it from Atlas.app.",
-                client.selected.name
-            ),
+            if by_update {
+                format!(
+                    "An update of Atlas stopped agents on {name}. The person resumes them from \
+                     the Atlas menu bar."
+                )
+            } else {
+                format!("You stopped agents on {name}. Start it from Atlas.app.")
+            },
         ));
     }
     // Their Stop holds agents, never their start, and a keeper slow to
@@ -315,15 +324,7 @@ const STATUS_READ: Duration = Duration::from_secs(2);
 /// stopped: what a status and doctor say in place of the failed connection
 /// to its guest. None for anything else.
 pub(crate) async fn stopped_now(client: &Client) -> Option<Error> {
-    let Chosen::Vm(config) = &client.selected.desktop else {
-        return None;
-    };
-    let runner = Runner::in_vms(&client.lifecycle.as_ref()?.vms(), &config.id);
-    let reply =
-        tokio::task::spawn_blocking(move || runner.read_within(&Operation::State, STATUS_READ))
-            .await
-            .ok()?
-            .ok()?;
+    let reply = state_now(client).await?;
     (reply.ok && reply.confirmed == Some(true) && reply.power == Some(Power::Stopped))
         .then(|| stopped(&client.selected.name))
 }
@@ -331,16 +332,33 @@ pub(crate) async fn stopped_now(client: &Client) -> Option<Error> {
 /// The window Atlas VM says `client`'s VM has now: what the person's
 /// maintenance is said with. None when Atlas VM cannot say.
 pub(crate) async fn window_now(client: &Client) -> Option<super::runner::Window> {
+    let reply = state_now(client).await?;
+    reply.ok.then_some(reply.window).flatten()
+}
+
+/// `client`'s VM's power as Atlas VM says it now, as a status's `runner`
+/// says it, read from Atlas VM alone: what the person's power button is
+/// drawn from while the guest cannot be reached. None when it cannot say.
+pub(crate) async fn power_now(client: &Client) -> Option<Value> {
+    let reply = state_now(client).await.filter(|reply| reply.ok)?;
+    let power = reply.power?;
+    Some(
+        json!({"ok": true, "power": power, "confirmed": reply.confirmed == Some(true),
+        "window": reply.window}),
+    )
+}
+
+/// What Atlas VM answers of `client`'s VM's state now; none when it cannot
+/// be asked.
+async fn state_now(client: &Client) -> Option<super::runner::Reply> {
     let Chosen::Vm(config) = &client.selected.desktop else {
         return None;
     };
     let runner = Runner::in_vms(&client.lifecycle.as_ref()?.vms(), &config.id);
-    let reply =
-        tokio::task::spawn_blocking(move || runner.read_within(&Operation::State, STATUS_READ))
-            .await
-            .ok()?
-            .ok()?;
-    reply.ok.then_some(reply.window).flatten()
+    tokio::task::spawn_blocking(move || runner.read_within(&Operation::State, STATUS_READ))
+        .await
+        .ok()?
+        .ok()
 }
 
 /// The answer for the VM `name`, which Atlas VM says is stopped: not ready,

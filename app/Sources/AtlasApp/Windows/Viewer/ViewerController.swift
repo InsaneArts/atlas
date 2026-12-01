@@ -165,7 +165,7 @@ final class ViewerController {
     case .openSettings: dependencies.openSettings()
     case .view(let desktop): Task { await view(desktop) }
     // The window's shell opens the desktops' menu over the row.
-    case .showDesktops: break
+    case .showDesktops, .pickDesktop: break
     case .askRecover: ask(.helper(.recover))
     case .askSwitch: ask(.helper(.switchToHelper))
     case .askLogOut: ask(.helper(.logOut))
@@ -274,7 +274,7 @@ final class ViewerController {
       say(
         stopped
           ? HelperWords.stopped(outcome, titles: actions.desktops.titles, noun: snapshot.noun)
-          : ViewerWords.agentResumed
+          : HelperWords.resumeHeld(outcome) ?? ViewerWords.agentResumed
       )
     } catch {
       say(error.localizedDescription)

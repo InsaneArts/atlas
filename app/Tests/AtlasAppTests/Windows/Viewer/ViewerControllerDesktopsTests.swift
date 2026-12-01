@@ -39,6 +39,19 @@ struct ViewerControllerDesktopsTests {
     #expect(ViewerPresenter.holderWords(snapshot) == "has the helper")
   }
 
+  @Test("with more than one desktop the header carries a popup titled by the desktop shown, and none with one")
+  func theHeaderPicksTheDesktopShown() throws {
+    var snapshot = try ViewerPresenterHelperLineTests.reading("observing", "idle")
+    snapshot.desktops = DesktopLists.two(shown: "work", work: DesktopLists.work(.idle))
+    #expect(ViewerPresenter.state(snapshot).header.desktop == "work")
+    snapshot.desktops = DesktopLists.two(shown: "second-login")
+    #expect(ViewerPresenter.state(snapshot).header.desktop == "Second Login")
+    snapshot.desktops = DesktopLists.one
+    #expect(ViewerPresenter.state(snapshot).header.desktop == nil)
+    snapshot.desktops = nil
+    #expect(ViewerPresenter.state(snapshot).header.desktop == nil)
+  }
+
   @Test("picking a desktop from the window gives its control back first, then shows only that desktop")
   func pickingADesktopGivesControlBackFirst() async throws {
     let service = ScriptedService()

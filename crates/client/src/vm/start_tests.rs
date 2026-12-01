@@ -962,6 +962,26 @@ async fn a_start_from_the_terminal_is_refused_under_the_persons_stop_and_asks_no
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_under_the_stop_an_update_left_says_it_is_the_updates_never_the_persons() {
+    let dir = tempdir();
+    let (client, keeper) = vm(dir.path(), "stopped");
+    client
+        .controller
+        .note_stop_unless_noted(atlas_control::StopWhy::Update)
+        .unwrap();
+
+    let refused = start_within(&client, QUICK, false).await.unwrap_err();
+
+    assert_eq!(refused.code, Code::Stopped);
+    assert_eq!(
+        refused.error,
+        "An update of Atlas stopped agents on work. The person resumes them from the Atlas menu \
+         bar."
+    );
+    assert!(keeper.runner.asked_for("start").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_persons_own_start_runs_under_their_stop_and_agents_stay_held() {
     let dir = tempdir();
     let (client, keeper) = vm(dir.path(), "stopped");
@@ -1051,4 +1071,28 @@ async fn a_start_tells_the_keeper_it_started_the_vm_so_it_lifts_its_guests_lost_
     let woken = keeper.asked_for("wake");
     assert_eq!(woken.len(), 1, "{woken:?}");
     assert_eq!(woken[0]["started"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_running_vm_whose_guest_cannot_be_reached_still_says_its_power_so_the_person_can_stop_it()
+{
+    let dir = tempdir();
+    let (client, keeper) = vm(dir.path(), "running");
+    *keeper
+        .away
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    *keeper
+        .observing
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(|answer| {
+        *answer = json!({"ok": false, "code": "identity",
+            "error": "work was not dialled: the VM's station socket is not served by Atlas VM."});
+    });
+
+    let status = client.status().await;
+
+    assert_eq!(status["proven"], false, "{status}");
+    assert_eq!(status["runner"]["power"], "running", "{status}");
+    assert_eq!(status["runner"]["confirmed"], true, "{status}");
 }

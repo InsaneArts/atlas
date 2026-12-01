@@ -67,6 +67,8 @@ const SERVING: Duration = Duration::from_secs(60);
 const LOOK: Duration = Duration::from_millis(250);
 /// The first part of every keeper's label.
 const LABELS: &str = "com.insanearts.atlas.station.";
+/// What each VM's Atlas VM runner's launchd label starts with.
+const RUNNERS: &str = "com.insanearts.atlas.vm.";
 const NEXT: &str = "Wait for the work to finish, or add --allow-disrupt to stop agents there for \
                     the update; they stay stopped until you resume them.";
 
@@ -905,6 +907,9 @@ fn finished(desk: &Desk, record: &Record, to: Instance, answer: Option<&Value>) 
 trait Processes {
     /// The PIDs of every keeper launchd runs for this account now.
     fn keepers(&self) -> Result<Vec<u32>>;
+    /// The PIDs of every VM's Atlas VM runner launchd runs for this account
+    /// now.
+    fn runners(&self) -> Result<Vec<u32>>;
     /// The file the process `pid` runs from, as the kernel names its image
     /// now; none when it cannot be told.
     fn image(&self, pid: u32) -> Option<PathBuf>;
@@ -915,11 +920,13 @@ trait Processes {
 /// The system as it is.
 struct System;
 
-impl Processes for System {
-    fn keepers(&self) -> Result<Vec<u32>> {
+impl System {
+    /// The PIDs of every job launchd runs for this account now whose label
+    /// starts with `prefix`.
+    fn jobs(prefix: &str) -> Result<Vec<u32>> {
         let domain = format!("gui/{}", nix::unistd::getuid().as_raw());
         let mut pids = Vec::new();
-        for label in atlas_core::launchd::labels(&domain, LABELS)? {
+        for label in atlas_core::launchd::labels(&domain, prefix)? {
             if let atlas_core::launchd::Job::Loaded(loaded) =
                 atlas_core::launchd::job(&domain, &label)?
             {
@@ -927,6 +934,16 @@ impl Processes for System {
             }
         }
         Ok(pids)
+    }
+}
+
+impl Processes for System {
+    fn keepers(&self) -> Result<Vec<u32>> {
+        Self::jobs(LABELS)
+    }
+
+    fn runners(&self) -> Result<Vec<u32>> {
+        Self::jobs(RUNNERS)
     }
 
     fn image(&self, pid: u32) -> Option<PathBuf> {
@@ -950,27 +967,32 @@ pub fn keeper_pids() -> Vec<u32> {
     System.keepers().unwrap_or_default()
 }
 
-/// Why the bundle `bundle` is kept: a VM's session keeper still runs from
-/// it, or which keepers run cannot be told. None when none does.
+/// Why the bundle `bundle` is kept: a VM's session keeper or its Atlas VM
+/// still runs from it, or which run cannot be told. None when none does.
+/// A running VM's Atlas VM is never restarted for an update, and while it
+/// runs its signature is checked against the bundle it runs from, so that
+/// bundle stays until the VM next starts.
 #[must_use]
 pub fn running_from(bundle: &Path) -> Option<String> {
     running_from_with(&System, bundle)
 }
 
 fn running_from_with(processes: &dyn Processes, bundle: &Path) -> Option<String> {
-    let Ok(pids) = processes.keepers() else {
-        return Some("Which VM session keepers run cannot be told.".to_owned());
+    let runs = |pids: Result<Vec<u32>>, who: &str| {
+        let Ok(pids) = pids else {
+            return Some(format!("Which {who}s run cannot be told."));
+        };
+        pids.into_iter().find_map(|pid| match processes.image(pid) {
+            Some(image) if !within(&image, bundle) => None,
+            Some(_) => Some(format!("A {who}, process {pid}, still runs from it.")),
+            None if processes.alive(pid) => {
+                Some(format!("What {who} {pid} runs from cannot be told."))
+            }
+            None => None,
+        })
     };
-    pids.into_iter().find_map(|pid| match processes.image(pid) {
-        Some(image) if !within(&image, bundle) => None,
-        Some(_) => Some(format!(
-            "A VM's session keeper, process {pid}, still runs from it."
-        )),
-        None if processes.alive(pid) => Some(format!(
-            "What VM session keeper {pid} runs from cannot be told."
-        )),
-        None => None,
-    })
+    runs(processes.keepers(), "VM session keeper")
+        .or_else(|| runs(processes.runners(), "VM's Atlas VM"))
 }
 
 /// Whether `path` is inside `bundle`, both resolved; one that cannot be

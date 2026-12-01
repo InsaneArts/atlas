@@ -262,6 +262,16 @@ struct PanelControllerTests {
     await controller.resumeAgent()
     #expect(service.log == ["stop", "resume"])
     #expect(controller.actions.agentRequests == 0)
+    #expect(controller.state.notice == nil, "a Resume that lets agents go on says nothing more")
+  }
+
+  @Test("a Resume that still holds agents says why in the panel")
+  func aHeldResumeSaysWhy() async {
+    let service = ScriptedService()
+    service.resumeOutcome = StopOutcome(warnings: ["The VM did not confirm this Resume; agents stay stopped."])
+    let controller = PanelController.scripted(service)
+    await controller.resumeAgent()
+    #expect(controller.state.notice == "The VM did not confirm this Resume; agents stay stopped.")
   }
 
   @Test("a stop that ends everything keeps the line, and one that left jobs running says so in its place")

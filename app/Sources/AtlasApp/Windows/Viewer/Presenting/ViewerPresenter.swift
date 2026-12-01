@@ -16,7 +16,7 @@ enum ViewerPresenter {
   static func state(_ snapshot: ViewerSnapshot) -> ViewerState {
     let place = snapshot.session.place
     let state = ViewerState(
-      header: tagged(header(snapshot), snapshot),
+      header: picking(tagged(header(snapshot), snapshot), snapshot),
       screen: screen(snapshot),
       footer: footer(snapshot),
       sidebar: sidebar(snapshot),

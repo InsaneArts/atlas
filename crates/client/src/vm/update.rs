@@ -205,6 +205,15 @@ pub(crate) fn under_way(owned: &Value) -> bool {
     )
 }
 
+/// Whether the update a VM's `status` names is being carried out now: under
+/// way, and either begun or owed to a guest Atlas reaches. One only
+/// intended for a guest that cannot be reached is not: why it cannot be
+/// reached is said instead.
+pub(crate) fn advancing(status: &Value) -> bool {
+    let owned = &status["keeper"]["update"];
+    under_way(owned) && (owned["phase"] != "intended" || status["guest"]["ok"] == true)
+}
+
 /// What the status says of updating a VM's Atlas, `judged` by [`said`],
 /// given the update its keeper owns as its hello says it, `owned`: null when
 /// none is kept. One not yet settled, or whose settlement is not yet known

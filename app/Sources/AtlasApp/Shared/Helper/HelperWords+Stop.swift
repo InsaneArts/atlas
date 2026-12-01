@@ -60,4 +60,16 @@ extension HelperWords {
   static func stopSaysMore(_ outcome: StopOutcome) -> Bool {
     !outcome.uncertain.isEmpty || !outcome.isComplete || !outcome.warnings.isEmpty
   }
+
+  /// What a Resume that still holds agents came to, in the service's own words: nil when agents go on.
+  ///
+  /// - Parameter outcome: What the Resume came to.
+  /// - Returns: Why agents stay stopped, such as "The VM did not confirm this Resume; agents stay stopped.", or nil.
+  static func resumeHeld(_ outcome: StopOutcome) -> String? {
+    guard outcome.held else { return nil }
+    let warned = outcome.warnings
+      .map(Words.sentence)
+      .filter { !$0.isEmpty }
+    return warned.isEmpty ? "Agents stay stopped." : warned.joined(separator: " ")
+  }
 }

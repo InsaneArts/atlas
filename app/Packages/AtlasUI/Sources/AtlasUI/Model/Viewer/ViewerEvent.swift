@@ -44,6 +44,10 @@ public enum ViewerEvent: Equatable, Sendable {
   ///
   /// - Parameter from: The row's frame in the window, top left first, so the menu opens over it.
   case showDesktops(from: CGRect)
+  /// The header's desktop popup clicked: the desktops open in a menu under it.
+  ///
+  /// - Parameter below: The popup's frame in the window, top left first, so the menu opens under it.
+  case pickDesktop(below: CGRect)
   /// A desktop picked from that menu: Atlas shows it from now on.
   ///
   /// - Parameter desktop: The desktop's ID.

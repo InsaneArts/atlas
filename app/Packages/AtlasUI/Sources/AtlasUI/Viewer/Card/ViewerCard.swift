@@ -50,7 +50,7 @@ struct ViewerCard<Stage: View>: View {
   /// The header, the stage and the footer, on the card.
   var body: some View {
     VStack(spacing: .zero) {
-      ViewerHeader(state: header, leading: headerLeading, hold: headerHold)
+      ViewerHeader(state: header, leading: headerLeading, hold: headerHold, send: send)
       stage
         .frame(maxWidth: .infinity, maxHeight: .infinity)
       ViewerFooter(state: footer, hold: footerHold, send: send)

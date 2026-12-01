@@ -43,6 +43,8 @@ pub(super) struct Fake {
     pub(super) late: Mutex<Option<(usize, atlas_core::launchd::Loaded)>>,
     /// How many times launchd was looked up.
     pub(super) lookups: Mutex<usize>,
+    /// The file each process runs, by its PID; none told for any other.
+    pub(super) images: Mutex<Vec<(u32, PathBuf)>>,
 }
 
 impl Fake {
@@ -151,6 +153,15 @@ impl System for Fake {
         Ok(PathBuf::from(
             "/Applications/Atlas.app/Contents/Library/Atlas VM.app/Contents/MacOS/AtlasVM",
         ))
+    }
+
+    fn image(&self, pid: u32) -> Option<PathBuf> {
+        self.images
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(of, _)| *of == pid)
+            .map(|(_, image)| image.clone())
     }
 }
 

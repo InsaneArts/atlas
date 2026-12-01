@@ -461,10 +461,12 @@ fn a_damaged_record_is_never_taken_for_none() {
     assert_eq!(Record::kept(folder.path()).unwrap_err().code, Code::State);
 }
 
-/// Keepers running from the files a test names.
+/// Keepers and VM runners running from the files a test names.
 struct Running {
     /// The keepers running; none when that cannot be told.
     keepers: Option<Vec<u32>>,
+    /// The VMs' Atlas VM runners running; none when that cannot be told.
+    runners: Option<Vec<u32>>,
     images: Vec<(u32, Option<PathBuf>)>,
     alive: bool,
 }
@@ -472,6 +474,12 @@ struct Running {
 impl Processes for Running {
     fn keepers(&self) -> Result<Vec<u32>> {
         self.keepers
+            .clone()
+            .ok_or_else(|| Error::new(Code::Platform, "launchctl did not answer."))
+    }
+
+    fn runners(&self) -> Result<Vec<u32>> {
+        self.runners
             .clone()
             .ok_or_else(|| Error::new(Code::Platform, "launchctl did not answer."))
     }
@@ -500,6 +508,7 @@ fn a_bundle_is_kept_while_a_keeper_runs_from_it_and_not_after() {
     let from = |bundle: &Path| Some(bundle.join("Contents/MacOS/atlas"));
     let mut running = Running {
         keepers: Some(vec![7, 8]),
+        runners: Some(Vec::new()),
         images: vec![(7, from(&installed)), (8, from(&previous))],
         alive: true,
     };
@@ -519,10 +528,48 @@ fn a_bundle_is_kept_while_a_keeper_runs_from_it_and_not_after() {
 }
 
 #[test]
+fn a_bundle_is_kept_while_a_running_vms_atlas_vm_runs_from_it_and_not_after() {
+    let folder = tempfile::tempdir().unwrap();
+    let previous = folder.path().join(".Atlas.app.update-x");
+    let installed = folder.path().join("Atlas.app");
+    let runner = "Contents/Library/Atlas VM.app/Contents/MacOS/AtlasVM";
+    for bundle in [&previous, &installed] {
+        let executable = bundle.join(runner);
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::write(executable, b"AtlasVM").unwrap();
+    }
+    // The keeper was handed over to the new build; the VM's Atlas VM, never
+    // restarted for an update, still runs the previous one.
+    let mut running = Running {
+        keepers: Some(vec![7]),
+        runners: Some(vec![9]),
+        images: vec![
+            (7, Some(installed.join("Contents/MacOS/atlas"))),
+            (9, Some(previous.join(runner))),
+        ],
+        alive: true,
+    };
+
+    let kept = running_from_with(&running, &previous).unwrap();
+    assert!(kept.contains("Atlas VM, process 9"), "{kept}");
+
+    // The VM started again, from the new build.
+    running.images[1].1 = Some(installed.join(runner));
+    assert_eq!(running_from_with(&running, &previous), None);
+
+    running.runners = None;
+    assert!(
+        running_from_with(&running, &previous).is_some(),
+        "which runners run cannot be told"
+    );
+}
+
+#[test]
 fn a_bundle_is_kept_when_which_keepers_run_from_it_cannot_be_told() {
     let bundle = Path::new("/Applications/.Atlas.app.update-x");
     let mut running = Running {
         keepers: None,
+        runners: Some(Vec::new()),
         images: Vec::new(),
         alive: true,
     };

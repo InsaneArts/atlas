@@ -94,6 +94,12 @@ struct ViewerControllerTests {
     await viewer.setStopped(false)
     #expect(service.log == ["stop", "resume"])
     #expect(viewer.session.notice == ViewerWords.agentResumed)
+    service.resumeOutcome = StopOutcome(warnings: ["The VM did not confirm this Resume; agents stay stopped."])
+    await viewer.setStopped(false)
+    #expect(
+      viewer.session.notice == "The VM did not confirm this Resume; agents stay stopped.",
+      "a Resume that still holds agents says why"
+    )
     service.fail = ["hold"]
     await viewer.setStopped(true)
     #expect(viewer.session.notice == "hold failed", "a refusal says why")

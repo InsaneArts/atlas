@@ -11,6 +11,9 @@ public struct ViewerHeaderState: Equatable, Sendable {
   public var showsWhat: Bool
   /// A tag at the line's trailing end, such as "Screen · Hidden from agents" while the person signs in; nil for none.
   public var tag: String?
+  /// The title of the desktop shown, such as "VM", on the popup at the header's trailing end that picks the desktop
+  /// shown, while more than one is set up; nil while one is.
+  public var desktop: String?
 
   /// The words the header draws, who and what as they show, which tell one line from the next: new words swap the
   /// line, a new tone for the same words lands in place.
@@ -26,11 +29,20 @@ public struct ViewerHeaderState: Equatable, Sendable {
   ///   - tone: How `who` reads; quiet by default.
   ///   - showsWhat: Whether `what` shows; yes by default.
   ///   - tag: A tag at the line's trailing end; none by default.
-  public init(who: String, what: String = "", tone: StatusTone = .quiet, showsWhat: Bool = true, tag: String? = nil) {
+  ///   - desktop: The title of the desktop shown, on the popup that picks it; none by default.
+  public init(
+    who: String,
+    what: String = "",
+    tone: StatusTone = .quiet,
+    showsWhat: Bool = true,
+    tag: String? = nil,
+    desktop: String? = nil
+  ) {
     self.who = who
     self.what = what
     self.tone = tone
     self.showsWhat = showsWhat
     self.tag = tag
+    self.desktop = desktop
   }
 }

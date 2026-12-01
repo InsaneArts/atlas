@@ -614,6 +614,12 @@ impl Client {
             (Some(_), _) | (None, true) => None,
             (None, false) => crate::vm::start::stopped_now(self).await,
         };
+        // Its power, as Atlas VM alone says it, while no observation of the
+        // guest does: the person's Stop and Start never wait on the guest.
+        let power = match (&observed, &stopped) {
+            (None, None) => crate::vm::start::power_now(self).await,
+            _ => None,
+        };
         let session = match &stopped {
             // Said whole, with how it starts, where doctor and the readiness say it.
             Some(stopped) => Err(Error::new(
@@ -675,7 +681,7 @@ impl Client {
             "runner": match (&observed, &stopped) {
                 (Some(observed), _) => json!(observed.runner),
                 (None, Some(_)) => json!({"ok": true, "power": "stopped", "confirmed": true}),
-                (None, None) => Value::Null,
+                (None, None) => power.unwrap_or(Value::Null),
             },
             "station": {"stop": station, "handover": self.handover_unfinished(),
                 "maintenance": said,
@@ -1029,7 +1035,9 @@ fn guest_held(name: &str, hello: &Value) -> Option<Error> {
             format!("{name}'s pairing with this Mac was revoked, so it holds agents.")
         }
         (Some("stopped"), _) => format!("{name} holds agents {resume}."),
-        _ => format!("{name}'s own Stop cannot be read, so agents wait {resume}."),
+        // No hello heard: nothing for the person to resume, only Atlas to
+        // reach the VM again.
+        _ => format!("{name}'s own Stop cannot be read until Atlas reaches it, so agents wait."),
     };
     Some(Error::new(Code::Stopped, why))
 }
@@ -1235,13 +1243,9 @@ fn station_held(name: &str, status: &Value) -> Option<String> {
     let stop = &status["station"]["stop"];
     match (stop["state"].as_str(), stop["why"].as_str()) {
         (Some("clear"), _) => None,
-        (Some("stopped"), Some("update"))
-            if crate::vm::update::under_way(&status["keeper"]["update"]) =>
-        {
-            Some(format!(
-                "Atlas in {name} is being updated; agents wait until it is done."
-            ))
-        }
+        (Some("stopped"), Some("update")) if crate::vm::update::advancing(status) => Some(format!(
+            "Atlas in {name} is being updated; agents wait until it is done."
+        )),
         (Some("stopped"), Some("update")) => Some(format!(
             "An update of Atlas stopped agents on {name}; they wait {resume}."
         )),

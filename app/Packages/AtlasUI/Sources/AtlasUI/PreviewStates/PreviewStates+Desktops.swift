@@ -23,7 +23,7 @@
     /// right-click menu names the desktop, with no Switch or Log Out, which are Second Login's.
     @MainActor public static let viewerTwoDesktops: ViewerState = {
       var state = viewerSessions
-      state.header = ViewerHeaderState(who: SessionSamples.claudeTitle, what: "Claude Code · has work")
+      state.header = ViewerHeaderState(who: SessionSamples.claudeTitle, what: "Claude Code · has work", desktop: "work")
       state.sidebar.helper.line = "VM work · 1440 × 900"
       state.sidebar.helper.desktops = desktopItems
       state.sidebar.helper.menu = vmHelperMenu(state.sidebar.helper.menu)

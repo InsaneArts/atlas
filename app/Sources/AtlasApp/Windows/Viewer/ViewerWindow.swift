@@ -80,33 +80,59 @@ final class ViewerWindow: NSWindow, NSWindowDelegate, WindowPresenting {
     followDesktops()
   }
 
-  /// What the person did in the window: the sidebar's foot row opens the desktops' menu here, everything else goes to
-  /// the controller.
+  /// What the person did in the window: the sidebar's foot row and the header's popup open the desktops' menu here,
+  /// everything else goes to the controller.
   ///
   /// - Parameter event: The event.
   func handle(_ event: ViewerEvent) {
     switch event {
     case .showDesktops(let frame): openDesktops(over: frame)
+    case .pickDesktop(let frame): openDesktops(below: frame)
     default: controller.send(event)
     }
   }
 
-  /// Opens the desktops' menu over the sidebar's foot row, its leading edge on the row's, then Desktop Settings…,
-  /// which opens Settings on the desktops. A desktop picked is shown from then on.
+  /// Opens the desktops' menu over the sidebar's foot row, its leading edge on the row's.
   ///
   /// - Parameter frame: The row's frame in the window, top left first.
   private func openDesktops(over frame: CGRect) {
+    guard let menu = desktopsMenu() else { return }
+    // SwiftUI's frames run down from the top: the menu's foot sits just over the row.
+    openMenu(menu, top: frame.minY - Self.menuGap - menu.size.height, leading: frame.minX)
+  }
+
+  /// Opens the desktops' menu under the header's popup, its trailing edge on the popup's, so it stays in the window.
+  ///
+  /// - Parameter frame: The popup's frame in the window, top left first.
+  private func openDesktops(below frame: CGRect) {
+    guard let menu = desktopsMenu() else { return }
+    openMenu(menu, top: frame.maxY + Self.menuGap, leading: frame.maxX - menu.size.width)
+  }
+
+  /// The desktops, each with its dot and state, the one shown checked, then Desktop Settings…, which opens Settings on
+  /// the desktops; a desktop picked is shown from then on. Nil while one desktop is set up.
+  ///
+  /// - Returns: The menu, or nil.
+  private func desktopsMenu() -> NSMenu? {
     let helper = controller.state.sidebar.helper
-    guard let content = contentView, helper.picksDesktop else { return }
-    let menu = DesktopMenu.menu(
+    guard helper.picksDesktop else { return nil }
+    return DesktopMenu.menu(
       helper.desktops,
       view: { [weak self] desktop in self?.controller.send(.view(desktop: desktop)) },
       openSettings: { [weak self] in self?.controller.send(.openSettings) }
     )
-    // The menu's top left, so its foot sits just over the row; SwiftUI's frames run down from the top, and a view
-    // that is not flipped runs up from the bottom.
-    let top = frame.minY - Self.menuGap - menu.size.height
-    let point = NSPoint(x: frame.minX, y: content.isFlipped ? top : content.bounds.height - top)
+  }
+
+  /// Pops `menu` up with its top left at `top` and `leading`, in SwiftUI's window coordinates, which run down from the
+  /// top; a view that is not flipped runs up from the bottom.
+  ///
+  /// - Parameters:
+  ///   - menu: The menu.
+  ///   - top: Its top edge.
+  ///   - leading: Its leading edge.
+  private func openMenu(_ menu: NSMenu, top: CGFloat, leading: CGFloat) {
+    guard let content = contentView else { return }
+    let point = NSPoint(x: leading, y: content.isFlipped ? top : content.bounds.height - top)
     menu.popUp(positioning: nil, at: point, in: content)
   }
 

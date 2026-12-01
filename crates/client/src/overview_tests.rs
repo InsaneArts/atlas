@@ -2304,6 +2304,7 @@ fn an_update_still_under_way_is_said_as_updating_with_no_resume_until_it_is_done
         crate::capability::Doctor::vm(
             json!({"ok": true, "proven": false, "desktop": {"kind": "vm", "name": "work"},
                 "keeper": {"live": power == "running", "update": {"phase": phase}},
+                "guest": {"ok": power == "running"},
                 "runner": {"ok": true, "power": power, "confirmed": true},
                 "station": {"stop": {"state": "stopped", "why": "update"},
                     "maintenance": {"state": "none"}}}),
@@ -2334,5 +2335,25 @@ fn an_update_still_under_way_is_said_as_updating_with_no_resume_until_it_is_done
     assert_eq!(
         done["reason"], "Atlas in work was updated, so agents wait until you resume them.",
         "{done}"
+    );
+
+    // Owed to a guest Atlas cannot reach: why it cannot be reached is said,
+    // never an update that has not begun.
+    let unreached = crate::capability::Doctor::vm(
+        json!({"ok": true, "proven": false, "desktop": {"kind": "vm", "name": "work"},
+            "notReady": "work was not dialled: it still runs a copy of Atlas that was removed.",
+            "keeper": {"live": true, "update": {"phase": "intended"}},
+            "guest": {"ok": false, "code": "identity"},
+            "runner": {"ok": true, "power": "running", "confirmed": true},
+            "station": {"stop": {"state": "stopped", "why": "update"},
+                "maintenance": {"state": "none"}}}),
+        client.unreachable(),
+    );
+    let unreached = shown(unreached);
+    assert_eq!(unreached["mode"], "unavailable", "{unreached}");
+    assert_eq!(
+        unreached["reason"],
+        "work was not dialled: it still runs a copy of Atlas that was removed.",
+        "{unreached}"
     );
 }

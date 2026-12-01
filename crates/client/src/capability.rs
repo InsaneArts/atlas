@@ -127,13 +127,19 @@ impl Doctor {
         // This Mac's own Stop, said before the VM's power: the person's Start
         // runs under it, and their Resume lifts it.
         let station = &status["station"]["stop"];
+        // An update owed to a guest Atlas cannot reach has not begun: why it
+        // cannot be reached is what keeps it, never the update.
+        let owed_unreached = station["why"] == "update"
+            && crate::vm::update::under_way(&status["keeper"]["update"])
+            && !crate::vm::update::advancing(&status);
         let mode = if let Some(why) = maintained {
             VmMode::Maintained(why)
+        } else if status["ok"] == true && station["state"] == "stopped" && owed_unreached && !off {
+            VmMode::Unavailable(first.clone())
         } else if status["ok"] == true && station["state"] == "stopped" {
             VmMode::StationStopped {
                 update: station["why"] == "update",
-                updating: station["why"] == "update"
-                    && crate::vm::update::under_way(&status["keeper"]["update"]),
+                updating: station["why"] == "update" && crate::vm::update::advancing(&status),
                 off,
             }
         } else if status["ok"] == true && off {

@@ -46,6 +46,10 @@ pub enum Untrusted {
     NotAtlasVm,
     /// The process listening is not the runner launchd runs for the VM.
     NotLaunchds,
+    /// The runner launchd runs for the VM still runs a copy of Atlas that
+    /// is gone, so its signature can no longer be checked: it moves to the
+    /// installed build once the VM is stopped.
+    Removed,
 }
 
 impl fmt::Display for Untrusted {
@@ -58,6 +62,10 @@ impl fmt::Display for Untrusted {
             Self::NotASocket => "the VM's station path is not a socket of this account's",
             Self::NotAtlasVm => "the VM's station socket is not served by Atlas VM",
             Self::NotLaunchds => "the VM's station socket is not served by the runner launchd runs",
+            Self::Removed => {
+                "it still runs a copy of Atlas that was removed. Stop it in Atlas Settings › \
+                 Desktops, then start it again"
+            }
         })
     }
 }
@@ -255,9 +263,21 @@ fn trusted_with(
         )
     })?;
     if let Err(why) = judge_peer(listening(&stream), facts.launchd, vms.uid) {
+        let why = match (why, facts.launchd) {
+            (Untrusted::NotAtlasVm, Some(pid)) if removed(system, pid) => Untrusted::Removed,
+            _ => why,
+        };
         return Err(Refused::Untrusted { why, facts });
     }
     Ok(stream)
+}
+
+/// Whether the runner `pid` runs a file that is no longer there, as an
+/// update that removed the copy of Atlas it ran from leaves it.
+fn removed(system: &impl System, pid: u32) -> bool {
+    system
+        .image(pid)
+        .is_some_and(|image| matches!(std::fs::symlink_metadata(&image), Err(error) if error.kind() == std::io::ErrorKind::NotFound))
 }
 
 /// The way to a VM's guest for one purpose: each dial a new trusted

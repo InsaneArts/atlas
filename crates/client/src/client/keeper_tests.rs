@@ -163,8 +163,7 @@ fn each_rule_failing() -> [Failing; 22] {
         ),
         (
             |status| status["guest"]["stop"] = json!({"state": "unknown"}),
-            "work's own Stop cannot be read, so agents wait until the person resumes them from \
-             the Atlas menu bar.",
+            "work's own Stop cannot be read until Atlas reaches it, so agents wait.",
         ),
         (
             |status| status["guest"]["agents"]["stopped"] = json!(true),

@@ -230,3 +230,51 @@ fn a_station_socket_nothing_answers_on_is_said_unreached_by_the_vms_name() {
     assert_eq!(error.error, "Could not reach work.");
     assert!(!error.error.contains(desktop().as_str()));
 }
+
+#[test]
+fn a_runner_whose_copy_of_atlas_was_removed_is_said_so_with_what_brings_it_back() {
+    let (_home, vms) = short_home();
+    let station = vms.folder(&desktop()).join("station");
+    let _listening = std::os::unix::net::UnixListener::bind(&station).unwrap();
+    let system = Fake::new();
+    let pid = std::process::id();
+    *system.job.lock().unwrap() = Some(atlas_core::launchd::Loaded {
+        pid: Some(pid),
+        ..atlas_core::launchd::Loaded::default()
+    });
+    let gone = vms.folder(&desktop()).join(".Atlas.app.update-x/AtlasVM");
+    system.images.lock().unwrap().push((pid, gone));
+
+    let refused = trusted_with(&vms, &system, signed_vm, &desktop(), "work").unwrap_err();
+
+    assert!(
+        matches!(
+            refused,
+            Refused::Untrusted {
+                why: Untrusted::Removed,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.into_error("work").error,
+        "work was not dialled: it still runs a copy of Atlas that was removed. Stop it in Atlas \
+         Settings › Desktops, then start it again."
+    );
+
+    // A runner whose file is there is judged by its signature alone.
+    let here = std::env::current_exe().unwrap();
+    *system.images.lock().unwrap() = vec![(pid, here)];
+    let refused = trusted_with(&vms, &system, signed_vm, &desktop(), "work").unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            Refused::Untrusted {
+                why: Untrusted::NotAtlasVm,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+}

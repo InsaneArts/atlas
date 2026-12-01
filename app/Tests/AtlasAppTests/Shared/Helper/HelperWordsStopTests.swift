@@ -70,4 +70,15 @@ struct HelperWordsStopTests {
     let warned = StopOutcome(warnings: ["The helper could not be reached"])
     #expect(HelperWords.stopped(warned, titles: Self.titles) == "Agents stopped. The helper could not be reached.")
   }
+
+  @Test("a Resume that still holds agents says why, and one that lets them go on says nothing more")
+  func aHeldResumeSaysWhy() {
+    var held = StopOutcome(warnings: ["The VM did not confirm this Resume; agents stay stopped."])
+    #expect(HelperWords.resumeHeld(held) == "The VM did not confirm this Resume; agents stay stopped.")
+    held.warnings = []
+    #expect(HelperWords.resumeHeld(held) == "Agents stay stopped.")
+    var resumed = StopOutcome()
+    resumed.held = false
+    #expect(HelperWords.resumeHeld(resumed) == nil)
+  }
 }

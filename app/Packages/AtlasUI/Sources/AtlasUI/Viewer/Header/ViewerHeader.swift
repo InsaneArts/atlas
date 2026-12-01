@@ -17,9 +17,27 @@ struct ViewerHeader: View {
   /// How much of its room the line holds back at its trailing end while the sidebar moves, so its words are not laid
   /// out again as the card's edge travels (``SidebarSlide``); none at rest.
   var hold: CGFloat = .zero
+  /// Receives the desktop popup's click.
+  var send: @MainActor (ViewerEvent) -> Void = { _ in }
 
-  /// The two parts, on one line, swapping together.
+  /// The two parts, on one line, swapping together, and the desktop popup at its trailing end while there is one.
   var body: some View {
+    HStack(spacing: ViewerLayout.headerGap) {
+      words
+      if let desktop = state.desktop {
+        ViewerDesktopButton(title: desktop, send: send)
+          .transition(.opacity)
+      }
+    }
+    .animation(Motion.fade, value: state.desktop)
+    .padding(.leading, leading)
+    .padding(.trailing, ViewerLayout.headerInset + hold)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .frame(height: ViewerLayout.headerHeight)
+  }
+
+  /// Who and what, with the tag at their trailing end; VoiceOver reads them as one.
+  private var words: some View {
     LineSwap(state, id: \.words) { header in
       HStack(spacing: ViewerLayout.headerGap) {
         Text(header.who)
@@ -45,10 +63,6 @@ struct ViewerHeader: View {
       }
     }
     .animation(Motion.fade, value: state.tag)
-    .padding(.leading, leading)
-    .padding(.trailing, ViewerLayout.headerInset + hold)
-    .frame(maxWidth: .infinity, alignment: .leading)
-    .frame(height: ViewerLayout.headerHeight)
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isHeader)
   }

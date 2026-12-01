@@ -227,6 +227,9 @@ trait System {
     fn machines(&self) -> Option<Vec<Instance>>;
     /// The program Atlas VM is, in the Atlas.app the station runs from.
     fn program(&self) -> Result<PathBuf>;
+    /// The file the process `pid` runs, as the kernel names it now; none
+    /// when that cannot be told.
+    fn image(&self, pid: u32) -> Option<PathBuf>;
 }
 
 /// A VM's station-operation lock, held: the proof the internal form of each
@@ -412,6 +415,10 @@ impl System for Real {
             .join(atlas_core::app_bundle::VM_BUNDLE)
             .join("Contents/MacOS")
             .join(atlas_core::app_bundle::VM_EXECUTABLE))
+    }
+
+    fn image(&self, pid: u32) -> Option<PathBuf> {
+        atlas_core::app_bundle::signature::executable_of(pid)
     }
 }
 
