@@ -106,6 +106,20 @@ struct PanelDesktopsTests {
     #expect(panel.actions.desktops.moves == 1)
   }
 
+  @Test("while a pick moves to another desktop the panel's popup already names it")
+  func thePopupNamesTheDesktopASwitchMovesTo() async throws {
+    let service = ScriptedService()
+    service.reply = Self.idle
+    service.desktopList = DesktopLists.two(shown: "second-login")
+    let panel = PanelController.scripted(service)
+    await panel.readStatus()
+    panel.actions.desktops.switching = "work"
+    #expect(panel.state.desktop?.title == "work")
+    #expect(panel.state.desktop?.items.first(where: \.isViewed)?.id == "second-login", "checked once it is shown")
+    panel.actions.desktops.switching = nil
+    #expect(panel.state.desktop?.title == "Second Login")
+  }
+
   @Test("a reply for another desktop after a switch is dropped, and a refused one is no failure")
   func aReplyForAnotherDesktopIsDropped() async throws {
     let service = ScriptedService()

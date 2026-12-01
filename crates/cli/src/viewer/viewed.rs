@@ -77,16 +77,36 @@ impl Viewer {
         }
     }
 
+    /// Keep `key` as the desktop the person chose to view, in the station's
+    /// folder when this service keeps one.
+    ///
+    /// # Errors
+    ///
+    /// Fails when the choice cannot be kept.
+    async fn choose(&self, key: RecordKey) -> Result<()> {
+        let home = unpoisoned(&self.station_home).clone();
+        if let Some(home) = home {
+            let kept = key.clone();
+            tokio::task::spawn_blocking(move || keep(&home, &kept))
+                .await
+                .map_err(|_| Error::new(Code::Io, "The desktop viewed could not be kept"))??;
+        }
+        *unpoisoned(&self.viewed) = Some(key);
+        Ok(())
+    }
+
     /// View the desktop `body` names by its ID: it is kept as the person's
     /// choice, control on the one viewed before is let go, and the service
-    /// views it from then on. Viewing the one viewed already changes
-    /// nothing.
+    /// views it from then on. Reads of the one viewed under way end first,
+    /// and its control is waited on to end, for a while. Viewing the one
+    /// viewed already changes nothing.
     ///
     /// # Errors
     ///
     /// Refuses a request naming no desktop, or one the settings do not list,
-    /// and one whose control or sign-in could not be let go of yet; fails
-    /// when the choice cannot be kept.
+    /// and one whose control or sign-in could not be let go of in that
+    /// while, the one viewed then staying chosen; fails when the choice
+    /// cannot be kept.
     pub(super) async fn view(self: &Arc<Self>, body: &Value) -> Result<Value> {
         let Some(named) = body["desktop"].as_str() else {
             return Err(Error::new(
@@ -96,23 +116,18 @@ impl Viewer {
         };
         self.follow_settings().await;
         let desk = self.desk(named).ok_or_else(super::http::another_desktop)?;
-        let key = desk.client.desktop().record_key();
-        let home = unpoisoned(&self.station_home).clone();
-        if let Some(home) = home {
-            let kept = key.clone();
-            tokio::task::spawn_blocking(move || keep(&home, &kept))
-                .await
-                .map_err(|_| Error::new(Code::Io, "The desktop viewed could not be kept"))??;
-        }
-        *unpoisoned(&self.viewed) = Some(key);
-        self.follow_settings().await;
+        let before = self.client().desktop().record_key();
+        self.choose(desk.client.desktop().record_key()).await?;
+        self.follow_settings_now().await;
 
         if self.client().desktop().id().as_str() != named {
+            // Nothing moves later on its own: the one viewed stays chosen.
+            let viewed = self.client().selected.name.clone();
+            self.choose(before).await?;
             return Err(Error::new(
                 Code::Busy,
                 format!(
-                    "Atlas is still letting go of control of {}; {} is viewed once it has.",
-                    self.client().selected.name,
+                    "Atlas couldn't switch to {}: {viewed} is still busy. Try again in a moment.",
                     desk.name
                 ),
             ));

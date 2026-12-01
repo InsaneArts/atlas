@@ -3,7 +3,8 @@ import AtlasStatus
 import AtlasUI
 
 extension PanelPresenter {
-  /// The popup beside ⋯ while more than one desktop is set up: the title of the desktop the panel shows, and every
+  /// The popup beside ⋯ while more than one desktop is set up: the title of the desktop the panel shows, or the one a
+  /// pick is moving to, and every
   /// desktop with its dot and state, the one shown checked, pressed while its menu is open; nil while one is, when the
   /// header is as it always was.
   ///
@@ -14,7 +15,7 @@ extension PanelPresenter {
   static func desktopPicker(_ snapshot: PanelSnapshot, mode: Mode) -> PanelDesktopPicker? {
     guard let title = DesktopItems.shownTitle(snapshot.desktops) else { return nil }
     return PanelDesktopPicker(
-      title: title,
+      title: snapshot.switchingTo ?? title,
       items: DesktopItems.items(snapshot.desktops, shown: mode),
       isOpen: snapshot.session.desktopsOpen
     )

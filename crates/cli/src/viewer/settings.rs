@@ -15,7 +15,25 @@ use atlas_core::{
     files,
 };
 use serde_json::json;
-use std::{path::Path, sync::Arc};
+use std::{
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// The longest a move the person asked for waits for reads of the desktop
+/// viewed and for its control to end.
+const MOVE_WAIT: Duration = Duration::from_secs(10);
+
+/// How a move to another desktop waits for the one viewed.
+#[derive(Clone, Copy)]
+enum Moving {
+    /// Only for a moment: a later read tries again.
+    Later,
+    /// Until reads under way end and control has ended, or the moment
+    /// given: the person is waiting on it.
+    By(Instant),
+}
 
 impl Viewer {
     /// Follow the settings file. Only a change to the file's text, or to the
@@ -29,9 +47,22 @@ impl Viewer {
     /// later read. The record follows the default desktop on every read, so
     /// a move that failed is tried again.
     pub(super) async fn follow_settings(self: &Arc<Self>) {
+        self.follow(Moving::Later).await;
+    }
+
+    /// [`Viewer::follow_settings`] for a move the person is waiting on:
+    /// reads of the desktop viewed that are under way end first, and its
+    /// control is waited on to end, for up to [`MOVE_WAIT`]. Never under a
+    /// request that holds the desktop it named.
+    pub(super) async fn follow_settings_now(self: &Arc<Self>) {
+        self.follow(Moving::By(Instant::now() + MOVE_WAIT)).await;
+    }
+
+    /// Follow the settings file, moving to another desktop as `moving` says.
+    async fn follow(self: &Arc<Self>, moving: Moving) {
         let keep = || self.client().selected.desktop.activity().keep();
         let before = keep();
-        self.apply_settings().await;
+        self.apply_settings(moving).await;
         let mut moved = keep() != before;
         // Kept before the signal, which coalesces: a folder served only
         // between two prunings is pruned all the same.
@@ -53,7 +84,7 @@ impl Viewer {
     /// Serve what the settings file names, when its text or the desktop the
     /// person chose to view changed: every desktop it lists, the one viewed
     /// among them.
-    async fn apply_settings(self: &Arc<Self>) {
+    async fn apply_settings(self: &Arc<Self>, moving: Moving) {
         let Some(path) = self.settings.clone() else {
             return;
         };
@@ -93,7 +124,7 @@ impl Viewer {
         let Some(next) = listed.map(|desk| desk.client) else {
             return;
         };
-        self.switch_to(next, seen).await;
+        self.switch_to(next, seen, moving).await;
     }
 
     /// Serve `next`, another desktop, in place of the one served now, once
@@ -102,12 +133,31 @@ impl Viewer {
     /// waited on for a moment; while control is still held (or being
     /// taken), or a sign-in an earlier service died holding is still the
     /// person's to finish there, nothing changes. Its frames go with it.
-    async fn switch_to(self: &Arc<Self>, next: Arc<Client>, seen: (Vec<u8>, Option<RecordKey>)) {
-        self.release_shortly().await;
+    /// `moving` says how long the release and reads under way are waited on.
+    async fn switch_to(
+        self: &Arc<Self>,
+        next: Arc<Client>,
+        seen: (Vec<u8>, Option<RecordKey>),
+        moving: Moving,
+    ) {
+        let switching = match moving {
+            Moving::Later => {
+                self.release_shortly().await;
+                // Never under a request that holds the helper it named.
+                self.pinned.try_write().ok()
+            }
+            Moving::By(deadline) => {
+                let deadline = tokio::time::Instant::from_std(deadline);
+                let _ = tokio::time::timeout_at(deadline, self.release_in_background()).await;
+                // New reads wait behind this one, so those under way end.
+                tokio::time::timeout_at(deadline, self.pinned.write())
+                    .await
+                    .ok()
+            }
+        };
 
         {
-            // Never under a request that holds the helper it named.
-            let Ok(_switching) = self.pinned.try_write() else {
+            let Some(_switching) = switching else {
                 return;
             };
             let mut lease = self.lease.lock().await;

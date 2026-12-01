@@ -44,6 +44,8 @@ struct PanelSnapshot {
   var askPictures: [String: DesktopPicture] = [:]
   /// The desktops the service serves and the one shown, as last read; nil before it was read.
   var desktops: DesktopList?
+  /// The title of the desktop a pick is moving to, until the service answers; nil while none runs.
+  var switchingTo: String?
 
   /// How the panel names the desktop it shows.
   var noun: DesktopNoun { DesktopNoun.shown(desktops) }

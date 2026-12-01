@@ -6,6 +6,8 @@ extension ViewerClient {
   /// How long a VM's Start or Stop may take, in seconds: 240, past the service's own waits for the keeper, the
   /// VM's boot and its session (180 s), and its keeper's lift after a start (20 s).
   static let powerTimeout: TimeInterval = 240
+  /// How long a move to another desktop may take: the service waits up to 10 seconds for the desktop viewed to let go.
+  static let viewTimeout: TimeInterval = 20
   /// How long showing a VM's maintenance window may take, in seconds: 90, past Atlas VM's answer to the window's
   /// change.
   static let showWindowTimeout: TimeInterval = 90
@@ -61,7 +63,7 @@ extension ViewerClient {
       /// The desktop's ID.
       let desktop: String
     }
-    _ = try await post("view", Body(desktop: desktop))
+    _ = try await post("view", Body(desktop: desktop), timeout: Self.viewTimeout)
     viewed.view(desktop)
   }
 

@@ -178,7 +178,11 @@ final class HelperActions {
   /// - Returns: Why it is not shown, a refused release included; nil once it is, or while another pick runs.
   func view(_ desktop: String) async -> String? {
     guard begin(.view) else { return nil }
-    defer { running.remove(.view) }
+    desktops.switching = desktop
+    defer {
+      desktops.switching = nil
+      running.remove(.view)
+    }
     if let refused = await freeHelper(.view) { return refused }
     do {
       try await service.view(desktop)

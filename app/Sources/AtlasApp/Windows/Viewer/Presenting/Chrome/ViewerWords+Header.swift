@@ -27,6 +27,14 @@ extension ViewerWords {
     "has \(desktop)"
   }
 
+  /// The header while a pick moves to another desktop.
+  ///
+  /// - Parameter desktop: The title of the desktop it moves to.
+  /// - Returns: "Switching to work…"
+  static func switching(to desktop: String) -> String {
+    "Switching to \(desktop)…"
+  }
+
   /// When the paused picture is from, after "Paused" in the header.
   ///
   /// - Parameter time: When it was read, on the person's clock.

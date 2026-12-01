@@ -9,11 +9,14 @@ extension ViewerPresenter {
   /// ready, in its tone; while the picture is paused, "Paused picture from 10:31", when the newest picture was read,
   /// or "Picture paused" before any was; the session that has the helper and "has the helper", or "has work" while more
   /// than one desktop is set up, while sessions show;
-  /// else the helper's state.
+  /// else the helper's state. While a pick moves to another desktop, "Switching to work…" before all of them.
   ///
   /// - Parameter snapshot: What the controller holds.
   /// - Returns: The header.
   static func header(_ snapshot: ViewerSnapshot) -> ViewerHeaderState {
+    if let target = snapshot.switchingTo {
+      return ViewerHeaderState(who: ViewerWords.switching(to: target))
+    }
     let shown = DesktopItems.shownTitle(snapshot.desktops)
     if snapshot.holdingControl {
       let what = shown.map(ViewerWords.haveControl(of:)) ?? ViewerWords.haveControl

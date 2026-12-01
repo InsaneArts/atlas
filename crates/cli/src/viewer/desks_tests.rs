@@ -278,6 +278,59 @@ async fn viewing_another_desktop_releases_control_on_the_one_viewed_before() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn viewing_another_desktop_waits_for_a_read_still_under_way_then_views_it() {
+    let two = Two::new().await;
+    let work = Two::id(&two.work);
+    // A status read of the one viewed, slow as a VM's can be, still runs.
+    let (reading, read_begun) = tokio::sync::oneshot::channel();
+    let viewer = two.viewer.clone();
+    let slow = tokio::spawn(async move {
+        let _pinned = viewer.pinned.read().await;
+        reading.send(()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    });
+    read_begun.await.unwrap();
+
+    let (status, viewed) = post(&two.viewer, "view", &json!({"desktop": work}), true).await;
+
+    assert_eq!(status, 200, "{viewed}");
+    assert_eq!(two.viewer.client().desktop().id().as_str(), work);
+    assert!(slow.is_finished(), "the read ended before the move");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_switch_the_one_viewed_holds_up_too_long_is_undone_and_said_plainly() {
+    let two = Two::new().await;
+    let main = Two::id(&two.main);
+    let work = Two::id(&two.work);
+    let (reading, read_begun) = tokio::sync::oneshot::channel();
+    let viewer = two.viewer.clone();
+    let stuck = tokio::spawn(async move {
+        let _pinned = viewer.pinned.read().await;
+        reading.send(()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    });
+    read_begun.await.unwrap();
+
+    let (status, refused) = post(&two.viewer, "view", &json!({"desktop": work}), true).await;
+
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "Atlas couldn't switch to work: main is still busy. Try again in a moment."
+    );
+    stuck.abort();
+    let _ = stuck.await;
+    // Nothing moves later on its own.
+    two.viewer.follow_settings().await;
+    assert_eq!(two.viewer.client().desktop().id().as_str(), main);
+    assert!(
+        crate::viewer::viewed::read(&two.home) == Some(two.main.desktop().record_key()),
+        "the one viewed stays the kept choice"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_viewed_desktop_falls_back_to_the_default_once_removed() {
     let two = Two::new().await;
     let work = Two::id(&two.work);

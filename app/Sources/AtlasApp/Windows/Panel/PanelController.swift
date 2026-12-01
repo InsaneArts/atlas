@@ -127,7 +127,8 @@ final class PanelController {
       wrongAccountDismissed: wrongAccountDismissed,
       asks: actions.asks.list,
       askPictures: actions.asks.pictures,
-      desktops: actions.desktops.list
+      desktops: actions.desktops.list,
+      switchingTo: actions.desktops.switchingTitle
     )
   }
 

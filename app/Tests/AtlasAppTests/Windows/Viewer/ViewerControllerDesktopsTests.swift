@@ -52,6 +52,19 @@ struct ViewerControllerDesktopsTests {
     #expect(ViewerPresenter.state(snapshot).header.desktop == nil)
   }
 
+  @Test("while a pick moves to another desktop the header says so and its popup names that desktop")
+  func theHeaderSaysTheSwitchUnderWay() throws {
+    var snapshot = try ViewerPresenterHelperLineTests.reading("observing", "idle")
+    snapshot.desktops = DesktopLists.two(shown: "work", work: DesktopLists.work(.idle))
+    snapshot.switchingTo = "Second Login"
+    let header = ViewerPresenter.state(snapshot).header
+    #expect(header.who == "Switching to Second Login…")
+    #expect(header.what.isEmpty)
+    #expect(header.desktop == "Second Login")
+    snapshot.switchingTo = nil
+    #expect(ViewerPresenter.state(snapshot).header.desktop == "work")
+  }
+
   @Test("picking a desktop from the window gives its control back first, then shows only that desktop")
   func pickingADesktopGivesControlBackFirst() async throws {
     let service = ScriptedService()
@@ -70,6 +83,7 @@ struct ViewerControllerDesktopsTests {
     #expect(service.log.filter { $0.hasPrefix("view") } == ["view work"])
     #expect(viewer.state.sidebar.helper.desktops.first(where: \.isViewed)?.id == "work")
     #expect(viewer.desktopMoves == viewer.actions.desktops.moves, "the window followed its own pick")
+    try await settle("the switch never ended") { viewer.actions.desktops.switching == nil }
     viewer.close()
   }
 

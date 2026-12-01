@@ -11,6 +11,8 @@ final class DesktopStore {
   private(set) var list: DesktopList?
   /// How many times the desktop shown moved since the list was first read, whichever window or command moved it.
   private(set) var moves = 0
+  /// The ID of the desktop a pick is moving to, until the service answers; nil while none runs.
+  var switching: String?
   /// The viewer service it reads.
   @ObservationIgnored private let service: any ViewerService
 
@@ -42,6 +44,14 @@ final class DesktopStore {
   var viewed: DesktopList.Entry? {
     guard let list else { return nil }
     return list.desktops.first { $0.id == list.viewed } ?? list.desktops.first(where: \.isViewed)
+  }
+
+  /// The title of the desktop a pick is moving to, until the service answers; nil while none runs.
+  var switchingTitle: String? {
+    guard let switching else { return nil }
+    return list?.desktops
+      .first { $0.id == switching }
+      .map(Words.title(of:))
   }
 
   /// Each desktop's title by its name in the settings, as a Stop names them.

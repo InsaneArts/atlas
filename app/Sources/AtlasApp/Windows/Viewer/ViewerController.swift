@@ -82,7 +82,8 @@ final class ViewerController {
       panes: panesModel.panes,
       date: dependencies.wallClock(),
       asks: actions.asks.list,
-      desktops: actions.desktops.list
+      desktops: actions.desktops.list,
+      switchingTo: actions.desktops.switchingTitle
     )
   }
 
