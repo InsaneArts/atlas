@@ -41,6 +41,9 @@ extension ViewerStatus {
     /// The desktop it acts on, once the service serves more than one; nil from a service that serves one, and in a
     /// status, which lists the desktop viewed alone.
     public var desktop: HostSessionDesktop?
+    /// How many actions it did on its desktop, as that desktop's records count them: sent for a session on another
+    /// desktop than the one viewed; nil otherwise, and for one with no record.
+    public var actions: Int?
 
     /// The session's identity: its key.
     public var id: String { key }
@@ -66,6 +69,7 @@ extension ViewerStatus {
     ///   - uncertainRow: The row id of its newest action whose outcome is unknown.
     ///   - uncertainVerb: That action's verb.
     ///   - desktop: The desktop it acts on; none by default.
+    ///   - actions: How many actions it did on its desktop; none by default.
     public init(
       key: String,
       name: String,
@@ -84,7 +88,8 @@ extension ViewerStatus {
       latest: Activity? = nil,
       uncertainRow: String? = nil,
       uncertainVerb: String? = nil,
-      desktop: HostSessionDesktop? = nil
+      desktop: HostSessionDesktop? = nil,
+      actions: Int? = nil
     ) {
       self.key = key
       self.name = name
@@ -104,6 +109,7 @@ extension ViewerStatus {
       self.uncertainRow = uncertainRow
       self.uncertainVerb = uncertainVerb
       self.desktop = desktop
+      self.actions = actions
       normalizeLifetime()
     }
 
@@ -111,7 +117,7 @@ extension ViewerStatus {
     enum CodingKeys: String, CodingKey {
       /// Each field by the name the service writes.
       case key, host, hostLabel, name, folder, started, lastSeen, ended, live, state, waitingFor, waitingSeconds,
-        holdsHelper, latest, uncertainRow, uncertainVerb, workInProgress, desktop
+        holdsHelper, latest, uncertainRow, uncertainVerb, workInProgress, desktop, actions
     }
 
     /// Decodes a session, keeping the default of anything missing or of the wrong type. Times are read as
@@ -149,6 +155,8 @@ extension ViewerStatus {
       uncertainRow = container.lenientText(.uncertainRow)
       uncertainVerb = container.lenientText(.uncertainVerb)
       desktop = try? container.decodeIfPresent(HostSessionDesktop.self, forKey: .desktop)
+      actions = (try? container.decodeIfPresent(Int.self, forKey: .actions))
+        .flatMap { $0 >= 0 ? $0 : nil }
       normalizeLifetime()
     }
     /// Normalize older replies using only service facts, never local process guesses.

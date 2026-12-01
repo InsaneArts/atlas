@@ -26,7 +26,8 @@ extension ViewerPresenter {
   }
 
   /// The sidebar's sessions, always shown, however many are live: whose work shows, the first live sessions' icons
-  /// stacked on All sessions with how many are live, then each live session by what it does, in the service's order:
+  /// stacked on All sessions with how many are listed, then each live session by what it does, in the service's order,
+  /// one that never acted on its desktop, whichever desktop that is, listed only while it is busy:
   /// those that need the person under Needs you, first and only while one does, those acting or waiting their turn
   /// under Working, and the rest under Idle; the status's sessions first, then those it had no room to list, from the
   /// last read of the list. Then the sessions that list says ended, newest first, the recent ``mostEnded`` plus any
@@ -41,6 +42,8 @@ extension ViewerPresenter {
     let chosen = snapshot.shownSessions
     let current = currentSessions(snapshot)
     let live = current.filter(StatusReading.isRelevant)
+    // The rows drawn: a session that never acted on its desktop has none, and is neither counted nor stacked.
+    let listed = live.filter { isBusy($0) || !neverActed($0, snapshot) }
     let liveKeys = Set(live.map(\.key))
     let currentEnds = current.filter {
       $0.state == .ended && !StatusReading.isRelevant($0)
@@ -62,7 +65,7 @@ extension ViewerPresenter {
       .filter { $0.offset < mostEnded || chosen == .one($0.element.key) }
       .map(\.element)
     let icons =
-      live
+      listed
       .filter(\.isLive)
       .prefix(mostStackedIcons)
       .map { $0.host.icon }
@@ -70,9 +73,8 @@ extension ViewerPresenter {
     var groups = [ViewerSessionSection.needsYou, .working, .idle]
       .map { section in
         let rows =
-          live
+          listed
           .filter { self.section(of: $0.state) == section }
-          .filter { isBusy($0) || !neverActed($0.key, snapshot) }
           .map { sessionRow($0, snapshot) }
           .filter { matches($0, query: query, snapshot) }
         return ViewerSessionGroup(section, rows: rows)
@@ -89,7 +91,7 @@ extension ViewerPresenter {
       // The Screen draws no row chosen; choosing one opens its Activity.
       chosen: snapshot.session.place == .activity ? chosen : nil,
       icons: icons,
-      liveCount: live.filter(\.isLive).count,
+      liveCount: listed.filter(\.isLive).count,
       groups: groups,
       endedCount: endedRows.count,
       endedShown: endedShown

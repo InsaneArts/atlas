@@ -29,10 +29,35 @@ public struct HostSessionList: Decodable, Equatable, Sendable {
     return live.filter { $0.desktop.map { $0.id == viewed } ?? true }
   }
 
-  /// The relevant sessions on a desktop other than the one viewed, in the list's order; none while one is served.
+  /// The relevant sessions on a desktop other than the one viewed, in the list's order, each keyed by its desktop and
+  /// its key (``key(_:on:)``), so a session that acted on two desktops is two; none while one is served.
   public var elsewhere: [ViewerStatus.HostSession] {
     guard let viewed else { return [] }
-    return live.filter { $0.desktop.map { $0.id != viewed } ?? false }
+    return live.compactMap { session in
+      guard let desktop = session.desktop, desktop.id != viewed else { return nil }
+      var keyed = session
+      keyed.key = Self.key(session.key, on: desktop.id)
+      return keyed
+    }
+  }
+
+  /// The key the app knows a session on a desktop other than the one viewed by: that desktop's ID, then its key.
+  ///
+  /// - Parameters:
+  ///   - key: The session's key, as its desktop's records know it.
+  ///   - desktop: The desktop's ID.
+  /// - Returns: The key, such as `ae28…/8898473c2adc`.
+  public static func key(_ key: String, on desktop: String) -> String {
+    "\(desktop)/\(key)"
+  }
+
+  /// The key a session's own desktop knows it by: `key` without the desktop's ID ``key(_:on:)`` put before it.
+  ///
+  /// - Parameter key: The key the app knows it by.
+  /// - Returns: The key its records know it by; `key` itself for a session on the desktop viewed.
+  public static func recordKey(_ key: String) -> String {
+    guard let slash = key.firstIndex(of: "/") else { return key }
+    return String(key[key.index(after: slash)...])
   }
 
   /// The body's fields this app reads.

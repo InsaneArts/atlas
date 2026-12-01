@@ -14,11 +14,24 @@ extension ViewerPresenter {
     project.isEmpty ? agent : project
   }
 
-  /// Whether a session never acted in the helper, so the sidebar gives it no row: its record counts no action and the
-  /// log holds none of its rows. A session with no record yet is not known to have done nothing.
+  /// Whether a session never acted on its desktop, so the sidebar gives it no row: on the desktop shown, by
+  /// its key; on another, by the actions its own desktop's records count, the same rule as there.
+  /// A session with no record yet is not known to have done nothing.
   ///
   /// - Parameters:
-  ///   - key: The session's key.
+  ///   - session: The session, as the status or the list has it.
+  ///   - snapshot: What the controller holds.
+  /// - Returns: Whether it never acted.
+  static func neverActed(_ session: ViewerStatus.HostSession, _ snapshot: ViewerSnapshot) -> Bool {
+    guard elsewhere(session, snapshot) != nil else { return neverActed(session.key, snapshot) }
+    return session.actions == 0
+  }
+
+  /// Whether the session `key` on the desktop shown never did anything: its record counts no action and the log holds
+  /// none of its rows. A session with no record yet is not known to have done nothing.
+  ///
+  /// - Parameters:
+  ///   - key: The session's key; empty for Terminal.
   ///   - snapshot: What the controller holds.
   /// - Returns: Whether it never acted.
   static func neverActed(_ key: String, _ snapshot: ViewerSnapshot) -> Bool {

@@ -172,18 +172,38 @@ fn id_of(desk: &Desk) -> String {
 }
 
 /// The live sessions on `desk`, as the viewed desktop's `sessions.json`
-/// lists its own, each naming the desktop: from its records alone.
+/// lists its own, each naming the desktop and, for one it keeps a record
+/// of, how many actions it did there, as its history counts them: from its
+/// records alone.
 fn live_on(desk: &Desk) -> Vec<Value> {
     let now = atlas_core::time::timestamp();
     let facts = SessionFacts::local(&desk.client.controller, now);
     let named = desk.named();
-    SessionReading::of(&desk.client)
-        .map_or_else(Vec::new, |reading| reading.entries(facts))
+    let Some(reading) = SessionReading::of(&desk.client) else {
+        return Vec::new();
+    };
+    let actions: BTreeMap<&str, u64> = reading
+        .seen
+        .iter()
+        .map(|seen| {
+            let record = &seen.record;
+            (record.key.as_str(), record.counts.values().sum())
+        })
+        .collect();
+    reading
+        .entries(facts)
         .into_iter()
         .map(|mut entry| {
+            let done = entry["key"]
+                .as_str()
+                .and_then(|key| actions.get(key))
+                .copied();
             if let Some(fields) = entry.as_object_mut() {
                 fields.remove("hostSession");
                 fields.insert("desktop".to_owned(), named.clone());
+                if let Some(done) = done {
+                    fields.insert("actions".to_owned(), json!(done));
+                }
             }
             entry
         })

@@ -14,6 +14,8 @@ struct ViewerSessionsElsewhereTests {
   static let landing = "aaaa00000001"
   /// The session on Second Login, which is not shown.
   static let notes = "bbbb00000002"
+  /// That session as the window knows it while work is shown: keyed by Second Login.
+  static let notesThere = HostSessionList.key(notes, on: "second-login")
 
   /// Second Login, as a session on it names it.
   static let secondLogin = HostSessionDesktop(id: "second-login", key: "user", name: "second-login", kind: .user)
@@ -58,22 +60,53 @@ struct ViewerSessionsElsewhereTests {
 
     let working = ViewerPresenter.sessions(snapshot)
       .rows(.working)
-    #expect(working.map(\.id) == [Self.landing, Self.notes], "the shown desktop's first")
-    let row = try ViewerPresenterSessionMenuTests.row(Self.notes, snapshot)
+    #expect(working.map(\.id) == [Self.landing, Self.notesThere], "the shown desktop's first")
+    let row = try ViewerPresenterSessionMenuTests.row(Self.notesThere, snapshot)
     #expect(row.line == "On Second Login · Typing in Notes")
     #expect(row.help.contains("Desktop: Second Login"), "\(row.help)")
     #expect(try ViewerPresenterSessionMenuTests.row(Self.landing, snapshot).line.hasPrefix("On ") == false)
     #expect(ViewerPresenter.sessions(snapshot).liveCount == 2)
-    #expect(ViewerPresenter.elsewhere(Self.notes, snapshot) == Self.secondLogin)
+    #expect(ViewerPresenter.elsewhere(Self.notesThere, snapshot) == Self.secondLogin)
     #expect(ViewerPresenter.elsewhere(Self.landing, snapshot) == nil)
 
     snapshot.panes.sessions.list?.live[1].state = .needsYou
-    let needing = try ViewerPresenterSessionMenuTests.row(Self.notes, snapshot)
+    let needing = try ViewerPresenterSessionMenuTests.row(Self.notesThere, snapshot)
     let items = ViewerPresenterSessionMenuTests.titles(needing.menu)
     #expect(!items.contains(HelperWords.recoverItem), "Recover acts on the desktop shown")
     #expect(!items.contains(ViewerWords.cleanUpSession))
-    snapshot.session.chosenSession = .one(Self.notes)
+    snapshot.session.chosenSession = .one(Self.notesThere)
     #expect(ViewerPresenter.chosenCleanup(snapshot) == nil)
+  }
+
+  @Test("a session that acted on both desktops is listed once on each, and one that never acted on its desktop is not")
+  func eachDesktopListsItsOwnSessionsByTheSameRule() throws {
+    var snapshot = try ViewerSnapshot.listing([
+      hostSession(Self.landing, host: "claude", name: "Claude Code · atlas-landing", state: "idle")
+    ])
+    snapshot.desktops = DesktopLists.two(shown: "work")
+    var list = Self.list
+    list.live[0].state = .idle
+    // The same agent session acted on Second Login too: its records there know it by the same key.
+    var twin = list.live[0]
+    twin.desktop = Self.secondLogin
+    twin.actions = 4
+    list.live[1].state = .idle
+    list.live[1].actions = 0
+    list.live.append(twin)
+    list.sessions = [
+      HostSessionRecord(key: Self.landing, name: "Claude Code · atlas-landing", host: .claude, actions: 2)
+    ]
+    snapshot.panes.sessions.list = list
+
+    let sessions = ViewerPresenter.sessions(snapshot)
+    let twinThere = HostSessionList.key(Self.landing, on: "second-login")
+    #expect(sessions.rows(.idle).map(\.id) == [Self.landing, twinThere], "notes-sync never acted on Second Login")
+    #expect(sessions.liveCount == 2, "the count is of the rows listed")
+    #expect(try ViewerPresenterSessionMenuTests.row(twinThere, snapshot).line.hasPrefix("On Second Login"))
+    #expect(ViewerPresenter.elsewhere(Self.landing, snapshot) == nil, "the shown desktop's keeps its own key")
+
+    snapshot.panes.sessions.list?.live[1].state = .acting
+    #expect(ViewerPresenter.sessions(snapshot).rows(.working).map(\.id) == [Self.notesThere], "busy, it is listed")
   }
 
   @Test("with one desktop no session names a desktop, as before")
@@ -104,15 +137,16 @@ struct ViewerSessionsElsewhereTests {
     await viewer.actions.desktops.read()
     try await settle("the list was never read") { viewer.panes.sessions.list?.viewed == "work" }
 
-    viewer.send(.chooseSession(.one(Self.notes)))
+    viewer.send(.chooseSession(.one(Self.notesThere)))
     viewer.send(.show(.activity))
     try await settle("its Activity was never read on Second Login") {
-      viewer.panes.activity.scope == .session(Self.notes)
+      viewer.panes.activity.scope == .session(Self.notesThere)
     }
 
     #expect(service.activitySessions.last == Self.notes)
     #expect(service.activityDesktops.last == "second-login", "read where it acts")
     #expect(viewer.panes.activity.log?.entries.map(\.id) == ["notes-row"])
+    #expect(viewer.panes.activity.log?.entries.map(\.session) == [Self.notesThere], "its rows are keyed as it is")
     #expect(!service.log.contains { $0.hasPrefix("view") }, "nothing switched the view")
     #expect(viewer.actions.desktops.list?.viewed == "work")
     #expect(viewer.desktopMoves == viewer.actions.desktops.moves)

@@ -52,18 +52,25 @@ struct HostSessionListTests {
       {"ok": true, "viewed": "work", "sessions": [], "live": [
         {"key": "a1", "name": "Claude Code · atlas-landing", "host": "claude", "state": "acting",
          "desktop": {"id": "work", "key": "vm-work", "name": "work", "kind": "vm"}},
-        {"key": "b2", "name": "Codex · notes-sync", "host": "codex", "state": "acting",
+        {"key": "b2", "name": "Codex · notes-sync", "host": "codex", "state": "acting", "actions": 3,
+         "desktop": {"id": "second-login", "key": "user", "name": "second-login", "kind": "user"}},
+        {"key": "a1", "name": "Claude Code · atlas-landing", "host": "claude", "actions": 0,
          "desktop": {"id": "second-login", "key": "user", "name": "second-login", "kind": "user"}},
         {"key": "c3", "name": "Pi · odd", "host": "pi", "desktop": {"key": "user"}}
       ]}
       """
     )
     #expect(reading.viewed == "work")
-    #expect(reading.live.map(\.key) == ["a1", "b2", "c3"], "a desktop without an ID drops the desktop alone")
+    #expect(reading.live.map(\.key) == ["a1", "b2", "a1", "c3"], "a desktop without an ID drops the desktop alone")
     let secondLogin = HostSessionDesktop(id: "second-login", key: "user", name: "second-login", kind: .user)
     #expect(reading.live[1].desktop == secondLogin)
-    #expect(reading.live[2].desktop == nil)
-    #expect(reading.elsewhere.map(\.key) == ["b2"])
+    #expect(reading.live[3].desktop == nil)
+    #expect(reading.live[1].actions == 3 && reading.live[0].actions == nil)
+    // A session that acted on both desktops is two: each keyed by its desktop, its records' key kept.
+    #expect(reading.elsewhere.map(\.key) == ["second-login/b2", "second-login/a1"])
+    #expect(reading.elsewhere.map { HostSessionList.recordKey($0.key) } == ["b2", "a1"])
+    #expect(HostSessionList.recordKey("a1") == "a1" && HostSessionList.recordKey("") == "")
+    #expect(HostSessionList.recordKey(HostSessionList.key("", on: "work")).isEmpty, "Terminal's key stays empty")
     #expect(reading.onViewed.map(\.key) == ["a1", "c3"])
 
     let one = try list(#"{"ok": true, "live": [{"key": "a1", "name": "Pi · notes", "host": "pi"}]}"#)

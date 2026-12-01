@@ -78,6 +78,10 @@ async fn the_service_lists_a_session_of_a_desktop_that_isnt_viewed_with_its_desk
         elsewhere[0]["desktop"],
         json!({"id": VM_ID, "key": format!("vm-{VM_ID}"), "name": "work", "kind": "vm"})
     );
+    assert_eq!(
+        elsewhere[0]["actions"], 1,
+        "as its history counts them there"
+    );
     assert_eq!(elsewhere[0]["host"], "codex");
     assert!(elsewhere[0]["latest"]["says"].is_string(), "{listed}");
     assert!(elsewhere[0].get("hostSession").is_none(), "{listed}");

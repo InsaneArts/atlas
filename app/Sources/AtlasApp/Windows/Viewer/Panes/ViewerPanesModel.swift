@@ -159,9 +159,11 @@ final class ViewerPanesModel {
         switch scope {
         case .all: try await service.activity()
         case .session(let key):
-          // A session on another desktop is read there, from its records; the desktop shown stays.
+          // A session on another desktop is read there, from its records, by the key they know it by; the desktop
+          // shown stays.
           if let desktop = snapshot.flatMap({ ViewerPresenter.elsewhere(key, $0) }) {
-            try await service.activity(of: key, on: desktop.id)
+            try await service.activity(of: HostSessionList.recordKey(key), on: desktop.id)
+              .keyed(on: desktop.id)
           } else {
             try await service.activity(of: key)
           }

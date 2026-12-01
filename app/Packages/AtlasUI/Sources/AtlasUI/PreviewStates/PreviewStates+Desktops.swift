@@ -8,9 +8,9 @@
       DesktopItem(id: "work", title: "work", word: "Working", tone: .active, mark: .pulsing, isViewed: true),
     ]
 
-    /// The session on Second Login while work is shown: Codex typing in Notes in notes-sync.
+    /// The session on Second Login while work is shown: Codex typing in Notes in notes-sync, keyed by its desktop.
     static let secondLoginRow = viewerSessionRow(
-      "c0de5ec0dd02",
+      "second-login/c0de5ec0dd02",
       icon: SessionSamples.codexIcon,
       name: "notes-sync",
       line: "On Second Login · Typing in Notes",
