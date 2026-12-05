@@ -558,6 +558,12 @@ impl Selection {
             bound: None,
         }
     }
+
+    /// Whether this names a desktop at all, rather than leaving it to the
+    /// default.
+    pub fn names_one(&self) -> bool {
+        self.flag.is_some() || self.parent.is_some() || self.named.is_some() || self.bound.is_some()
+    }
 }
 
 /// What this process chose: a desktop by its record key, or why it could

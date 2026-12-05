@@ -402,22 +402,26 @@ pub async fn keep_app(record: &Value) -> Result<()> {
     Ok(())
 }
 
-/// Open the viewer window in the menu bar app on `desktop`, starting the
-/// menu bar first when it is not running. It prints nothing.
+/// Open the viewer window in the menu bar app on `desktop`, or on the one
+/// viewed when it names none, starting the menu bar first when it is not
+/// running. It prints nothing.
 pub(crate) async fn open_viewer(
     config: &Path,
     port: u16,
     output: &Path,
-    desktop: &DesktopId,
+    desktop: Option<&DesktopId>,
 ) -> Result<()> {
     let url = launched_url(config, port, output).await?;
-    let asked = json!({"desktop": desktop});
+    let asked = desktop.map_or_else(|| json!({}), |desktop| json!({"desktop": desktop}));
     blocking(move || post_local(&url, "app/viewer", &asked)).await?;
     Ok(())
 }
 
-/// [`open_viewer`] on `client`'s desktop, saying that the viewer is open:
-/// a VM's once it is added and its keeper gives live pictures.
+/// [`open_viewer`] on `client`'s desktop when this command named one, else
+/// on the one viewed, saying that the viewer is open: a VM's once it is
+/// added and its keeper gives live pictures. Atlas.app opened from Finder
+/// names none, so it opens on the desktop the person last chose rather than
+/// being refused for asking for the default.
 ///
 /// # Errors
 ///
@@ -425,9 +429,20 @@ pub(crate) async fn open_viewer(
 /// readiness failures, and the service's refusal to view that desktop. A
 /// failed launch can leave owned work requiring cleanup.
 pub async fn monitor(config: &Path, port: u16, client: &Client) -> Result<Value> {
-    client.live_window_served().await?;
-    open_viewer(config, port, client.output_dir()?, &client.desktop().id()).await?;
+    let desktop = names_a_desktop().then(|| client.desktop().id());
+    if desktop.is_some() {
+        client.live_window_served().await?;
+    }
+    open_viewer(config, port, client.output_dir()?, desktop.as_ref()).await?;
     Ok(json!({"ok": true, "viewer": "open"}))
+}
+
+/// Whether this process named its desktop: with `--desktop`, its
+/// environment, the Atlas command that started it, or the agent session
+/// it runs in.
+fn names_a_desktop() -> bool {
+    atlas_core::config::desktops::process_selection().names_one()
+        || atlas_core::host::HostSession::from_env().is_some()
 }
 
 /// Render the menu bar panel, fed by a private viewer on a free port, in the

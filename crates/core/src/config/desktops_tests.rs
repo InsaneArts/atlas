@@ -423,3 +423,28 @@ fn a_vm_naming_the_same_desktop_as_the_second_login_is_refused_in_either_order()
         assert!(refusal(&text).contains("twice"), "{text}");
     }
 }
+
+#[test]
+fn only_a_selection_that_names_nothing_leaves_the_desktop_to_the_default() {
+    assert!(!Selection::default().names_one());
+    for named in [
+        Selection {
+            flag: Some(SECOND_LOGIN.to_owned()),
+            ..Selection::default()
+        },
+        Selection {
+            named: Some(SECOND_LOGIN.to_owned()),
+            ..Selection::default()
+        },
+        Selection {
+            parent: Some(SECOND_LOGIN.to_owned()),
+            ..Selection::default()
+        },
+        Selection {
+            bound: Some(RecordKey::parse("elsewhere").unwrap()),
+            ..Selection::default()
+        },
+    ] {
+        assert!(named.names_one());
+    }
+}
