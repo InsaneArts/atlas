@@ -114,7 +114,8 @@ mouse.
   action's outcome is unknown, never repeat it: take a screenshot, run
   `atlas restart` only if that action was yours, look again, and tell me.
 - Atlas may have more than one desktop. A command acts on the one its reply
-  names; pass `--desktop NAME` to choose another.
+  names; pass `--desktop NAME` to choose another. When I name one (the VM),
+  find it in `atlas desktop list` and pass it to every command of that work.
 ```
 
 To remove those project instructions later:

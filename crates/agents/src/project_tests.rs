@@ -291,6 +291,12 @@ fn the_project_section_says_a_command_acts_on_the_desktop_its_reply_names() {
         ),
         "{section}"
     );
+    assert!(
+        section.contains(
+            "When I name one (the VM), find it in `atlas desktop list` and pass it to every command of that work."
+        ),
+        "{section}"
+    );
 }
 
 #[test]

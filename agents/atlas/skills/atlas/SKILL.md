@@ -20,7 +20,9 @@ click and type while the person uses their desktop. If `atlas` is missing or
   logs out; run `atlas logout` only when they ask.
 - Never claim a change works on screen without a screenshot that shows it.
 - Atlas may have more than one desktop. A command acts on the one its reply
-  names; pass `--desktop NAME` to choose another.
+  names; pass `--desktop NAME` to choose another. When the person names one
+  (the VM), find it in `atlas desktop list` and pass it to every command of
+  that work.
 
 ## Reading output
 
@@ -32,7 +34,7 @@ non-zero on failure; then read both stdout and stderr. A failure has a
 
 ## Start
 
-`atlas doctor && atlas windows`. Go on when `ready` is true. Otherwise run the
+`atlas doctor && atlas windows`. Go on when `ready` is true; else run the
 Atlas commands in `nextSteps` and `warnings`, check again, and tell the
 person only what needs them.
 
@@ -44,8 +46,8 @@ included.
 What `windows` lists was open before you: leave it. Touch only windows you
 opened, and never run `atlas close --all`: it quits every app.
 
-Where your host shows Atlas's view (Claude and Codex apps, Cursor), call
-`show_screen` once before visible work; elsewhere `atlas monitor` opens it.
+Where your host shows Atlas's view, call `show_screen` once before visible
+work; elsewhere, or on another desktop, `atlas monitor` opens it.
 When the person asks to watch or take control, open it and leave the screen
 to them. Never call Stop, Resume, Take Control or Give Back.
 
@@ -74,10 +76,9 @@ Finish in few turns:
   `atlas elements --app A --values --name X --name Y` for values and
   state. Between steps, screenshot only what text cannot show; end with
   one as evidence.
-- Screenshot with Atlas's `take_screenshot` tool where your host has it;
-  else read its `path`, never collect it.
-- Check results where the app shows them; check a file only when the
-  task needs it saved.
+- Screenshot with Atlas's `take_screenshot` tool where your host has it,
+  for your session's desktop; else read its `path`, never collect it.
+- Check results where the app shows them, a file only if it must be saved.
 
 Read apps and web pages by name: `atlas elements --app A --name X` for text,
 a control, its value and state (`--page`: a web page alone);
@@ -88,11 +89,10 @@ a full `atlas screenshot` only when a crop's `overlapping` names a window in
 front. Never reopen a screenshot you read or one marked `unchanged: true`.
 `ok` means delivered, not that the app reacted.
 
-`atlas run -- PROGRAM ARGS` runs a command in Atlas's desktop (`--timeout`
-up to 600, never `&`, never keys or clicks via `osascript` or `cliclick`); a server
-that must keep running takes `atlas job start -- PROGRAM ARGS`. Cancel
-Save/Open panels: make files with `run`, open them with `open`. Use
-Chrome/Firefox for web pages. First read Limits for files and drag-and-drop.
+`atlas run -- PROGRAM ARGS` runs a command in Atlas's desktop (never `&` or
+keys via `osascript`; read Limits first); a server that must keep running
+takes `atlas job start -- PROGRAM ARGS`. Cancel Save/Open panels: make files
+with `run`, open them with `open`.
 
 A command that changes anything waits its turn, up to 30 s (`--wait`).
 Keep each shell call under your shell tool's limit, and never end your turn

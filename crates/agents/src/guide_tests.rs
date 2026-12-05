@@ -141,6 +141,9 @@ fn the_skill_core_keeps_every_rule_an_agent_needs_from_the_start() {
         "atlas collect",
         "check it, then `atlas cleanup --apply` stops its jobs",
         "A command acts on the one its reply names; pass `--desktop NAME` to choose another.",
+        "find it in `atlas desktop list` and pass it to every command of that work.",
+        "or on another desktop, `atlas monitor` opens it.",
+        "`take_screenshot` tool where your host has it, for your session's desktop;",
     ] {
         assert!(core.contains(rule), "{rule}");
     }
