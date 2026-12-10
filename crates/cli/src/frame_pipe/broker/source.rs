@@ -107,6 +107,12 @@ pub(crate) trait Acquire: Send + 'static {
 
     /// Give the helper's stream back, once it confirms it drained.
     fn stop(&mut self) -> impl Future<Output = Result<(), Reason>> + Send;
+
+    /// Read later pictures at most `longest` pixels on their longest side.
+    fn resize(&mut self, longest: u32) -> impl Future<Output = Result<(), Reason>> + Send {
+        let _ = longest;
+        async { Ok(()) }
+    }
 }
 
 /// What the source last made of a demand.
@@ -130,11 +136,22 @@ pub(crate) struct Answer {
 /// The broker's handle on its source.
 pub(crate) struct Handle {
     demand: watch::Sender<u64>,
+    longest: watch::Sender<u32>,
     pub(crate) answers: watch::Receiver<Answer>,
     task: tokio::task::JoinHandle<()>,
 }
 
 impl Handle {
+    /// Read pictures at most `longest` pixels on their longest side from
+    /// the next acquisition on, never fewer than the source started with.
+    pub(crate) fn set_longest(&self, longest: u32) {
+        self.longest.send_if_modified(|current| {
+            let changed = *current != longest;
+            *current = longest;
+            changed
+        });
+    }
+
     /// Ask for a picture whose acquisition begins from now on; the answer
     /// to it carries this demand or a later one.
     pub(crate) fn want(&self) -> u64 {
@@ -167,6 +184,7 @@ pub(crate) fn spawn(
     visible: Visibility,
 ) -> Handle {
     let (demand, mut wanted) = watch::channel(0_u64);
+    let (longest, mut sizes) = watch::channel(0_u32);
     let (answer, answers) = watch::channel(Answer {
         demand: 0,
         latest: Latest::Nothing,
@@ -180,7 +198,19 @@ pub(crate) fn spawn(
             if asked > answered {
                 let began = tokio::time::Instant::now();
                 let before = visible();
-                let latest = match read(&mut acquire, &budget).await {
+                // A new size takes effect between acquisitions, never in one.
+                let resized = match sizes.has_changed() {
+                    Ok(true) => {
+                        let size = *sizes.borrow_and_update();
+                        acquire.resize(size).await
+                    }
+                    _ => Ok(()),
+                };
+                let read = match resized {
+                    Ok(()) => read(&mut acquire, &budget).await,
+                    Err(reason) => Err(reason),
+                };
+                let latest = match read {
                     Ok(mut picture) => {
                         picture.visible = before.filter(|before| visible() == Some(*before));
                         let picture = Arc::new(picture);
@@ -227,6 +257,7 @@ pub(crate) fn spawn(
     });
     Handle {
         demand,
+        longest,
         answers,
         task,
     }
@@ -249,6 +280,8 @@ async fn read(acquire: &mut impl Acquire, budget: &Budget) -> Result<Picture, Re
 pub(crate) struct Live {
     client: Arc<Client>,
     longest: u32,
+    /// The size the source started with, which a resize never goes below.
+    base: u32,
     backend: CaptureBackend,
     /// The open stream and the backend it was opened with.
     stream: Option<(LiveStream, CaptureBackend)>,
@@ -278,6 +311,7 @@ impl Live {
         Self {
             client,
             longest,
+            base: longest,
             backend,
             stream: None,
             ring: Ring::default(),
@@ -375,6 +409,18 @@ impl Acquire for Live {
                 .map_err(|_| Reason::DrainUnconfirmed),
             None => Ok(()),
         }
+    }
+
+    /// An open stream keeps its size, so a new size closes it; the next
+    /// reading opens one at that size.
+    async fn resize(&mut self, longest: u32) -> Result<(), Reason> {
+        let longest = longest.min(4096).max(self.base);
+        if longest == self.longest {
+            return Ok(());
+        }
+        self.stop().await?;
+        self.longest = longest;
+        Ok(())
     }
 }
 
