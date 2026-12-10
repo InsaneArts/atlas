@@ -53,9 +53,16 @@ impl Layout {
     }
 
     /// Mouse coordinates are cells, starting at zero; the footer is never input.
+    #[cfg(test)]
     pub(super) fn point(self, column: u16, row: u16, display: (f64, f64)) -> Option<(f64, f64)> {
-        if column >= self.columns
-            || row >= self.rows
+        self.point_at((f64::from(column) + 0.5, f64::from(row) + 0.5), display)
+    }
+
+    /// `at` counts cells from the top left and may fall inside one:
+    /// (2.5, 0.5) is the middle of the third cell of the first row.
+    pub(super) fn point_at(self, at: (f64, f64), display: (f64, f64)) -> Option<(f64, f64)> {
+        if !(0.0..f64::from(self.columns)).contains(&at.0)
+            || !(0.0..f64::from(self.rows)).contains(&at.1)
             || !display.0.is_finite()
             || !display.1.is_finite()
             || display.0 <= 0.0
@@ -64,8 +71,8 @@ impl Layout {
             return None;
         }
         Some((
-            (f64::from(column) + 0.5) / f64::from(self.columns) * display.0,
-            (f64::from(row) + 0.5) / f64::from(self.rows) * display.1,
+            at.0 / f64::from(self.columns) * display.0,
+            at.1 / f64::from(self.rows) * display.1,
         ))
     }
 }

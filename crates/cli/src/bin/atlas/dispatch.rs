@@ -315,6 +315,7 @@ async fn carry_out(
             read_only,
             max_dimension,
             capture_backend,
+            app,
             ..
         } => {
             let backend = if capture_backend.as_deref() == Some("cg") {
@@ -322,10 +323,30 @@ async fn carry_out(
             } else {
                 atlas_core::protocol::CaptureBackend::ScreenCaptureKit
             };
-            atlas_cli::terminal::monitor(client()?, config, read_only, max_dimension, backend)
+            atlas_cli::terminal::monitor(
+                client()?,
+                config,
+                read_only,
+                max_dimension,
+                backend,
+                app,
+                false,
+            )
+            .await?;
+            Ok(Value::Null)
+        }
+        Command::Monitor {
+            pipe: true, app, ..
+        } => {
+            let backend = atlas_core::protocol::CaptureBackend::ScreenCaptureKit;
+            atlas_cli::terminal::monitor(client()?, config, false, None, backend, app, true)
                 .await?;
             Ok(Value::Null)
         }
+        Command::Monitor { app: Some(_), .. } => Err(atlas_core::error::Error::new(
+            atlas_core::error::Code::Usage,
+            "--app needs --terminal or --pipe",
+        )),
         Command::Monitor { port, .. } => {
             viewer::monitor(config, port, client()?.output_dir()?).await
         }

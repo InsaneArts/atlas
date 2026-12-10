@@ -699,3 +699,42 @@ fn terminal_rendering_benchmark() {
     );
     assert!(wire.is_empty());
 }
+
+#[test]
+fn a_terminal_that_knows_mode_1016_reports_the_pointer_in_pixels() {
+    assert!(input::pixels_supported(b"\x1b[?1016;2$y"));
+    assert!(input::pixels_supported(b"junk\x1b[?1016;1$y"));
+    assert!(!input::pixels_supported(b"\x1b[?1016;0$y"));
+    assert!(!input::pixels_supported(b""));
+}
+
+#[test]
+fn a_pixel_report_lands_inside_its_cell_and_the_footer_gets_the_whole_cell() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let event = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 45,
+        row: 100,
+        modifiers: KeyModifiers::NONE,
+    };
+    let (at, whole) = input::located(event, Some((10.0, 20.0)));
+    assert_eq!(at, (4.55, 5.025));
+    assert_eq!((whole.column, whole.row), (4, 5));
+    let (at, whole) = input::located(event, None);
+    assert_eq!(at, (45.5, 100.5));
+    assert_eq!(whole, event);
+}
+
+#[test]
+fn a_pixel_report_at_the_edge_is_the_first_pixel_not_the_last() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let edge = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: u16::MAX,
+        row: u16::MAX,
+        modifiers: KeyModifiers::NONE,
+    };
+    let (at, whole) = input::located(edge, Some((10.0, 20.0)));
+    assert_eq!(at, (0.05, 0.025));
+    assert_eq!((whole.column, whole.row), (0, 0));
+}

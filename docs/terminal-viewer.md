@@ -16,6 +16,16 @@ For observation without control commands:
 atlas monitor --terminal --read-only
 ```
 
+To show one app's front window instead of the whole screen:
+
+```sh
+atlas monitor --terminal --app TextEdit
+```
+
+The view follows the window. When the window moves or changes size, control ends and the view moves with it. Zoom and pan do nothing in this view. A click on the window takes control, as T does; that click itself is not sent. Leaving the pane gives control back, so agents can use the app meanwhile. While the app has no window, the pane shows the whole screen.
+
+For a program that draws the window itself, such as a native pane, `atlas monitor --app APP --pipe` sends the window's pictures to standard output and reads input from standard input. The protocol is described at the top of `crates/cli/src/terminal/pipe.rs`. A press while no one holds control takes control, and that press reaches the app once control is held.
+
 The terminal must confirm direct Kitty graphics and report its pixel dimensions. Atlas refuses redirected input or output, and restores the terminal when graphics are unsupported. Rex's partial graphics implementation still needs manual qualification with this build. No Rex plugin or VNC server is required by this approach.
 
 ## Open beside a terminal in Rex
@@ -44,11 +54,11 @@ While watching, press a single letter. No prefix is needed:
 
 On macOS, **⌃** means Control and **⌘** means Command. Arrow Up is an ordinary helper key while you have control. The footer changes to show the shortcuts for the current mode. The older Ctrl+A, then T/G/S/Q sequences remain supported.
 
-The viewer starts by watching. Keyboard and mouse events reach the helper only after Take Control succeeds. While controlling, plain letters and Ctrl+C reach the helper; while watching, Ctrl+C exits. Ctrl+A twice sends Ctrl+A to the helper. Terminal or macOS shortcuts intercepted before reaching the process cannot be forwarded. Mouse coordinates use terminal cell centers, so pointer precision depends on font size. Bracketed paste is not forwarded in this version.
+The viewer starts by watching. Keyboard and mouse events reach the helper only after Take Control succeeds. While controlling, plain letters and Ctrl+C reach the helper; while watching, Ctrl+C exits. Ctrl+A twice sends Ctrl+A to the helper. Terminal or macOS shortcuts intercepted before reaching the process cannot be forwarded. When the terminal can report the pointer in pixels (mode 1016), as Rex does, a click lands where it was made. Otherwise mouse coordinates use terminal cell centers, so pointer precision depends on font size. Bracketed paste is not forwarded in this version.
 
 Resizing the pane, a connection failure or an overflowing input buffer ends control. Losing terminal focus pauses input and discards unsent actions while retaining ownership, so another agent cannot take over just because you looked at another window. Returning terminal focus resumes input only under the same still-valid lease; it never acquires control. If a pointer request is in flight or a button may remain held, focus loss ends control and performs native cleanup instead. A mouse release outside the picture gives control back too. The picture fits above the two footer rows. Compatible helper builds use a persistent RGB connection, paced at up to 30 capture starts per second. Older helpers use uncached PNG snapshots at up to ten starts per second; the footer names the path as `[RGB]` or `[PNG]`, and updating only the terminal executable leaves an older helper on `[PNG]`. Both publish completed frames immediately and refresh after acknowledged input; neither rate is a measured end-to-end frame-rate promise. This is a screen and control surface; use the native viewer for Activity and recovery.
 
-With the shared frame pipe, the terminal shows the menu bar's 1600-pixel stream and fits it to the pane. On its private path, capture quality follows the fitted pane automatically, retaining two source samples per reported pixel for Retina terminals, up to 4096 pixels on the longest side. A narrow pane does not request the full desktop resolution; resizing renegotiates the stream in bounded size steps. Use `--max-dimension 640` to explicitly trade detail for lower bandwidth, or `--max-dimension 4096` for a fixed high ceiling. Omit this option for automatic quality. Older RGB helpers are negotiated down to their advertised 1600-pixel ceiling, and PNG fallback stays bounded to 1600 pixels. `--port` applies only to the native viewer.
+With the shared frame pipe, the terminal shows the menu bar's 1600-pixel stream and fits it to the pane. With `--app`, it asks the pipe for the detail its crop needs, so several apps' panes share one sharp stream. On its private path, capture quality follows the fitted pane automatically, retaining two source samples per reported pixel for Retina terminals, up to 4096 pixels on the longest side. A narrow pane does not request the full desktop resolution; resizing renegotiates the stream in bounded size steps. Use `--max-dimension 640` to explicitly trade detail for lower bandwidth, or `--max-dimension 4096` for a fixed high ceiling. Omit this option for automatic quality. Older RGB helpers are negotiated down to their advertised 1600-pixel ceiling, and PNG fallback stays bounded to 1600 pixels. `--port` applies only to the native viewer.
 
 Captured source pixels are preserved in one image canvas; the terminal performs the final fit. Atlas does not downsample them again in software. An acknowledged, invisible capability probe enables lossless rectangular edits of the root image on terminals that support them. Small changes update only those rectangles; large scene changes use a double-buffered full upload. Unsupported terminals use one complete image placement, preserving sharpness without relying on partial graphics support. Exact comparisons of retained RGB rows avoid whole-frame hashing on the steady-state path. Keyboard and mouse reading run independently of drawing.
 

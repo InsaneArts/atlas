@@ -18,11 +18,17 @@ pub(super) enum Change {
     PanDown,
 }
 
+/// One app window's place on the display: x, y, width and height, each a
+/// fraction of the display's size.
+pub(super) type Region = (f64, f64, f64, f64);
+
 /// Zoom is relative to Fit, not a claim about physical terminal pixel density.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Viewport {
     zoom: usize,
     center: (f64, f64),
+    /// While set, the view shows only this region, and zoom and pan do nothing.
+    region: Option<Region>,
     pub(super) generation: u64,
 }
 
@@ -31,21 +37,59 @@ impl Default for Viewport {
         Self {
             zoom: 0,
             center: (0.5, 0.5),
+            region: None,
             generation: 0,
         }
     }
 }
 
 impl Viewport {
+    /// How much more detail than Fit the capture needs for this view.
     pub(super) fn factor(self) -> f64 {
-        ZOOMS[self.zoom]
+        match self.region {
+            Some((_, _, width, height)) => 1.0 / width.max(height),
+            None => ZOOMS[self.zoom],
+        }
+    }
+
+    /// Whether the view shows one app's window.
+    pub(super) fn is_app(self) -> bool {
+        self.region.is_some()
     }
 
     pub(super) fn label(self) -> &'static str {
+        if self.region.is_some() {
+            return "App";
+        }
         LABELS[self.zoom]
     }
 
+    /// Shows only `region`, or the whole display when it is none. An
+    /// unusable region counts as none.
+    pub(super) fn with_region(self, region: Option<Region>) -> Self {
+        let usable = |(x, y, width, height): Region| {
+            [x, y, width, height].iter().all(|value| value.is_finite())
+                && width > 0.0
+                && height > 0.0
+        };
+        let region = region.filter(|region| usable(*region));
+        if region == self.region {
+            return self;
+        }
+        let Some(generation) = self.generation.checked_add(1) else {
+            return self;
+        };
+        Self {
+            region,
+            generation,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn changed(self, change: Change) -> Self {
+        if self.region.is_some() {
+            return self;
+        }
         let mut next = self;
         let step = 0.25 / ZOOMS[self.zoom];
         match change {
@@ -80,6 +124,23 @@ impl Viewport {
             return Projection {
                 origin: (0, 0),
                 size: (0, 0),
+                source,
+                generation: self.generation,
+            };
+        }
+        if let Some((x, y, width, height)) = self.region {
+            // A window can reach past the display's edge: show its visible part.
+            let edges = |start: f64, length: f64, side: u32| {
+                let side = f64::from(side);
+                let first = (start * side).floor().clamp(0.0, side - 1.0);
+                let last = ((start + length) * side).round().clamp(first + 1.0, side);
+                (first as u32, (last - first) as u32)
+            };
+            let (left, columns) = edges(x, width, source.0);
+            let (top, rows) = edges(y, height, source.1);
+            return Projection {
+                origin: (left, top),
+                size: (columns, rows),
                 source,
                 generation: self.generation,
             };
@@ -150,11 +211,27 @@ impl Projection {
     /// Map a visible cell center through this exact crop to full helper
     /// display points. The caller must use the projection actually presented,
     /// not a newer requested zoom or pan.
+    #[cfg(test)]
     pub(super) fn point(
         self,
         layout: Layout,
         column: u16,
         row: u16,
+        display: (f64, f64),
+    ) -> Option<(f64, f64)> {
+        self.point_at(
+            layout,
+            (f64::from(column) + 0.5, f64::from(row) + 0.5),
+            display,
+        )
+    }
+
+    /// Like `point`, for a position in cells that may fall inside one,
+    /// as a pointer reported in pixels does.
+    pub(super) fn point_at(
+        self,
+        layout: Layout,
+        at: (f64, f64),
         display: (f64, f64),
     ) -> Option<(f64, f64)> {
         if !self.valid()
@@ -165,11 +242,7 @@ impl Projection {
         {
             return None;
         }
-        let local = layout.point(
-            column,
-            row,
-            (f64::from(self.size.0), f64::from(self.size.1)),
-        )?;
+        let local = layout.point_at(at, (f64::from(self.size.0), f64::from(self.size.1)))?;
         Some((
             ((f64::from(self.origin.0) + local.0) / f64::from(self.source.0)) * display.0,
             ((f64::from(self.origin.1) + local.1) / f64::from(self.source.1)) * display.1,

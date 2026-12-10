@@ -89,6 +89,11 @@ impl Acquire for Scripted {
         self.log.0.lock().unwrap().push("stop");
         Ok(())
     }
+
+    async fn resize(&mut self, _longest: u32) -> Result<(), Reason> {
+        self.log.0.lock().unwrap().push("resize");
+        Ok(())
+    }
 }
 
 fn scripted() -> (Scripted, Arc<Log>, Arc<Mutex<Option<Reason>>>) {
@@ -373,4 +378,16 @@ async fn a_picture_is_marked_with_the_privacy_it_was_read_under() {
     assert_eq!(after.visible, Some(controller.screen_visible().unwrap()));
     assert_ne!(after.visible, Some(before));
     handle.close().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_size_reaches_the_source_once_before_its_next_acquisition() {
+    let (source, log, _) = scripted();
+    let mut handle = spawn(source, Budget::new(1024), quiet(), unseen());
+    next(&mut handle).await;
+    handle.set_longest(3000);
+    handle.set_longest(3000);
+    next(&mut handle).await;
+    next(&mut handle).await;
+    assert_eq!(log.take(), ["acquire", "resize", "acquire", "acquire"]);
 }

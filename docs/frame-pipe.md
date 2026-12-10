@@ -4,7 +4,7 @@ Atlas.app's viewer window, the terminal viewer and the screen view agent apps dr
 
 ## What it does
 
-- **One source.** Only the frame service reads the helper's live stream, one picture at a time, on demand. Every window and terminal shares it, so opening a second viewer never starts a second capture. With no viewer asking for two seconds, the helper's stream is given back.
+- **One source.** Only the frame service reads the helper's live stream, one picture at a time, on demand. Every window and terminal shares it, so opening a second viewer never starts a second capture. With no viewer asking for two seconds, the helper's stream is given back. The stream is as detailed as the most detailed viewer asks for, such as one app's window in a terminal pane, and never less than the menu bar's own size; it returns to that size when that viewer leaves.
 - **Raw pictures.** Pictures travel as packed RGB over two private Unix sockets, never as PNG. A picture is read while the previous one travels, so a viewer receives about as many pictures as the helper can capture (about 27 a second at 1600 pixels wide on a 2560 × 1440 helper, against one picture every two seconds before).
 - **Verified pictures only.** Every picture is bracketed by the helper's session proofs, as before, and is refused once it is older than half a second.
 - **Committed pictures name input.** A viewer acknowledges each picture it shows. Only those can be named by Take Control and input, which go through the menu bar viewer's guarded routes with the same leases, frame keys and session checks as before.
