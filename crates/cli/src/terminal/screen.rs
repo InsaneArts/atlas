@@ -545,6 +545,9 @@ fn read_events(
                 resized.store(true, Ordering::Release);
                 Some(Command::Suspend("Control released: pane resized. Press T to take control again."))
             }
+            // Leaving one app's view gives control back, so agents can use the
+            // app meanwhile; a click takes it again.
+            Event::FocusLost if view.app => { focused = false; prefix = None; Some(Command::Suspend("Control given back: you left the pane. Click the app to take it again.")) },
             Event::FocusLost => { focused = false; prefix = None; Some(Command::FocusPause(true)) },
             Event::FocusGained => { focused = true; Some(Command::FocusPause(false)) },
             Event::Key(key) if key.kind != KeyEventKind::Release => {
