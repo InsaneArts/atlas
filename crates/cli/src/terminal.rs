@@ -117,10 +117,10 @@ pub async fn monitor(
     let window = app.map(|app| (client.clone(), app));
     // With the menu bar running for this helper, the terminal shares its
     // frame service and its control routes, so no second capture runs.
-    // One app's window needs its own capture size, so it never shares.
+    // One app's window asks the service for the detail its crop needs, so
+    // several apps' panes share one sharp stream.
     if backend == CaptureBackend::ScreenCaptureKit
         && max_dimension.is_none()
-        && window.is_none()
         && let Some((url, descriptor)) = shared(&client).await
     {
         let address = Arc::new(std::sync::Mutex::new(url));
@@ -131,8 +131,10 @@ pub async fn monitor(
             found: Discovery::of(&client),
             address: address.clone(),
             controller: Box::new(client.controller.clone()),
+            longest: crate::frame_pipe::client::LONGEST,
+            sized: window.is_some(),
         };
-        return connected(address, frames, read_only, max_dimension, points, None).await;
+        return connected(address, frames, read_only, max_dimension, points, window).await;
     }
     let dimension = quality::current(max_dimension, points);
     let service = viewer::TerminalService::start(client, settings, dimension, backend).await?;
@@ -209,13 +211,29 @@ enum Frames {
         /// The controller of the helper the menu bar serves for this
         /// terminal: its sign-in hold hides the screen here too.
         controller: Box<atlas_control::Controller>,
+        /// The longest side asked of the service.
+        longest: u32,
+        /// Whether this view asks for the detail it needs, as one app's
+        /// window does, rather than the service's usual size.
+        sized: bool,
     },
 }
 
 impl Frames {
     fn set_dimension(&mut self, dimension: u32) {
-        if let Self::Private(frames) = self {
-            frames.set_dimension(dimension);
+        match self {
+            Self::Private(frames) => frames.set_dimension(dimension),
+            // A new size pairs again, asking for it.
+            Self::Shared {
+                client,
+                longest,
+                sized: true,
+                ..
+            } if *longest != dimension => {
+                *longest = dimension;
+                *client = None;
+            }
+            Self::Shared { .. } => {}
         }
     }
 
@@ -238,6 +256,8 @@ impl Frames {
                 found,
                 address,
                 controller,
+                longest,
+                ..
             } => {
                 if *failed && let Some((url, fresh)) = discover(found.clone()).await {
                     *descriptor = fresh;
@@ -245,7 +265,9 @@ impl Frames {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = url;
                 }
-                let result = controller.shown(shared_next(descriptor, client)).await;
+                let result = controller
+                    .shown(shared_next(descriptor, client, *longest))
+                    .await;
                 *failed = result.is_err();
                 if *failed {
                     *client = None;
@@ -260,16 +282,13 @@ impl Frames {
 async fn shared_next(
     descriptor: &Value,
     client: &mut Option<crate::frame_pipe::client::PipeClient>,
+    longest: u32,
 ) -> Result<SharedFrame> {
     let observer = match client {
         Some(observer) => observer,
-        None => client.insert(
-            crate::frame_pipe::client::PipeClient::open(
-                descriptor,
-                crate::frame_pipe::client::LONGEST,
-            )
-            .await?,
-        ),
+        None => {
+            client.insert(crate::frame_pipe::client::PipeClient::open(descriptor, longest).await?)
+        }
     };
     let picture = observer.committed().await?;
     let metadata = picture.metadata;
