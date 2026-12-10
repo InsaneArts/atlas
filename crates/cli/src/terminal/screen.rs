@@ -58,6 +58,7 @@ impl Drop for Screen {
         let _ = out.write_all(b"\x1b[?2026l");
         let _ = self.painter.clear(&mut out);
         let _ = graphics::delete(&mut out);
+        let _ = out.write_all(b"\x1b[?1016l");
         let _ = execute!(
             out,
             DisableMouseCapture,
@@ -155,6 +156,17 @@ pub(super) fn run(
 ) -> Result<()> {
     let mut screen = Screen::enter()?;
     screen.painter.set_patches(probe()?);
+    // Pointer reports in pixels place a click inside a cell, not at its center.
+    let pixels = query(
+        input::pixels_query,
+        input::pixels_supported,
+        Duration::from_millis(150),
+    )?;
+    if pixels {
+        let mut out = io::stdout();
+        out.write_all(b"\x1b[?1016h")?;
+        out.flush()?;
+    }
     let visible = std::sync::Mutex::new(Visible {
         budget,
         ..Visible::default()
@@ -178,6 +190,7 @@ pub(super) fn run(
                 pointer,
                 resized,
                 read_only,
+                pixels,
             )
         });
         let drawing = render(
@@ -453,6 +466,18 @@ fn render(
     Ok(())
 }
 
+/// One cell's size in pixels, which turns a pointer report in pixels into cells.
+fn cell_size() -> Option<(f64, f64)> {
+    let size = terminal::window_size().ok()?;
+    (size.columns > 0 && size.rows > 0 && size.width > 0 && size.height > 0).then(|| {
+        (
+            f64::from(size.width) / f64::from(size.columns),
+            f64::from(size.height) / f64::from(size.rows),
+        )
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 fn read_events(
     state: watch::Receiver<State>,
     commands: mpsc::Sender<Command>,
@@ -461,6 +486,7 @@ fn read_events(
     pointer: &std::sync::Mutex<Pointer>,
     resized: &AtomicBool,
     read_only: bool,
+    pixels: bool,
 ) -> Result<()> {
     let mut prefix = None;
     let mut focused = true;
@@ -468,7 +494,15 @@ fn read_events(
         if !event::poll(Duration::from_millis(8))? {
             continue;
         }
-        let event = event::read()?;
+        // A pointer report in pixels reaches the footer as its whole cell and
+        // the picture as the exact point.
+        let (at, event) = match event::read()? {
+            Event::Mouse(mouse) => {
+                let (at, whole) = input::located(mouse, pixels.then(cell_size).flatten());
+                (Some(at), Event::Mouse(whole))
+            }
+            other => (None, other),
+        };
         let view = visible
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -577,7 +611,7 @@ fn read_events(
             }
             Event::Mouse(mouse) if captured => shown.as_ref().and_then(|frame| {
                 let action = layout
-                    .and_then(|fit| view.projection.and_then(|projection| projection.point(fit, mouse.column, mouse.row, frame.display)))
+                    .and_then(|fit| view.projection.zip(at).and_then(|(projection, at)| projection.point_at(fit, at, frame.display)))
                     .and_then(|point| input::mouse(mouse, point))
                     .map(|action| Command::Input {
                         frame: frame.key.clone(),

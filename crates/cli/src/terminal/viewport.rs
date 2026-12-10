@@ -206,11 +206,27 @@ impl Projection {
     /// Map a visible cell center through this exact crop to full helper
     /// display points. The caller must use the projection actually presented,
     /// not a newer requested zoom or pan.
+    #[cfg(test)]
     pub(super) fn point(
         self,
         layout: Layout,
         column: u16,
         row: u16,
+        display: (f64, f64),
+    ) -> Option<(f64, f64)> {
+        self.point_at(
+            layout,
+            (f64::from(column) + 0.5, f64::from(row) + 0.5),
+            display,
+        )
+    }
+
+    /// Like `point`, for a position in cells that may fall inside one,
+    /// as a pointer reported in pixels does.
+    pub(super) fn point_at(
+        self,
+        layout: Layout,
+        at: (f64, f64),
         display: (f64, f64),
     ) -> Option<(f64, f64)> {
         if !self.valid()
@@ -221,11 +237,7 @@ impl Projection {
         {
             return None;
         }
-        let local = layout.point(
-            column,
-            row,
-            (f64::from(self.size.0), f64::from(self.size.1)),
-        )?;
+        let local = layout.point_at(at, (f64::from(self.size.0), f64::from(self.size.1)))?;
         Some((
             ((f64::from(self.origin.0) + local.0) / f64::from(self.source.0)) * display.0,
             ((f64::from(self.origin.1) + local.1) / f64::from(self.source.1)) * display.1,
