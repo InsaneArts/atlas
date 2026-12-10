@@ -131,6 +131,8 @@ struct Visible {
     footer: Footer,
     projection: Option<super::viewport::Projection>,
     budget: Arc<std::sync::atomic::AtomicU64>,
+    /// The picture is one app's window, where a click takes control.
+    app: bool,
 }
 
 struct PresentedPicture {
@@ -459,6 +461,7 @@ fn render(
                 footer,
                 projection,
                 budget,
+                app: snapshot.view.is_app(),
             };
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -621,6 +624,14 @@ fn read_events(
                     matches!(mouse.kind, event::MouseEventKind::Up(_)).then_some(Command::Suspend("Control released: mouse released outside the picture. Press T to take control again."))
                 })
             }),
+            // In one app's view a click on its window takes control, as a
+            // click on a Mac window makes it the one that gets input.
+            Event::Mouse(mouse) if view.app && !read_only && mouse.kind == event::MouseEventKind::Down(event::MouseButton::Left) => shown
+                .as_ref()
+                .filter(|frame| {
+                    layout.zip(view.projection).zip(at).is_some_and(|((fit, projection), at)| projection.point_at(fit, at, frame.display).is_some())
+                })
+                .map(|frame| Command::Take(frame.key.clone())),
             _ => None,
         }
         };

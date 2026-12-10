@@ -52,6 +52,11 @@ impl Viewport {
         }
     }
 
+    /// Whether the view shows one app's window.
+    pub(super) fn is_app(self) -> bool {
+        self.region.is_some()
+    }
+
     pub(super) fn label(self) -> &'static str {
         if self.region.is_some() {
             return "App";

@@ -22,7 +22,7 @@ To show one app's front window instead of the whole screen:
 atlas monitor --terminal --app TextEdit
 ```
 
-The view follows the window. When the window moves or changes size, control ends and the view moves with it. Zoom and pan do nothing in this view. While the app has no window, the pane shows the whole screen.
+The view follows the window. When the window moves or changes size, control ends and the view moves with it. Zoom and pan do nothing in this view. A click on the window takes control, as T does; that click itself is not sent. While the app has no window, the pane shows the whole screen.
 
 The terminal must confirm direct Kitty graphics and report its pixel dimensions. Atlas refuses redirected input or output, and restores the terminal when graphics are unsupported. Rex's partial graphics implementation still needs manual qualification with this build. No Rex plugin or VNC server is required by this approach.
 
