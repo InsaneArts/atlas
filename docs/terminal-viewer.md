@@ -24,6 +24,8 @@ atlas monitor --terminal --app TextEdit
 
 The view follows the window. When the window moves or changes size, control ends and the view moves with it. Zoom and pan do nothing in this view. A click on the window takes control, as T does; that click itself is not sent. Leaving the pane gives control back, so agents can use the app meanwhile. While the app has no window, the pane shows the whole screen.
 
+For a program that draws the window itself, such as a native pane, `atlas monitor --app APP --pipe` sends the window's pictures to standard output and reads input from standard input. The protocol is described at the top of `crates/cli/src/terminal/pipe.rs`. A press while no one holds control takes control, and that press reaches the app once control is held.
+
 The terminal must confirm direct Kitty graphics and report its pixel dimensions. Atlas refuses redirected input or output, and restores the terminal when graphics are unsupported. Rex's partial graphics implementation still needs manual qualification with this build. No Rex plugin or VNC server is required by this approach.
 
 ## Open beside a terminal in Rex

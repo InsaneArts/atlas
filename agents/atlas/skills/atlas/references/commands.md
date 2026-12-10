@@ -1690,7 +1690,10 @@ Options:
           Capture with sck (default), one ScreenCaptureKit stream, or cg, a CoreGraphics capture per picture
 
       --app <APP>
-          Show only this app's front window, for example TextEdit
+          Show only this app's front window, for example TextEdit. Needs --terminal or --pipe
+
+      --pipe
+          Send the --app window's pictures to standard output and read input from standard input, for a program that draws them itself
 
       --port <PORT>
           Local port for the native viewer

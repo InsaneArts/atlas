@@ -32,7 +32,10 @@ use std::{
 /// resolved an explicit --config or ATLAS_CONFIG here.
 fn configuration(command: Option<&Command>, given: Option<PathBuf>) -> PathBuf {
     if given.is_none()
-        && matches!(command, Some(Command::Monitor { terminal: true, .. }))
+        && matches!(
+            command,
+            Some(Command::Monitor { terminal: true, .. } | Command::Monitor { pipe: true, .. })
+        )
         && let Ok(installed) = atlas_core::config::installed_path()
     {
         return installed;

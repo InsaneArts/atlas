@@ -138,9 +138,12 @@ pub(super) enum Command {
         /// Capture with sck (default), one ScreenCaptureKit stream, or cg, a CoreGraphics capture per picture.
         #[arg(long, requires = "terminal", value_name = "BACKEND", value_parser = ["cg", "sck"], hide_possible_values = true)]
         capture_backend: Option<String>,
-        /// Show only this app's front window, for example TextEdit.
-        #[arg(long, requires = "terminal", value_name = "APP")]
+        /// Show only this app's front window, for example TextEdit. Needs --terminal or --pipe.
+        #[arg(long, value_name = "APP")]
         app: Option<String>,
+        /// Send the --app window's pictures to standard output and read input from standard input, for a program that draws them itself.
+        #[arg(long, requires = "app", conflicts_with_all = ["terminal", "json"])]
+        pipe: bool,
         /// Local port for the native viewer.
         #[arg(long, default_value_t = 8765, conflicts_with = "terminal")]
         port: u16,

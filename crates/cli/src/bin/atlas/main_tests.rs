@@ -8,6 +8,7 @@ fn terminal_viewing_uses_installed_settings_instead_of_checkout_settings() {
         max_dimension: None,
         capture_backend: None,
         app: None,
+        pipe: false,
         port: 8765,
     };
     assert_eq!(
@@ -25,6 +26,7 @@ fn terminal_viewing_uses_installed_settings_instead_of_checkout_settings() {
         max_dimension: None,
         capture_backend: None,
         app: None,
+        pipe: false,
         port: 8765,
     };
     assert_eq!(

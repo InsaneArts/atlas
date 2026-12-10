@@ -5,6 +5,7 @@ mod chrome;
 mod graphics;
 mod input;
 mod output;
+mod pipe;
 mod quality;
 mod screen;
 mod tiles;
@@ -88,7 +89,9 @@ enum Operation {
 }
 
 /// Watch the helper inside an interactive terminal until it closes or the person exits.
-/// With `app`, show only that app's front window.
+/// With `app`, show only that app's front window. With `pipe`, send that
+/// window's pictures to standard output and read input from standard input,
+/// for a program that draws them itself.
 ///
 /// # Errors
 ///
@@ -102,8 +105,12 @@ pub async fn monitor(
     max_dimension: Option<u32>,
     backend: CaptureBackend,
     app: Option<String>,
+    pipe: bool,
 ) -> Result<()> {
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if pipe && app.is_none() {
+        return Err(Error::new(Code::Usage, "atlas monitor --pipe needs --app"));
+    }
+    if !pipe && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
         return Err(Error::new(
             Code::Usage,
             "atlas monitor --terminal requires an interactive terminal for both input and output",
@@ -134,7 +141,16 @@ pub async fn monitor(
             longest: crate::frame_pipe::client::LONGEST,
             sized: window.is_some(),
         };
-        return connected(address, frames, read_only, max_dimension, points, window).await;
+        return connected(
+            address,
+            frames,
+            read_only,
+            max_dimension,
+            points,
+            window,
+            pipe,
+        )
+        .await;
     }
     let dimension = quality::current(max_dimension, points);
     let service = viewer::TerminalService::start(client, settings, dimension, backend).await?;
@@ -145,6 +161,7 @@ pub async fn monitor(
         max_dimension,
         points,
         window,
+        pipe,
     )
     .await;
     let cleanup = service.shutdown().await;
@@ -316,6 +333,7 @@ async fn connected(
     max_dimension: Option<u32>,
     mut display: (f64, f64),
     window: Option<(Client, String)>,
+    pipe: bool,
 ) -> Result<()> {
     let stop = Arc::new(AtomicBool::new(false));
     let (states, receiver) = watch::channel(State {
@@ -337,7 +355,11 @@ async fn connected(
     let render_budget = Arc::new(AtomicU64::new(0));
     let screen_budget = render_budget.clone();
     let mut terminal = tokio::task::spawn_blocking(move || {
-        screen::run(receiver, commands, terminal_stop, read_only, screen_budget)
+        if pipe {
+            pipe::run(receiver, commands, terminal_stop, read_only, screen_budget)
+        } else {
+            screen::run(receiver, commands, terminal_stop, read_only, screen_budget)
+        }
     });
     let (frames, mut captured) = mpsc::channel(1);
     let mut session = Session::at(url, read_only);
