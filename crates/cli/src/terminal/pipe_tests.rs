@@ -68,3 +68,13 @@ fn a_message_is_its_header_length_its_header_and_its_payload() {
     let length = u32::try_from(header.len()).unwrap().to_be_bytes();
     assert_eq!(out, [&length[..], header, &[1, 2, 3]].concat());
 }
+
+#[test]
+fn a_press_a_key_or_text_takes_control_and_hovering_or_scrolling_does_not() {
+    assert!(takes_control(&json!({"type":"pointer","phase":"down"})));
+    assert!(takes_control(&json!({"type":"key","key":"return"})));
+    assert!(takes_control(&json!({"type":"type","text":"a"})));
+    assert!(!takes_control(&json!({"type":"pointer","phase":"up"})));
+    assert!(!takes_control(&json!({"type":"move"})));
+    assert!(!takes_control(&json!({"type":"scroll"})));
+}

@@ -17,9 +17,9 @@
 //! - `{"key":"cmd+k"}` and `{"text":"hello"}`.
 //! - `{"focus":false}` gives control back; `{"give":true}` too; `{"quit":true}` ends.
 //!
-//! A press while no one holds control takes it, as a click on a Mac window
-//! makes it the one that gets input. That press and what follows wait for
-//! control, then go to the app in order.
+//! A press, a key or text while the person holds no control takes it, as a
+//! click on a Mac window makes it the one that gets input. That input and
+//! what follows wait for control, then go to the app in order.
 use super::{Command, ControlPhase, State, viewport::Projection};
 use atlas_core::error::{Code, Error, Result};
 use nix::poll::{PollFd, PollFlags, poll};
@@ -261,7 +261,7 @@ fn read(
             if waiting.len() < WAITING {
                 waiting.push(action);
             }
-        } else if action["type"] == "pointer" && action["phase"] == "down" {
+        } else if takes_control(&action) {
             send_command(
                 commands,
                 Command::TakeView(current.key.clone(), current.projection.generation),
@@ -271,6 +271,14 @@ fn read(
         }
     }
     Ok(())
+}
+
+/// Whether `action` is one the person means for the app: a press, a key or
+/// text. Hovering and scrolling over the picture take nothing.
+fn takes_control(action: &Value) -> bool {
+    (action["type"] == "pointer" && action["phase"] == "down")
+        || action["type"] == "key"
+        || action["type"] == "type"
 }
 
 /// The Atlas action a line asks for, with its position in display points.
