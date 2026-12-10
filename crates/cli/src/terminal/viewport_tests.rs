@@ -227,3 +227,49 @@ fn generation_exhaustion_cannot_reuse_an_old_generation_for_a_new_view() {
     };
     assert_eq!(view.changed(Change::ZoomIn), view);
 }
+
+#[test]
+fn a_region_shows_only_its_window_and_maps_cells_back_to_display_points() {
+    let view = Viewport::default().with_region(Some((0.25, 0.5, 0.5, 0.25)));
+    assert_eq!(view.label(), "App");
+    assert_eq!(view.factor(), 2.0);
+    let projection = view.projection((1000, 800));
+    assert_eq!(projection.origin, (250, 400));
+    assert_eq!(projection.size, (500, 200));
+    assert_eq!(projection.generation, 1);
+    let layout = Layout {
+        columns: 50,
+        rows: 20,
+    };
+    assert_eq!(
+        projection.point(layout, 0, 0, (2000.0, 1600.0)),
+        Some((510.0, 810.0))
+    );
+    assert_eq!(
+        projection.point(layout, 49, 19, (2000.0, 1600.0)),
+        Some((1490.0, 1190.0))
+    );
+    for change in [Change::Fit, Change::ZoomIn, Change::PanRight] {
+        assert_eq!(view.changed(change), view);
+    }
+}
+
+#[test]
+fn a_window_past_the_display_edge_shows_only_its_visible_part() {
+    let projection = Viewport::default()
+        .with_region(Some((-0.1, 0.9, 0.5, 0.5)))
+        .projection((1000, 800));
+    assert_eq!(projection.origin, (0, 720));
+    assert_eq!(projection.size, (400, 80));
+}
+
+#[test]
+fn the_same_region_keeps_its_generation_and_none_shows_the_whole_display_again() {
+    let view = Viewport::default().with_region(Some((0.1, 0.1, 0.5, 0.5)));
+    assert_eq!(view.with_region(Some((0.1, 0.1, 0.5, 0.5))), view);
+    let whole = view.with_region(None);
+    assert_eq!(whole.generation, 2);
+    assert!(whole.projection((1000, 800)).is_full());
+    let empty = Some((0.0, 0.0, 0.0, 0.5));
+    assert_eq!(Viewport::default().with_region(empty), Viewport::default());
+}

@@ -2,7 +2,7 @@
 
 The terminal viewer draws the hidden helper's screen as pixels inside a normal terminal pane. It uses the Kitty graphics protocol and Atlas's existing capture and input rules. Keep the helper signed in off console; the menu bar need not be running.
 
-When the menu bar runs for the same helper, the terminal shares its [frame pipe](frame-pipe.md): the same pictures Atlas.app shows, with no second capture, and Take Control through the menu bar's viewer. Otherwise, or with `--max-dimension` or `--capture-backend cg`, it runs a private viewer of its own.
+When the menu bar runs for the same helper, the terminal shares its [frame pipe](frame-pipe.md): the same pictures Atlas.app shows, with no second capture, and Take Control through the menu bar's viewer. Otherwise, or with `--max-dimension`, `--capture-backend cg` or `--app`, it runs a private viewer of its own.
 
 Terminal mode uses `~/.config/atlas.toml` by default, including when the binary runs from a development checkout. This selects the configured helper rather than a checkout's development configuration. An explicit `--config FILE` or `ATLAS_CONFIG` still selects another configuration. The terminal binds a private loopback endpoint on a free port and does not overwrite the menu bar's record.
 
@@ -15,6 +15,14 @@ For observation without control commands:
 ```sh
 atlas monitor --terminal --read-only
 ```
+
+To show one app's front window instead of the whole screen:
+
+```sh
+atlas monitor --terminal --app TextEdit
+```
+
+The view follows the window. When the window moves or changes size, control ends and the view moves with it. Zoom and pan do nothing in this view. While the app has no window, the pane shows the whole screen.
 
 The terminal must confirm direct Kitty graphics and report its pixel dimensions. Atlas refuses redirected input or output, and restores the terminal when graphics are unsupported. Rex's partial graphics implementation still needs manual qualification with this build. No Rex plugin or VNC server is required by this approach.
 

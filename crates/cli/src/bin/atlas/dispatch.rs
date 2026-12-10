@@ -315,6 +315,7 @@ async fn carry_out(
             read_only,
             max_dimension,
             capture_backend,
+            app,
             ..
         } => {
             let backend = if capture_backend.as_deref() == Some("cg") {
@@ -322,7 +323,7 @@ async fn carry_out(
             } else {
                 atlas_core::protocol::CaptureBackend::ScreenCaptureKit
             };
-            atlas_cli::terminal::monitor(client()?, config, read_only, max_dimension, backend)
+            atlas_cli::terminal::monitor(client()?, config, read_only, max_dimension, backend, app)
                 .await?;
             Ok(Value::Null)
         }

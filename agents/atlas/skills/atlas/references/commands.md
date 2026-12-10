@@ -1689,6 +1689,9 @@ Options:
       --capture-backend <BACKEND>
           Capture with sck (default), one ScreenCaptureKit stream, or cg, a CoreGraphics capture per picture
 
+      --app <APP>
+          Show only this app's front window, for example TextEdit
+
       --port <PORT>
           Local port for the native viewer
           
