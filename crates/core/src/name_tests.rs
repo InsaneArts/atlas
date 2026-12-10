@@ -1,4 +1,4 @@
-use super::{first_line, hex, lower_hex, plain, random_hex};
+use super::{first_line, hex, lower_hex, plain, random_hex, same_text};
 
 #[test]
 fn the_first_line_of_output_is_bounded() {
@@ -33,4 +33,13 @@ fn a_plain_label_is_short_and_of_safe_characters() {
     for refused in ["a b", "a/b", "é", "a\nb"] {
         assert!(!plain(refused, 64), "{refused:?}");
     }
+}
+
+#[test]
+fn names_match_without_case_or_invisible_direction_marks() {
+    assert!(same_text("TextEdit", "textedit"));
+    assert!(same_text("\u{200E}WhatsApp", "WhatsApp"));
+    assert!(same_text("WhatsApp", "\u{2066}whatsapp\u{2069}"));
+    assert!(!same_text("WhatsApp", "WhatsApp Beta"));
+    assert!(!same_text("\u{200E}", "x"));
 }
