@@ -5,6 +5,7 @@ mod chrome;
 mod graphics;
 mod input;
 mod output;
+mod pipe;
 mod quality;
 mod screen;
 mod tiles;
@@ -67,6 +68,8 @@ enum Command {
         generation: u64,
     },
     View(viewport::Change),
+    /// The shown app's window moved, changed size, appeared or went away.
+    Region(Option<viewport::Region>),
     Diagnostics,
     GiveBack,
     FocusPause(bool),
@@ -89,6 +92,9 @@ enum Operation {
 }
 
 /// Watch the helper inside an interactive terminal until it closes or the person exits.
+/// With `app`, show only that app's front window. With `pipe`, send that
+/// window's pictures to standard output and read input from standard input,
+/// for a program that draws them itself.
 /// A VM is watched read-only, whatever `read_only` says.
 ///
 /// # Errors
@@ -102,8 +108,13 @@ pub async fn monitor(
     read_only: bool,
     max_dimension: Option<u32>,
     backend: CaptureBackend,
+    app: Option<String>,
+    pipe: bool,
 ) -> Result<()> {
-    if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
+    if pipe && app.is_none() {
+        return Err(Error::new(Code::Usage, "atlas monitor --pipe needs --app"));
+    }
+    if !pipe && (!std::io::stdin().is_terminal() || !std::io::stdout().is_terminal()) {
         return Err(Error::new(
             Code::Usage,
             "atlas monitor --terminal requires an interactive terminal for both input and output",
@@ -126,8 +137,11 @@ pub async fn monitor(
     };
     let display = client.looking_identity().await?.epoch.display;
     let points = (display.width, display.height);
+    let window = app.map(|app| (client.clone(), app));
     // With the menu bar running for this helper, the terminal shares its
     // frame service and its control routes, so no second capture runs.
+    // One app's window asks the service for the detail its crop needs, so
+    // several apps' panes share one sharp stream.
     if backend == CaptureBackend::ScreenCaptureKit
         && max_dimension.is_none()
         && let Some((url, descriptor)) = shared(&client).await
@@ -140,18 +154,36 @@ pub async fn monitor(
             found: Discovery::of(&client),
             address: address.clone(),
             controller: Box::new(client.controller.clone()),
+            longest: crate::frame_pipe::client::LONGEST,
+            sized: window.is_some(),
         };
-        return connected(address, frames, read_only, HELPER, max_dimension, points).await;
+        return connected(
+            address,
+            frames,
+            Viewing {
+                watched: HELPER,
+                read_only,
+            },
+            max_dimension,
+            points,
+            window,
+            pipe,
+        )
+        .await;
     }
     let dimension = quality::current(max_dimension, points);
     let service = viewer::TerminalService::start(client, settings, dimension, backend).await?;
     let result = connected(
         Arc::new(std::sync::Mutex::new(service.url.clone())),
         Frames::Private(service.frames()),
-        read_only,
-        &watched,
+        Viewing {
+            watched: &watched,
+            read_only,
+        },
         max_dimension,
         points,
+        window,
+        pipe,
     )
     .await;
     let cleanup = service.shutdown().await;
@@ -215,13 +247,29 @@ enum Frames {
         /// The controller of the helper the menu bar serves for this
         /// terminal: its sign-in hold hides the screen here too.
         controller: Box<atlas_control::Controller>,
+        /// The longest side asked of the service.
+        longest: u32,
+        /// Whether this view asks for the detail it needs, as one app's
+        /// window does, rather than the service's usual size.
+        sized: bool,
     },
 }
 
 impl Frames {
     fn set_dimension(&mut self, dimension: u32) {
-        if let Self::Private(frames) = self {
-            frames.set_dimension(dimension);
+        match self {
+            Self::Private(frames) => frames.set_dimension(dimension),
+            // A new size pairs again, asking for it.
+            Self::Shared {
+                client,
+                longest,
+                sized: true,
+                ..
+            } if *longest != dimension => {
+                *longest = dimension;
+                *client = None;
+            }
+            Self::Shared { .. } => {}
         }
     }
 
@@ -244,6 +292,8 @@ impl Frames {
                 found,
                 address,
                 controller,
+                longest,
+                ..
             } => {
                 if *failed && let Some((url, fresh)) = discover(found.clone()).await {
                     *descriptor = fresh;
@@ -251,7 +301,9 @@ impl Frames {
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner) = url;
                 }
-                let result = controller.shown(shared_next(descriptor, client)).await;
+                let result = controller
+                    .shown(shared_next(descriptor, client, *longest))
+                    .await;
                 *failed = result.is_err();
                 if *failed {
                     *client = None;
@@ -266,16 +318,13 @@ impl Frames {
 async fn shared_next(
     descriptor: &Value,
     client: &mut Option<crate::frame_pipe::client::PipeClient>,
+    longest: u32,
 ) -> Result<SharedFrame> {
     let observer = match client {
         Some(observer) => observer,
-        None => client.insert(
-            crate::frame_pipe::client::PipeClient::open(
-                descriptor,
-                crate::frame_pipe::client::LONGEST,
-            )
-            .await?,
-        ),
+        None => {
+            client.insert(crate::frame_pipe::client::PipeClient::open(descriptor, longest).await?)
+        }
     };
     let picture = observer.committed().await?;
     let metadata = picture.metadata;
@@ -296,14 +345,24 @@ const SHARED_RETRY: Duration = Duration::from_millis(250);
 /// renews when the menu bar restarts.
 type Address = Arc<std::sync::Mutex<String>>;
 
+/// What a terminal watches, by the name its messages give it, and whether
+/// it may only watch.
+#[derive(Clone, Copy)]
+struct Viewing<'a> {
+    watched: &'a str,
+    read_only: bool,
+}
+
 async fn connected(
     url: Address,
     mut source: Frames,
-    read_only: bool,
-    watched: &str,
+    viewing: Viewing<'_>,
     max_dimension: Option<u32>,
     mut display: (f64, f64),
+    window: Option<(Client, String)>,
+    pipe: bool,
 ) -> Result<()> {
+    let Viewing { watched, read_only } = viewing;
     let stop = Arc::new(AtomicBool::new(false));
     let (states, receiver) = watch::channel(State {
         revision: 0,
@@ -318,11 +377,17 @@ async fn connected(
         last_frame_error: None,
     });
     let (commands, mut incoming) = mpsc::channel(64);
+    let follower = window
+        .map(|(client, app)| tokio::spawn(follow_window(client, app, display, commands.clone())));
     let terminal_stop = stop.clone();
     let render_budget = Arc::new(AtomicU64::new(0));
     let screen_budget = render_budget.clone();
     let mut terminal = tokio::task::spawn_blocking(move || {
-        screen::run(receiver, commands, terminal_stop, read_only, screen_budget)
+        if pipe {
+            pipe::run(receiver, commands, terminal_stop, read_only, screen_budget)
+        } else {
+            screen::run(receiver, commands, terminal_stop, read_only, screen_budget)
+        }
     });
     let (frames, mut captured) = mpsc::channel(1);
     let mut session = Session::at(url, read_only, watched.to_owned());
@@ -402,6 +467,9 @@ async fn connected(
     // No in-flight mutation is dropped or repeated; the service keeps unknown
     // native outcomes pending until its existing recovery confirms cleanup.
     stop.store(true, Ordering::Release);
+    if let Some(follower) = follower {
+        follower.abort();
+    }
     drop(captured);
     session.closing = true;
     session.release(&states);
@@ -512,6 +580,53 @@ fn change(states: &watch::Sender<State>, update: impl FnOnce(&mut State)) {
     });
 }
 
+/// Keeps the view on `app`'s front window. It asks the helper where the
+/// window is twice a second and sends each change. A failed look changes nothing.
+async fn follow_window(
+    client: Client,
+    app: String,
+    display: (f64, f64),
+    commands: mpsc::Sender<Command>,
+) {
+    let filter = atlas_client::agent::WindowFilter {
+        app: Some(app),
+        ..Default::default()
+    };
+    let mut last = None;
+    loop {
+        let listed = atlas_client::agent::list(&client, &filter);
+        if let Ok(windows) = client.controller.shown(listed).await {
+            let region = region_of(&windows, display);
+            if region != last {
+                last = region;
+                if commands.send(Command::Region(region)).await.is_err() {
+                    return;
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+/// Where the front ordinary window is, as fractions of the display.
+/// Without one, the front window of any kind, such as an alert.
+fn region_of(
+    windows: &[atlas_core::screen::windows::Window],
+    display: (f64, f64),
+) -> Option<viewport::Region> {
+    let window = windows
+        .iter()
+        .find(|window| window.layer == 0)
+        .or_else(|| windows.first())?;
+    let bounds = &window.bounds;
+    Some((
+        bounds.x / display.0,
+        bounds.y / display.1,
+        bounds.width / display.0,
+        bounds.height / display.1,
+    ))
+}
+
 struct Session {
     url: Address,
     lease: Option<String>,
@@ -604,6 +719,22 @@ impl Session {
                         state.message = "Changing view; giving back control...".into()
                     });
                     self.apply_view(states);
+                }
+            }
+            Command::Region(region) => {
+                let current = self.pending_view.unwrap_or(states.borrow().view);
+                let next = current.with_region(region);
+                if next != current {
+                    self.pending_view = Some(next);
+                    self.release(states);
+                    self.apply_view(states);
+                    if region.is_none() {
+                        change(states, |state| {
+                            state.message =
+                                "The app has no window in the helper; showing the whole screen."
+                                    .into()
+                        });
+                    }
                 }
             }
             Command::TakeView(frame, generation) if generation == current_generation => {

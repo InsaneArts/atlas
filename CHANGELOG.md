@@ -2,6 +2,18 @@
 
 All notable changes to **Atlas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release section summarizes the changes in that version.
 
+## [0.1.4] - 2026-12-11
+
+Use one Mac app from the helper on its own, in a terminal pane or in a view another program draws. `atlas monitor --app` shows just that app's window, follows it and fills the pane, a click takes control and leaving the pane gives it back to agents. Several app panes share one sharp picture, and the live picture recovers when the helper's service started while it was on screen. Update with `atlas update`.
+
+- **One app in a terminal pane**: `atlas monitor --terminal --app TextEdit` shows only the app's front window, fills the pane with it and follows it as it moves, resizes or changes. Click the window to take control, and leave the pane to give control back to agents. ([#102](https://github.com/InsaneArts/atlas/pull/102))
+- **One app in a view of your own**: `atlas monitor --app APP --pipe` writes the window's pictures and who has control to standard output, and reads pointer, scroll, key and text input from standard input, so another program can draw the window natively. A press, key or text takes control and reaches the app once control is held. The format is described at the top of `crates/cli/src/terminal/pipe.rs`. ([#102](https://github.com/InsaneArts/atlas/pull/102))
+- **Clicks land where you point**: in terminals that report the pointer in pixels, the terminal viewer places clicks by pixel, not on a cell's center, also at the pane's edge. ([#102](https://github.com/InsaneArts/atlas/pull/102))
+- **Several app panes at once**: panes of different apps share the menu bar's live picture, read as detailed as the most detailed pane asks, instead of refusing with "A live capture is already open". ([#102](https://github.com/InsaneArts/atlas/pull/102))
+- **Apps whose names start with an invisible mark**: WhatsApp's name begins with a hidden left-to-right mark, so `--app WhatsApp` found nothing. App names now match without such marks. ([#102](https://github.com/InsaneArts/atlas/pull/102))
+- **The live picture after the helper was on screen**: a helper service started while the helper was on screen could not capture its display afterwards ("The stream display has no mode"). It now restarts once off the screen, and while ScreenCaptureKit can't capture the display, the live picture is read through CoreGraphics. ([#99](https://github.com/InsaneArts/atlas/pull/99))
+- **Return in the new account form** moves to the next field. ([#99](https://github.com/InsaneArts/atlas/pull/99))
+
 ## [0.1.3] - 2026-11-13
 
 Keep your files and accounts safe from agents, see the helper sharply in your agent's app, and keep your Mac fast for days. The helper can no longer open your home folder, your sign-ins are never copied into it, and agents ask you before they send from an account you listed. Atlas also stops the macOS service that slowly made the whole Mac lag while the helper ran, and tells you when macOS names the helper at your screen or stops counting your typing. The live view in agent apps is sharp and far cheaper, Settings is rebuilt as a sidebar of pages, and setup no longer checks the Mac every second and a half. Update with `atlas update`.

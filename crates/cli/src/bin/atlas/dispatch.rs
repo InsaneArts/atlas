@@ -532,22 +532,40 @@ async fn carry_out(
         Command::Stop => stop_everywhere(config, client).await,
         Command::Resume => client()?.hold(false).await,
         Command::Mcp(args) => mcp(config, client()?, args).await,
+        // A pipe takes none of the terminal's own flags, so it reads the
+        // shared stream, read-write and sized automatically.
         Command::Monitor {
-            terminal: true,
+            terminal,
+            pipe,
             read_only,
             max_dimension,
             capture_backend,
+            app,
             ..
-        } => {
+        } if terminal || pipe => {
             let backend = if capture_backend.as_deref() == Some("cg") {
                 atlas_core::protocol::CaptureBackend::CoreGraphics
             } else {
                 atlas_core::protocol::CaptureBackend::ScreenCaptureKit
             };
-            atlas_cli::terminal::monitor(client()?, config, read_only, max_dimension, backend)
-                .await?;
+            // Boxed: the terminal's future is large, and kept off the stack of
+            // every other command.
+            Box::pin(atlas_cli::terminal::monitor(
+                client()?,
+                config,
+                read_only,
+                max_dimension,
+                backend,
+                app,
+                pipe,
+            ))
+            .await?;
             Ok(Value::Null)
         }
+        Command::Monitor { app: Some(_), .. } => Err(atlas_core::error::Error::new(
+            atlas_core::error::Code::Usage,
+            "--app needs --terminal or --pipe",
+        )),
         Command::Monitor { port, .. } => viewer::monitor(config, port, &client()?).await,
         Command::Screenshot(args) => {
             let client = client()?;

@@ -100,3 +100,8 @@ wildcard_dependencies = "deny"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# crossterm takes one from each SGR pointer coordinate, and a terminal that
+# reports the pointer in pixels sends 0 at a pane's edge. Wrap, as release does.
+[profile.dev.package.crossterm]
+overflow-checks = false

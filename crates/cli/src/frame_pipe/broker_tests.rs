@@ -827,6 +827,7 @@ async fn a_picture_committed_after_its_freshness_names_no_input() {
             waiting: None,
             last_sequence: 1,
             sent: None,
+            longest: 0,
         },
     );
     let mut client = Side_ {

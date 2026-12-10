@@ -138,12 +138,25 @@ pub fn plain(value: &str, max: usize) -> bool {
 
 /// Whether two names people or apps give things name the same thing:
 /// compared case-insensitively, so `textedit` and `TextEdit` (or `ÉDITEUR`
-/// and `Éditeur`) agree. App names and element names are both matched so.
+/// and `Éditeur`) agree. Invisible direction marks are skipped: WhatsApp's
+/// own name begins with a left-to-right mark that no one types. App names
+/// and element names are both matched so.
 pub fn same_text(a: &str, b: &str) -> bool {
-    a == b
-        || a.chars()
+    let shown = |text: &str| {
+        text.chars()
+            .filter(|character| !direction_mark(*character))
             .flat_map(char::to_lowercase)
-            .eq(b.chars().flat_map(char::to_lowercase))
+            .collect::<String>()
+    };
+    a == b || shown(a) == shown(b)
+}
+
+/// Unicode's invisible marks and controls for text direction.
+fn direction_mark(character: char) -> bool {
+    matches!(
+        character,
+        '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
 }
 
 #[cfg(test)]

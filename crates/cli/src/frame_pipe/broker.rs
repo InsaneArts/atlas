@@ -94,6 +94,8 @@ struct Observer {
     last_sequence: u64,
     /// The picture in flight, until it is settled.
     sent: Option<std::sync::Arc<Picture>>,
+    /// The longest side it asked for when it last subscribed; 0 before.
+    longest: u32,
 }
 
 /// The broker's state.
@@ -363,6 +365,7 @@ impl Broker {
                 waiting: None,
                 last_sequence: 0,
                 sent: None,
+                longest: 0,
             },
         );
         Ok(())
@@ -438,10 +441,27 @@ impl Broker {
             observer.waiting = None;
             observer.sent = None;
         }
+        observer.longest = subscribe.demand.desired_longest.get();
+        self.resize_source();
         self.wanted = self.source.want();
-        observer.subscribing = Some((request, self.wanted));
+        if let Some(observer) = self.observers.get_mut(&connection) {
+            observer.subscribing = Some((request, self.wanted));
+        }
         self.answered(now);
         Ok(())
+    }
+
+    /// One stream serves every observer, as detailed as the most detailed
+    /// asks for, as one app's window in a terminal pane does. A smaller
+    /// observer scales the picture down itself.
+    fn resize_source(&self) {
+        let longest = self
+            .observers
+            .values()
+            .map(|observer| observer.longest)
+            .max()
+            .unwrap_or(0);
+        self.source.set_longest(longest);
     }
 
     fn credit(
@@ -985,6 +1005,7 @@ impl Broker {
         if let Some(frame) = observer.frame {
             self.connections.remove(&frame);
         }
+        self.resize_source();
     }
 }
 
