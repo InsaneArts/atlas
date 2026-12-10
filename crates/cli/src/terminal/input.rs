@@ -26,9 +26,17 @@ pub(super) fn located(event: MouseEvent, cell: Option<(f64, f64)>) -> ((f64, f64
         let at = (f64::from(event.column) + 0.5, f64::from(event.row) + 0.5);
         return (at, event);
     };
+    // A pixel at the edge is 0, which crossterm's taking one from wraps around.
+    let pixel = |value: u16| {
+        if value == u16::MAX {
+            0.0
+        } else {
+            f64::from(value)
+        }
+    };
     let at = (
-        (f64::from(event.column) + 0.5) / width,
-        (f64::from(event.row) + 0.5) / height,
+        (pixel(event.column) + 0.5) / width,
+        (pixel(event.row) + 0.5) / height,
     );
     let whole = MouseEvent {
         column: at.0 as u16,

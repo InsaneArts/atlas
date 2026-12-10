@@ -724,3 +724,17 @@ fn a_pixel_report_lands_inside_its_cell_and_the_footer_gets_the_whole_cell() {
     assert_eq!(at, (45.5, 100.5));
     assert_eq!(whole, event);
 }
+
+#[test]
+fn a_pixel_report_at_the_edge_is_the_first_pixel_not_the_last() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    let edge = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: u16::MAX,
+        row: u16::MAX,
+        modifiers: KeyModifiers::NONE,
+    };
+    let (at, whole) = input::located(edge, Some((10.0, 20.0)));
+    assert_eq!(at, (0.05, 0.025));
+    assert_eq!((whole.column, whole.row), (0, 0));
+}
