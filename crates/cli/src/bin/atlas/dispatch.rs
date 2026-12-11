@@ -330,16 +330,24 @@ async fn carry_out(
                 max_dimension,
                 backend,
                 app,
-                false,
+                atlas_cli::terminal::Output::Terminal,
             )
             .await?;
             Ok(Value::Null)
         }
         Command::Monitor {
-            pipe: true, app, ..
+            pipe: true,
+            app,
+            input_only,
+            ..
         } => {
             let backend = atlas_core::protocol::CaptureBackend::ScreenCaptureKit;
-            atlas_cli::terminal::monitor(client()?, config, false, None, backend, app, true)
+            let output = if input_only {
+                atlas_cli::terminal::Output::PipeInput
+            } else {
+                atlas_cli::terminal::Output::Pipe
+            };
+            atlas_cli::terminal::monitor(client()?, config, false, None, backend, app, output)
                 .await?;
             Ok(Value::Null)
         }

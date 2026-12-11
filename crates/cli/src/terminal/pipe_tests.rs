@@ -10,6 +10,7 @@ fn shown() -> Shown {
             .with_region(Some((0.25, 0.5, 0.5, 0.25)))
             .projection((1000, 800)),
         display: (2000.0, 1600.0),
+        points: false,
     }
 }
 
@@ -22,6 +23,27 @@ fn a_fraction_of_the_picture_is_that_point_of_the_window_on_the_display() {
     assert_eq!(shown.point(1.01, 0.5), None);
     assert_eq!(shown.point(0.5, -0.01), None);
     assert_eq!(shown.point(f64::NAN, 0.5), None);
+}
+
+#[test]
+fn with_input_only_a_position_is_a_point_of_the_display() {
+    let shown = Shown {
+        points: true,
+        ..shown()
+    };
+    assert_eq!(shown.point(0.0, 0.0), Some((0.0, 0.0)));
+    assert_eq!(shown.point(1234.5, 99.25), Some((1234.5, 99.25)));
+    assert_eq!(shown.point(2000.0, 1600.0), Some((2000.0, 1600.0)));
+    assert_eq!(shown.point(2000.5, 10.0), None);
+    assert_eq!(shown.point(10.0, -1.0), None);
+    assert_eq!(shown.point(f64::NAN, 10.0), None);
+    let line = |text: &str| action(&serde_json::from_str(text).unwrap(), &shown);
+    assert_eq!(
+        line(r#"{"pointer":{"x":700,"y":30.5,"phase":"down"}}"#),
+        Some(
+            json!({"type":"pointer","x":700.0,"y":30.5,"button":"left","modifiers":[],"phase":"down"})
+        )
+    );
 }
 
 #[test]

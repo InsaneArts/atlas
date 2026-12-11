@@ -88,10 +88,30 @@ enum Operation {
     Stop,
 }
 
+/// Where the monitor shows the helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Output {
+    /// Kitty graphics in this terminal.
+    Terminal,
+    /// The app window's pictures on standard output, input on standard input,
+    /// for a program that draws them itself.
+    Pipe,
+    /// Only input on standard input, at points of the helper's screen, for a
+    /// program that shows the app's window another way.
+    PipeInput,
+}
+
+/// The pictures a pipe with input only reads: the smallest the service
+/// makes, since they only name what the input acts on.
+const INPUT_ONLY_LONGEST: u32 = 320;
+/// How often a pipe with input only reads one. A picture's key stays good
+/// for input for several seconds.
+const INPUT_ONLY_PACE: Duration = Duration::from_millis(500);
+
 /// Watch the helper inside an interactive terminal until it closes or the person exits.
-/// With `app`, show only that app's front window. With `pipe`, send that
-/// window's pictures to standard output and read input from standard input,
-/// for a program that draws them itself.
+/// With `app`, show only that app's front window. With a pipe `output`, send
+/// that window's pictures to standard output, or none, and read input from
+/// standard input.
 ///
 /// # Errors
 ///
@@ -105,8 +125,9 @@ pub async fn monitor(
     max_dimension: Option<u32>,
     backend: CaptureBackend,
     app: Option<String>,
-    pipe: bool,
+    output: Output,
 ) -> Result<()> {
+    let pipe = output != Output::Terminal;
     if pipe && app.is_none() {
         return Err(Error::new(Code::Usage, "atlas monitor --pipe needs --app"));
     }
@@ -148,7 +169,7 @@ pub async fn monitor(
             max_dimension,
             points,
             window,
-            pipe,
+            output,
         )
         .await;
     }
@@ -161,7 +182,7 @@ pub async fn monitor(
         max_dimension,
         points,
         window,
-        pipe,
+        output,
     )
     .await;
     let cleanup = service.shutdown().await;
@@ -333,8 +354,10 @@ async fn connected(
     max_dimension: Option<u32>,
     mut display: (f64, f64),
     window: Option<(Client, String)>,
-    pipe: bool,
+    output: Output,
 ) -> Result<()> {
+    let max_dimension =
+        max_dimension.or((output == Output::PipeInput).then_some(INPUT_ONLY_LONGEST));
     let stop = Arc::new(AtomicBool::new(false));
     let (states, receiver) = watch::channel(State {
         revision: 0,
@@ -354,12 +377,18 @@ async fn connected(
     let terminal_stop = stop.clone();
     let render_budget = Arc::new(AtomicU64::new(0));
     let screen_budget = render_budget.clone();
-    let mut terminal = tokio::task::spawn_blocking(move || {
-        if pipe {
-            pipe::run(receiver, commands, terminal_stop, read_only, screen_budget)
-        } else {
+    let mut terminal = tokio::task::spawn_blocking(move || match output {
+        Output::Terminal => {
             screen::run(receiver, commands, terminal_stop, read_only, screen_budget)
         }
+        Output::Pipe | Output::PipeInput => pipe::run(
+            receiver,
+            commands,
+            terminal_stop,
+            read_only,
+            screen_budget,
+            output == Output::PipeInput,
+        ),
     });
     let (frames, mut captured) = mpsc::channel(1);
     let mut session = Session::at(url, read_only);
@@ -387,6 +416,9 @@ async fn connected(
                 + source.interval().max(Duration::from_millis(
                     render_budget.load(Ordering::Relaxed).min(500),
                 ));
+            if output == Output::PipeInput {
+                next = next.max(started + INPUT_ONLY_PACE);
+            }
             if let Ok(frame) = &result {
                 display = frame.display;
                 if previous_key.as_deref() == Some(frame.key.as_str()) {

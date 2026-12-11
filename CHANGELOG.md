@@ -2,6 +2,12 @@
 
 All notable changes to **Atlas** are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Each release section summarizes the changes in that version.
 
+## [0.1.5] - 2026-12-11
+
+Native app panes can show the window from a capture of their own. `atlas monitor --app APP --pipe --input-only` carries only input and who has control, so a pane that captures the window itself no longer makes Atlas read and send a full picture it never shows. Update with `atlas update`.
+
+- **Input without pictures**: with `--input-only`, the pipe sends no frames and reads pointer and scroll positions as points of the helper's screen. Atlas still reads small pictures of its own, twice a second, to check each input against the helper session. ([#103](https://github.com/InsaneArts/atlas/pull/103))
+
 ## [0.1.4] - 2026-12-11
 
 Use one Mac app from the helper on its own, in a terminal pane or in a view another program draws. `atlas monitor --app` shows just that app's window, follows it and fills the pane, a click takes control and leaving the pane gives it back to agents. Several app panes share one sharp picture, and the live picture recovers when the helper's service started while it was on screen. Update with `atlas update`.
