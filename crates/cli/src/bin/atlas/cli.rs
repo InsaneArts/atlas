@@ -144,6 +144,9 @@ pub(super) enum Command {
         /// Send the --app window's pictures to standard output and read input from standard input, for a program that draws them itself.
         #[arg(long, requires = "app", conflicts_with_all = ["terminal", "json"])]
         pipe: bool,
+        /// With --pipe, send no pictures and read positions as points of the helper's screen, for a program that shows the window another way.
+        #[arg(long, requires = "pipe")]
+        input_only: bool,
         /// Local port for the native viewer.
         #[arg(long, default_value_t = 8765, conflicts_with = "terminal")]
         port: u16,

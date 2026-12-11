@@ -20,6 +20,11 @@
 //! A press, a key or text while the person holds no control takes it, as a
 //! click on a Mac window makes it the one that gets input. That input and
 //! what follows wait for control, then go to the app in order.
+//!
+//! With input only (`--input-only`), no frames are sent, and positions are
+//! points of the helper's screen from its top left, for a program that shows
+//! the window another way. Atlas still reads small pictures of its own: the
+//! newest names the helper session the input is checked against.
 use super::{Command, ControlPhase, State, viewport::Projection};
 use atlas_core::error::{Code, Error, Result};
 use nix::poll::{PollFd, PollFlags, poll};
@@ -46,11 +51,18 @@ struct Shown {
     key: String,
     projection: Projection,
     display: (f64, f64),
+    /// Positions are display points, not fractions of a picture sent.
+    points: bool,
 }
 
 impl Shown {
-    /// A fraction of the picture, as helper display points.
+    /// A fraction of the picture, or a display point with input only, as
+    /// helper display points.
     fn point(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        if self.points {
+            let inside = |value: f64, size: f64| (0.0..=size).contains(&value);
+            return (inside(x, self.display.0) && inside(y, self.display.1)).then_some((x, y));
+        }
         let inside = |value: f64| (0.0..=1.0).contains(&value);
         if !inside(x) || !inside(y) {
             return None;
@@ -84,6 +96,7 @@ pub(super) fn run(
     stop: Arc<AtomicBool>,
     read_only: bool,
     budget: Arc<AtomicU64>,
+    input_only: bool,
 ) -> Result<()> {
     let shown = Mutex::new(None::<Shown>);
     std::thread::scope(|scope| {
@@ -94,7 +107,7 @@ pub(super) fn run(
             stopped.store(true, Ordering::Release);
             result
         });
-        let written = write(&mut state, stopped, shown, &budget);
+        let written = write(&mut state, stopped, shown, &budget, input_only);
         stopped.store(true, Ordering::Release);
         let read = reader
             .join()
@@ -103,12 +116,14 @@ pub(super) fn run(
     })
 }
 
-/// Sends each new picture, cropped to the app's window, and each change of control.
+/// Sends each new picture, cropped to the app's window, and each change of
+/// control. With input only, a new picture is kept for the input, not sent.
 fn write(
     state: &mut watch::Receiver<State>,
     stop: &AtomicBool,
     shown: &Mutex<Option<Shown>>,
     budget: &AtomicU64,
+    input_only: bool,
 ) -> Result<()> {
     let mut out = io::stdout().lock();
     let mut last_frame = None;
@@ -122,8 +137,25 @@ fn write(
             send(&mut out, &header, &[])?;
             last_state = Some(control);
         }
+        if input_only {
+            if let Some(frame) = &snapshot.frame
+                && !last_frame
+                    .as_ref()
+                    .is_some_and(|last| Arc::ptr_eq(last, frame))
+            {
+                *shown
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Shown {
+                    key: frame.key.clone(),
+                    projection: snapshot.view.projection(frame.pixels),
+                    display: frame.display,
+                    points: true,
+                });
+                last_frame = Some(frame.clone());
+            }
+        }
         // Only the app's window is sent, never the whole screen around it.
-        if snapshot.view.is_app()
+        else if snapshot.view.is_app()
             && let Some(frame) = &snapshot.frame
             && let Some(rgb) = &frame.rgb
             && !last_frame
@@ -152,6 +184,7 @@ fn write(
                 key: frame.key.clone(),
                 projection,
                 display: frame.display,
+                points: false,
             });
             budget.store(started.elapsed().as_millis() as u64, Ordering::Relaxed);
             last_frame = Some(frame.clone());
