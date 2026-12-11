@@ -1695,6 +1695,9 @@ Options:
       --pipe
           Send the --app window's pictures to standard output and read input from standard input, for a program that draws them itself
 
+      --input-only
+          With --pipe, send no pictures and read positions as points of the helper's screen, for a program that shows the window another way
+
       --port <PORT>
           Local port for the native viewer
           
