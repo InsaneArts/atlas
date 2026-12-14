@@ -38,6 +38,7 @@
   bytes with `run`. Do not rely on read-only copies in
   `/Users/Shared/Atlas/Open`. Never press panel OK through app scripting.
   File workarounds do not qualify the panel flow; report it as not checked.
+
 - The helper's Desktop, Documents and Downloads are protected by macOS: `run`
   gets "Operation not permitted" there. Keep files elsewhere in its home, such
   as `$HOME/atlas-work`.
@@ -135,7 +136,10 @@ Add `--help` to any command for its options.
   session it removes only this session's copies and older ones no session
   named, and counts the rest in `keptOthers`; a copy it could not remove is
   listed in `failed`. If it cannot read the helper's apps (`busy`, `apps`),
-  it removes nothing: run it again. Prefer this to
+  it removes nothing: run it again. `atlas close --app NAME` takes the
+  app's shown name, its bundle's file name or its bundle ID; it fails
+  (`input`) when no app of that name runs and nothing of it is left to
+  remove, or when the name fits two apps. Prefer this to
   `atlas run -- /usr/bin/open`.
 
 ### Typing, keys and scrolling
