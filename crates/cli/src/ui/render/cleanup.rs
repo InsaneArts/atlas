@@ -83,6 +83,13 @@ fn step(step: &Value) -> String {
                 format!("Quit {}", apps.join(", "))
             }
         }
+        Some("close-window") => {
+            let app = text::printable(step["app"].as_str().unwrap_or("the app"));
+            match step["window"].as_i64() {
+                Some(window) => format!("Close window {window} of {app}"),
+                None => format!("Close a window of {app}"),
+            }
+        }
         Some("undo-plan") => {
             let targets = printable_strings(&step["targets"]);
             let id = step["planId"].as_str().unwrap_or("?");
@@ -169,6 +176,8 @@ fn reason(reason: &str) -> &str {
         "other-volume" => "it could not be moved aside without copying",
         "unreadable" => "Atlas cannot read its record of it",
         "timeout" => "it did not quit in time",
+        "still-open" => "the window is still open",
+        "not-shown" => "the window is minimized, hidden or on another Space",
         "in-use" => "still in use",
         "io" => "the file system refused",
         "helper" => "the helper could not do it",

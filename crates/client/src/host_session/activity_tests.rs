@@ -72,7 +72,7 @@ fn two_sessions(client: &Client) -> (HostSession, HostSession, String) {
 }
 
 #[test]
-fn an_install_or_an_unfinished_cleanup_is_a_leftover() {
+fn an_install_a_browser_window_or_an_unfinished_cleanup_is_a_leftover() {
     use crate::task::{Claims, Owned, State, Task, record::CleanupState, store::Store as Tasks};
 
     let directory = tempfile::tempdir().unwrap();
@@ -90,6 +90,17 @@ fn an_install_or_an_unfinished_cleanup_is_a_leftover() {
             State::Made,
         )
         .unwrap();
+    Claims::in_store(Tasks::at(output), task.clone())
+        .claim(
+            &Owned::Window {
+                app: "Google Chrome".into(),
+                pid: 812,
+                start: [123, 456],
+                number: 4821,
+            },
+            State::Made,
+        )
+        .unwrap();
     Tasks::at(output)
         .update(&task, 1, |record| {
             record.noted_cleanup(&Token::new(), CleanupState::Incomplete, 1);
@@ -101,6 +112,7 @@ fn an_install_or_an_unfinished_cleanup_is_a_leftover() {
     assert_eq!(one["installs"], json!([{"app": "Probe"}]));
     assert_eq!(one["cleanup"], "incomplete");
     assert_eq!(one["tasks"][0]["leftovers"]["installs"], 1);
+    assert_eq!(one["tasks"][0]["leftovers"]["windows"], 1);
     assert!(!one.to_string().contains("Applications"), "never a path");
 
     let everyone = list(&client, None, Scope::Everyone, 10).unwrap();
@@ -109,6 +121,7 @@ fn an_install_or_an_unfinished_cleanup_is_a_leftover() {
         (&leftovers["installs"], &leftovers["cleanup"]),
         (&json!(1), &json!("incomplete"))
     );
+    assert_eq!(leftovers["windows"], 1);
 }
 
 #[test]

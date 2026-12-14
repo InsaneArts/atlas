@@ -220,7 +220,10 @@ impl Loaded {
                         .find(|plan| plan.plan_id == *id)
                         .map(|plan| plan.at)
                 }),
-                Owned::Copy { .. } | Owned::Install { .. } | Owned::Launch { .. } => None,
+                Owned::Copy { .. }
+                | Owned::Install { .. }
+                | Owned::Launch { .. }
+                | Owned::Window { .. } => None,
             })
             .unwrap_or(0)
     }

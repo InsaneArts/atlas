@@ -1043,13 +1043,13 @@ fn activity_names_each_task_and_what_it_left() {
             "uncertain": 0,
             "tasks": [
                 {"key": "5be0d1a2c3f4", "name": "settings-sheet",
-                    "leftovers": {"copies": 1, "plans": 2}},
+                    "leftovers": {"copies": 1, "plans": 2, "windows": 1}},
                 {"key": "6cf1e2b3d4a5", "name": "review", "leftovers": {"copies": 0, "plans": 0}}]}),
     );
     assert_eq!(
         one.out,
         "Claude Code · left — this session\n  2 opens\n  \
-         Task settings-sheet: left 1 open copy and 2 environment plans\n  \
+         Task settings-sheet: left 1 open copy, 2 environment plans and 1 browser window\n  \
          Task review: nothing left"
     );
     assert!(!one.out.contains("5be0d1a2c3f4"), "no keys in words");
@@ -1079,6 +1079,13 @@ fn an_open_names_its_copy_whether_or_not_it_launched() {
     );
     assert!(opened.out.starts_with("✓ Opened App.app"), "{}", opened.out);
     assert!(opened.out.contains("copied first to"), "{}", opened.out);
+    assert!(!opened.out.contains("window"), "{}", opened.out);
+
+    let browser = show(
+        View::Open("Google Chrome".into()),
+        json!({"ok": true, "opened": true, "window": 4821}),
+    );
+    assert_eq!(browser.out, "✓ Opened Google Chrome in window 4821");
 
     let refused = show(
         View::Open("App.app".into()),
@@ -1216,12 +1223,13 @@ fn activity_reads_as_words_for_one_session_or_each() {
             {"key": "c71d0e5a9b28", "name": "Codex · right", "holdsHelper": true,
                 "leftovers": {"copies": 0, "plans": 0, "uncertain": 0}},
             {"key": "3f9a1c07b2e4", "name": "Claude Code · left",
-                "leftovers": {"copies": 1, "plans": 1, "uncertain": 0}},
+                "leftovers": {"copies": 1, "plans": 1, "windows": 2, "uncertain": 0}},
         ]}),
     );
     assert_eq!(
         everyone.out,
-        "Codex · right, has control now\nClaude Code · left — left 1 open copy and 1 environment plan"
+        "Codex · right, has control now\nClaude Code · left — left 1 open copy, 1 environment plan \
+         and 2 browser windows"
     );
     assert!(
         show(View::Activity, json!({"ok": true, "sessions": []}))
@@ -1317,6 +1325,48 @@ fn a_cleanup_reads_kept_apart_from_failed_and_names_what_it_leaves() {
         json!({"ok": true, "preview": false, "steps": [], "left": []}),
     );
     assert_eq!(nothing.out, "✓ Nothing to clean up in the helper");
+}
+
+#[test]
+fn a_cleanup_names_the_window_it_closes_and_ones_it_could_not() {
+    let run = show(
+        View::Cleanup,
+        json!({"ok": false, "code": "cleanup", "uncertain": false, "state": "incomplete",
+            "error": "Cleanup is not finished: 2 steps failed.", "steps": [
+            {"n": 1, "do": "close-window", "app": "Google Chrome", "window": 4821,
+             "state": "done"},
+            {"n": 2, "do": "close-window", "app": "Google Chrome", "window": 4822,
+             "state": "failed", "reason": "still-open", "retry": true},
+            {"n": 3, "do": "close-window", "app": "Google Chrome", "window": 4823,
+             "state": "failed", "reason": "not-shown", "retry": true},
+            {"n": 4, "do": "close-window", "app": "Google Chrome", "state": "done"}], "left": []}),
+    );
+    assert!(
+        run.out.contains(
+            "3. Close window 4823 of Google Chrome · couldn't: the window is minimized, hidden or on \
+             another Space; try again"
+        ),
+        "{}",
+        run.out
+    );
+    assert!(
+        run.out.contains("4. Close a window of Google Chrome"),
+        "{}",
+        run.out
+    );
+    assert!(!run.out.contains("null"), "{}", run.out);
+    assert!(
+        run.out.contains("1. Close window 4821 of Google Chrome"),
+        "{}",
+        run.out
+    );
+    assert!(
+        run.out.contains(
+            "2. Close window 4822 of Google Chrome · couldn't: the window is still open; try again"
+        ),
+        "{}",
+        run.out
+    );
 }
 
 #[test]

@@ -346,6 +346,19 @@ pub struct Shown {
     pub dock: Dock,
 }
 
+impl Shown {
+    /// Whether it lists window `number` of process `pid`, the one that
+    /// started at `start`: the same ID with another start is another
+    /// process, whose windows are someone else's.
+    pub fn holds(&self, pid: i64, start: crate::process::Start, number: i64) -> bool {
+        self.starts.get(&pid) == Some(&start)
+            && self
+                .windows
+                .iter()
+                .any(|window| window.number == number && window.pid == pid)
+    }
+}
+
 /// What the helper daemon reported; None when it did not answer whole.
 pub fn from_reply(value: &serde_json::Value) -> Option<Shown> {
     (value["ok"] == true)

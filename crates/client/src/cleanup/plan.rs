@@ -1,12 +1,13 @@
 //! The steps that undo what a task made, and the order they run in: check
 //! that the files it collected are still kept, before anything is removed;
-//! quit what runs from the task's own installs and copies; stop its
-//! background jobs; undo its copies into the helper, newest first; remove
-//! its installs, which a copy into the helper may have written into;
-//! remove its copy folders. Each step names the steps it waits for.
+//! quit what runs from the task's own installs and copies, and close the
+//! browser windows its pages opened in; stop its background jobs; undo its
+//! copies into the helper, newest first; remove its installs, which a copy
+//! into the helper may have written into; remove its copy folders. Each
+//! step names the steps it waits for.
 use super::receipt::{Entry, StepState};
 use crate::{collect::ReceiptId, handoff::Copies, host_session::Key, task::Owned};
-use atlas_core::{files::Token, protocol::JobId};
+use atlas_core::{files::Token, process::Start, protocol::JobId};
 use serde::{Deserialize, Serialize};
 
 /// One step of a cleanup: what it does, and to which recorded thing.
@@ -20,6 +21,15 @@ pub(super) enum Step {
     /// Quit every process running from these bundles, chosen by where it
     /// runs from, never by its name.
     Quit { bundles: Vec<Bundle> },
+    /// Close one window a browser opened for the task's web pages, by its
+    /// process (its ID and start time) and number, through its close button;
+    /// its browser's name is for replies only.
+    CloseWindow {
+        app: String,
+        pid: i64,
+        start: Start,
+        window: i64,
+    },
     /// Stop one background job of a task by its identity; its name is for
     /// replies only.
     StopJob { job: JobId, task: Key, name: String },
@@ -49,7 +59,7 @@ impl Step {
     fn rank(&self) -> u8 {
         match self {
             Self::CheckOutputs { .. } => 0,
-            Self::Quit { .. } => 1,
+            Self::Quit { .. } | Self::CloseWindow { .. } => 1,
             Self::StopJob { .. } | Self::FindJobs => 2,
             Self::UndoPlan { .. } => PLANS,
             Self::RemoveInstall { .. } => 4,
@@ -63,6 +73,7 @@ impl Step {
         match self {
             Self::CheckOutputs { .. } | Self::StopJob { .. } | Self::FindJobs => true,
             Self::Quit { .. }
+            | Self::CloseWindow { .. }
             | Self::UndoPlan { .. }
             | Self::RemoveInstall { .. }
             | Self::RemoveCopy { .. } => false,
@@ -75,6 +86,7 @@ impl Step {
             Self::RemoveCopy { copy } => copies.app(copy),
             Self::CheckOutputs { .. }
             | Self::Quit { .. }
+            | Self::CloseWindow { .. }
             | Self::StopJob { .. }
             | Self::FindJobs
             | Self::UndoPlan { .. }
@@ -89,6 +101,17 @@ impl Step {
             | Self::Quit { .. }
             | Self::StopJob { .. }
             | Self::FindJobs => None,
+            Self::CloseWindow {
+                app,
+                pid,
+                start,
+                window,
+            } => Some(Owned::Window {
+                app: app.clone(),
+                pid: *pid,
+                start: *start,
+                number: *window,
+            }),
             Self::UndoPlan { plan } => Some(Owned::Plan { id: plan.clone() }),
             Self::RemoveInstall { install, app } => Some(Owned::Install {
                 id: install.clone(),
@@ -171,10 +194,10 @@ pub(super) fn merge_with(steps: &mut Vec<Entry>, work: &[Undoable], others: &Oth
 }
 
 /// Make every step not yet done or kept wait for every step it must: a
-/// check of outputs and a quit for nothing, a job's stop for every quit, a
-/// plan and a copy for every quit and every job's stop, an install for all
-/// of those and every plan. Steps done or kept keep what they waited for,
-/// and every step keeps its number.
+/// check of outputs, a quit and a window's close for nothing, a job's stop
+/// for every quit, a plan and a copy for every quit and every job's stop,
+/// an install for all of those and every plan. Steps done or kept keep what
+/// they waited for, and every step keeps its number.
 fn rewire(steps: &mut [Entry]) {
     let (mut quits, mut jobs, mut plans) = (Vec::new(), Vec::new(), Vec::new());
     for entry in steps.iter() {
@@ -182,12 +205,15 @@ fn rewire(steps: &mut [Entry]) {
             Step::Quit { .. } => quits.push(entry.n),
             Step::StopJob { .. } | Step::FindJobs => jobs.push(entry.n),
             Step::UndoPlan { .. } => plans.push(entry.n),
-            Step::CheckOutputs { .. } | Step::RemoveInstall { .. } | Step::RemoveCopy { .. } => {}
+            Step::CheckOutputs { .. }
+            | Step::CloseWindow { .. }
+            | Step::RemoveInstall { .. }
+            | Step::RemoveCopy { .. } => {}
         }
     }
     for entry in steps.iter_mut().filter(|entry| !entry.state.finished()) {
         entry.after = match entry.step {
-            Step::CheckOutputs { .. } | Step::Quit { .. } => Vec::new(),
+            Step::CheckOutputs { .. } | Step::Quit { .. } | Step::CloseWindow { .. } => Vec::new(),
             Step::StopJob { .. } => quits.clone(),
             Step::FindJobs => Vec::new(),
             Step::UndoPlan { .. } | Step::RemoveCopy { .. } => {
@@ -281,6 +307,17 @@ fn add(steps: &mut Vec<Entry>, work: &[Undoable]) {
                 app: app.clone(),
             },
             Owned::Copy { id } => Step::RemoveCopy { copy: id.clone() },
+            Owned::Window {
+                app,
+                pid,
+                start,
+                number,
+            } => Step::CloseWindow {
+                app: app.clone(),
+                pid: *pid,
+                start: *start,
+                window: *number,
+            },
             Owned::Launch { .. } => continue,
         };
         if !new
@@ -302,7 +339,7 @@ fn add(steps: &mut Vec<Entry>, work: &[Undoable]) {
         .filter_map(|(undoable, _)| match &undoable.owned {
             Owned::Install { id, .. } => Some(Bundle::Install(id.clone())),
             Owned::Copy { id } => Some(Bundle::Copy(id.clone())),
-            Owned::Plan { .. } | Owned::Launch { .. } => None,
+            Owned::Plan { .. } | Owned::Launch { .. } | Owned::Window { .. } => None,
         })
         .collect();
     if !bundles.is_empty() {
@@ -316,19 +353,23 @@ fn add(steps: &mut Vec<Entry>, work: &[Undoable]) {
         };
         (step.rank(), std::cmp::Reverse(recency))
     });
-    let first_plan = steps
-        .iter()
-        .position(|entry| entry.step.rank() >= PLANS)
-        .unwrap_or(steps.len());
-    let mut offset = 0;
+    // New plans go ahead of those already planned, once every new step
+    // that runs before plans is placed.
+    let mut plans_at = None;
     for (_, step) in new {
         let entry = Entry::new(number(), step);
-        if entry.step.rank() == PLANS {
-            steps.insert(first_plan + offset, entry);
-            offset += 1;
-        } else {
+        if entry.step.rank() != PLANS {
             place(steps, entry);
+            continue;
         }
+        let at = plans_at.unwrap_or_else(|| {
+            steps
+                .iter()
+                .position(|entry| entry.step.rank() >= PLANS)
+                .unwrap_or(steps.len())
+        });
+        steps.insert(at, entry);
+        plans_at = Some(at + 1);
     }
 }
 

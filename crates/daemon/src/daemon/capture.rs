@@ -22,6 +22,8 @@ pub(super) struct Screen {
     pub(super) capture: Capture,
     pub(super) raw_capture: RawCapture,
     pub(super) windows: fn() -> Result<Vec<Window>>,
+    /// Every ordinary window, on screen or not.
+    pub(super) ordinary_windows: fn() -> Result<Vec<Window>>,
     pub(super) bundle_id: fn(i64) -> Option<String>,
     pub(super) dock: fn(&[Window]) -> Dock,
     pub(super) on_console: fn() -> bool,

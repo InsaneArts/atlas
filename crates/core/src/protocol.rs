@@ -133,6 +133,10 @@ pub struct SessionPin {
     pub display_id: u64,
 }
 
+/// The daemon capability to list every ordinary window, on screen or not
+/// (hidden, minimized or on another Space), as its hello lists it.
+pub const OFF_SCREEN_WINDOWS: &str = "off-screen-windows";
+
 /// The daemon capability to keep background jobs, as its hello lists it.
 pub const JOBS: &str = "jobs";
 
@@ -292,10 +296,15 @@ requests! { request =>
         pin: pin(request)?.ok_or_else(|| bad("frame requires a session pin"))?,
     }),
     "apps" Apps { pin: Option<SessionPin> } = Ok(Request::Apps { pin: pin(request)? }),
-    "windows" Windows { dock: bool, pin: Option<SessionPin> } = Ok(Request::Windows {
-        dock: boolean(request, "dock")?,
-        pin: pin(request)?,
-    }),
+    /// The windows on screen, or with `offScreen` every ordinary window,
+    /// on screen or not, which has no Dock to read.
+    "windows" Windows { dock: bool, off_screen: bool, pin: Option<SessionPin> } = {
+        let (dock, off_screen) = (boolean(request, "dock")?, boolean(request, "offScreen")?);
+        if dock && off_screen {
+            return Err(bad("\"dock\" is read only with the windows on screen"));
+        }
+        Ok(Request::Windows { dock, off_screen, pin: pin(request)? })
+    },
     "restart" Restart = Ok(Request::Restart),
     /// Log this helper out; `force` ends its session without asking its apps.
     "logout" Logout { force: bool } = Ok(Request::Logout {

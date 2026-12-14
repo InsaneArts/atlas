@@ -19,6 +19,7 @@ fn tasks(tasks: &Value) -> Vec<String> {
             let parts: Vec<String> = [
                 count("copies", "open copy", "open copies"),
                 count("plans", "environment plan", "environment plans"),
+                count("windows", "browser window", "browser windows"),
             ]
             .into_iter()
             .flatten()
@@ -26,7 +27,7 @@ fn tasks(tasks: &Value) -> Vec<String> {
             let left = if parts.is_empty() {
                 "nothing left".to_owned()
             } else {
-                format!("left {}", parts.join(" and "))
+                format!("left {}", text::listed(&parts))
             };
             Some(format!("  Task {name}: {left}"))
         })
@@ -150,6 +151,7 @@ fn everyone(sessions: &[Value]) -> String {
             let parts: Vec<String> = [
                 ("copies", "open copy", "open copies"),
                 ("plans", "environment plan", "environment plans"),
+                ("windows", "browser window", "browser windows"),
                 ("uncertain", "unknown action", "unknown actions"),
             ]
             .into_iter()

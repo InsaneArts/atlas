@@ -1,15 +1,15 @@
-//! A cleanup's hands in the real helper: its app list, Atlas's own quit
-//! script, the environment worker, and the copy root, under the control
-//! the cleanup holds.
+//! A cleanup's hands in the real helper: its app list and window list,
+//! Atlas's own quit script, a window's close button, the environment
+//! worker, and the copy root, under the control the cleanup holds.
 use super::{
     plan::{Collection, Job},
-    run::{Hands, JobEnd, Quitted},
+    run::{Closed, Hands, JobEnd, Quitted, Where},
     targets::{still_in_installs, still_running},
 };
 use crate::{
     agent::{self, Quitting},
     app_selection::Process,
-    client::{Actor, AppList, Client},
+    client::{Actor, AppList, Client, Verified, WINDOW_LOOKUP},
     collect::{self, Intact},
     environment::{self, InstallState, PlanState, RemovalReply, Undone},
     handoff::Copies,
@@ -19,9 +19,17 @@ use atlas_control::Ownership;
 use atlas_core::{
     error::{Code, Error, Result},
     files::Token,
+    process::Start,
     protocol::{JobId, Shown},
 };
 use std::time::{Duration, Instant};
+
+/// How long a closed window is waited for to leave the helper's window
+/// list.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// How often the helper's windows are read while a cleanup waits.
+const POLL: Duration = Duration::from_millis(200);
 
 pub(super) struct Live<'a> {
     client: &'a Client,
@@ -56,6 +64,46 @@ impl<'a> Live<'a> {
     fn held(&self) -> Result<&Ownership> {
         self.ownership
             .ok_or_else(|| Error::new(Code::State, "A cleanup preview changes nothing"))
+    }
+
+    /// Where window `number` of process `pid` that started at `start` is
+    /// in the helper `verified`: read in every ordinary window of the
+    /// helper, on screen or not, then in those on screen.
+    async fn whereabouts_in(
+        &self,
+        verified: &Verified,
+        pid: i64,
+        start: Start,
+        number: i64,
+    ) -> Result<Where> {
+        if !self.open_in(verified, pid, start, number).await? {
+            return Ok(Where::Gone);
+        }
+        let shown = self
+            .client
+            .windows_in(Some(verified), false, WINDOW_LOOKUP)
+            .await?;
+        Ok(if shown.holds(pid, start, number) {
+            Where::Shown
+        } else {
+            Where::OffScreen
+        })
+    }
+
+    /// Whether the helper `verified` has window `number` of process `pid`
+    /// that started at `start` open, on screen or not.
+    async fn open_in(
+        &self,
+        verified: &Verified,
+        pid: i64,
+        start: Start,
+        number: i64,
+    ) -> Result<bool> {
+        Ok(self
+            .client
+            .ordinary_windows_in(verified, WINDOW_LOOKUP)
+            .await?
+            .holds(pid, start, number))
     }
 }
 
@@ -120,8 +168,42 @@ impl Hands for Live<'_> {
                     agent::QUIT_WAIT.as_secs()
                 )));
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::sleep(POLL).await;
         }
+    }
+
+    async fn whereabouts(&self, pid: i64, start: Start, window: i64) -> Result<Where> {
+        let verified = self.client.verify().await?;
+        self.whereabouts_in(&verified, pid, start, window).await
+    }
+
+    async fn close_window(&self, app: &str, pid: i64, start: Start, window: i64) -> Result<Closed> {
+        let ownership = self.held()?;
+        let verified = self.client.verify().await?;
+        match self.whereabouts_in(&verified, pid, start, window).await? {
+            Where::Gone => return Ok(Closed::AlreadyGone),
+            Where::OffScreen => {
+                return Ok(Closed::NotShown(format!(
+                    "Window {window} of {app} is open but not on screen (minimized, hidden or on \
+                     another Space), so its close button was not pressed"
+                )));
+            }
+            Where::Shown => {}
+        }
+        agent::press_close(self.client, ownership, pid, start, window).await?;
+
+        let pressed = Instant::now();
+        while self.open_in(&verified, pid, start, window).await? {
+            if pressed.elapsed() >= CLOSE_WAIT {
+                return Ok(Closed::StillOpen(format!(
+                    "Window {window} of {app} was still open {} seconds after its close button \
+                     was pressed; it may be asking something first",
+                    CLOSE_WAIT.as_secs()
+                )));
+            }
+            tokio::time::sleep(POLL).await;
+        }
+        Ok(Closed::Gone)
     }
 
     async fn undo_plan(&self, plan: &Token) -> Result<Undone> {

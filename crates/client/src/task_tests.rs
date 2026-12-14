@@ -252,6 +252,100 @@ fn settling_an_app_settles_every_open_that_the_task_recorded() {
 }
 
 #[test]
+fn a_window_claim_is_written_with_its_process_and_number_and_read_back() {
+    let mut record = Record::new(&task("one", None), 1);
+    let window = Owned::Window {
+        app: "Google Chrome".into(),
+        pid: 812,
+        start: [123, 456],
+        number: 4821,
+    };
+    let known = copy();
+    record.claim(&window, State::Made, 2).unwrap();
+    record.claim(&known, State::Made, 3).unwrap();
+
+    let written = serde_json::to_value(&record).unwrap();
+    assert_eq!(
+        written["owned"][0],
+        json!({"kind": "window", "app": "Google Chrome", "pid": 812, "start": [123, 456],
+            "window": 4821, "at": 2, "state": "made"})
+    );
+    let copied = written["owned"][1].as_object().unwrap();
+    assert!(
+        ["pid", "start", "window"]
+            .iter()
+            .all(|field| !copied.contains_key(*field))
+    );
+
+    let read: Record = serde_json::from_value(written).unwrap();
+    assert_eq!(
+        read.claims().collect::<Vec<_>>(),
+        [(window, State::Made), (known, State::Made)]
+    );
+}
+
+#[test]
+fn a_window_is_the_same_by_its_process_and_number_alone() {
+    let mut record = Record::new(&task("one", None), 1);
+    let window = |pid, start, number| Owned::Window {
+        app: "Google Chrome".into(),
+        pid,
+        start,
+        number,
+    };
+    record
+        .claim(&window(812, [123, 456], 4821), State::Made, 2)
+        .unwrap();
+    record
+        .claim(&window(812, [123, 456], 4822), State::Made, 3)
+        .unwrap();
+    record
+        .claim(&window(813, [123, 456], 4821), State::Made, 4)
+        .unwrap();
+    record
+        .claim(&window(812, [124, 0], 4821), State::Made, 5)
+        .unwrap();
+
+    let renamed = Owned::Window {
+        app: "Chrome".into(),
+        pid: 812,
+        start: [123, 456],
+        number: 4821,
+    };
+    assert!(record.settle(&renamed, State::Gone, 6));
+    assert_eq!(
+        record.claims().collect::<Vec<_>>(),
+        [
+            (window(812, [123, 456], 4821), State::Gone),
+            (window(812, [123, 456], 4822), State::Made),
+            (window(813, [123, 456], 4821), State::Made),
+            (window(812, [124, 0], 4821), State::Made),
+        ]
+    );
+}
+
+#[test]
+fn a_window_claim_missing_its_number_or_process_start_is_kept_and_never_taken_for_finished() {
+    let task = task("one", None);
+    for claim in [
+        json!({"kind": "window", "app": "Google Chrome", "pid": 812, "start": [123, 456],
+            "at": 2, "state": "gone"}),
+        json!({"kind": "window", "app": "Google Chrome", "pid": 812, "window": 4821,
+            "at": 2, "state": "gone"}),
+    ] {
+        let written = json!({
+            "version": VERSION, "key": task.key(), "session": task.session(), "name": null,
+            "started": 1, "updated": 2, "owned": [claim],
+        });
+
+        let record: Record = serde_json::from_value(written).unwrap();
+        assert_eq!(record.claims().count(), 0);
+        assert!(record.holds_anything());
+        assert_eq!(serde_json::to_value(&record).unwrap()["owned"][0], claim);
+    }
+}
+
+#[test]
 fn a_record_a_later_build_wrote_keeps_what_this_one_does_not_know() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::at(directory.path());

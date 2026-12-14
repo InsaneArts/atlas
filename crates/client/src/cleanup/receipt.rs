@@ -282,6 +282,12 @@ pub(super) enum Reason {
     Unreadable,
     /// Failed: what it waited for did not end in time.
     Timeout,
+    /// Failed: a window was still open when the wait for it to close ran
+    /// out, as when it asks something first.
+    StillOpen,
+    /// Failed: a window is open but not on screen (minimized, hidden or on
+    /// another Space), so its close button was not pressed.
+    NotShown,
     /// Failed: something still runs from it.
     InUse,
     /// Failed: the file system refused.
@@ -314,6 +320,8 @@ impl Reason {
     fn retried(self) -> bool {
         match self {
             Self::Timeout
+            | Self::StillOpen
+            | Self::NotShown
             | Self::InUse
             | Self::Io
             | Self::Helper

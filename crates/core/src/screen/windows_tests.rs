@@ -547,3 +547,17 @@ fn a_window_says_which_system_drew_it_only_when_one_did() {
         "a list from before the field says no system drew it"
     );
 }
+
+#[test]
+fn a_window_list_holds_a_window_only_of_the_process_that_started_when_it_did() {
+    let shown = Shown {
+        windows: vec![window(7, 0.0, 0.0, 10.0, 10.0)],
+        starts: [(7, [1, 2])].into(),
+        dock: Dock::default(),
+    };
+
+    assert!(shown.holds(7, [1, 2], 7));
+    assert!(!shown.holds(7, [1, 3], 7), "the same ID started again");
+    assert!(!shown.holds(7, [1, 2], 8), "another window");
+    assert!(!shown.holds(8, [1, 2], 7), "another process");
+}

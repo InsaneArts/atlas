@@ -4,7 +4,8 @@
 //! looked at: every removal checks the thing itself, its label, that
 //! nothing runs from it, and that it is still what Atlas made, and moves
 //! it aside and checks it again there before it deletes it. Apps opened by
-//! name are listed, never quit.
+//! name are listed, never quit; the one window such a browser opened for a
+//! task's web pages is closed.
 mod live;
 mod plan;
 mod receipt;
@@ -28,7 +29,7 @@ use atlas_core::{error::Result, files::Token, protocol::Shown, time::now_ms};
 use plan::{Bundle, Step, merge_with};
 use receipt::{Entry, Receipt, Receipts, StepState};
 use reply::{described, said_state};
-use run::Hands;
+use run::{Hands, Where};
 use scope::{Adopter, Loaded, Scope, may_adopt};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -139,6 +140,9 @@ struct Preview {
     plans: Vec<(Token, PlanState)>,
     installs: Vec<crate::environment::InstallState>,
     jobs: Vec<(atlas_core::protocol::JobId, Value)>,
+    /// Where each window a step closes is, by the step's number; none when
+    /// it can't be read.
+    windows: Vec<(u32, Where)>,
 }
 
 async fn observe(hands: &impl Hands, steps: &[Entry]) -> Result<Preview> {
@@ -158,7 +162,10 @@ async fn observe(hands: &impl Hands, steps: &[Entry]) -> Result<Preview> {
             Step::RemoveCopy { .. } => looks_at_apps = true,
             Step::UndoPlan { plan } => plans.push(plan.clone()),
             Step::RemoveInstall { install, .. } => bundles.push(Bundle::Install(install.clone())),
-            Step::CheckOutputs { .. } | Step::StopJob { .. } | Step::FindJobs => {}
+            Step::CheckOutputs { .. }
+            | Step::CloseWindow { .. }
+            | Step::StopJob { .. }
+            | Step::FindJobs => {}
         }
     }
     let apps = if looks_at_apps {
@@ -168,17 +175,32 @@ async fn observe(hands: &impl Hands, steps: &[Entry]) -> Result<Preview> {
     };
     let states = hands.plan_states(&plans).await?;
     let installs = run::installs_answer(hands, &bundles).await?;
-    let mut jobs = Vec::new();
+    let (mut jobs, mut windows) = (Vec::new(), Vec::new());
     for entry in &to_run {
-        if let Step::StopJob { job, .. } = &entry.step {
-            let state = match hands.job(job).await {
-                Ok(Shown::Later(row)) => row["state"].clone(),
-                Ok(shown) => shown
-                    .state()
-                    .map_or_else(|| json!("unknown"), |state| json!(state)),
-                Err(_) => json!("unknown"),
-            };
-            jobs.push((job.clone(), state));
+        match &entry.step {
+            Step::StopJob { job, .. } => {
+                let state = match hands.job(job).await {
+                    Ok(Shown::Later(row)) => row["state"].clone(),
+                    Ok(shown) => shown
+                        .state()
+                        .map_or_else(|| json!("unknown"), |state| json!(state)),
+                    Err(_) => json!("unknown"),
+                };
+                jobs.push((job.clone(), state));
+            }
+            Step::CloseWindow {
+                pid, start, window, ..
+            } => {
+                if let Ok(found) = hands.whereabouts(*pid, *start, *window).await {
+                    windows.push((entry.n, found));
+                }
+            }
+            Step::CheckOutputs { .. }
+            | Step::Quit { .. }
+            | Step::FindJobs
+            | Step::UndoPlan { .. }
+            | Step::RemoveInstall { .. }
+            | Step::RemoveCopy { .. } => {}
         }
     }
 
@@ -187,6 +209,7 @@ async fn observe(hands: &impl Hands, steps: &[Entry]) -> Result<Preview> {
         plans: plans.into_iter().zip(states).collect(),
         installs,
         jobs,
+        windows,
     })
 }
 
@@ -249,6 +272,12 @@ impl Preview {
             Step::StopJob { job, .. } => {
                 if let Some((_, state)) = self.jobs.iter().find(|(known, _)| known == job) {
                     value["jobState"] = state.clone();
+                }
+            }
+            Step::CloseWindow { .. } => {
+                if let Some((_, found)) = self.windows.iter().find(|(n, _)| *n == entry.n) {
+                    value["present"] = json!(*found != Where::Gone);
+                    value["shown"] = json!(*found == Where::Shown);
                 }
             }
             Step::FindJobs => {}
@@ -483,7 +512,10 @@ fn settle(
     };
     let forgotten = match &owned {
         Owned::Plan { id } => sessions.forget_plan_checked(id).is_ok(),
-        Owned::Copy { .. } | Owned::Install { .. } | Owned::Launch { .. } => true,
+        Owned::Copy { .. }
+        | Owned::Install { .. }
+        | Owned::Launch { .. }
+        | Owned::Window { .. } => true,
     };
     acknowledged && forgotten
 }

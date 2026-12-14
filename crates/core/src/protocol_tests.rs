@@ -135,7 +135,11 @@ fn a_read_may_name_the_session_it_is_for() {
     );
     assert_eq!(
         parse(br#"{"op":"windows","dock":true,"session":{"securitySessionId":42,"displayId":7}}"#),
-        Ok(Request::Windows { dock: true, pin })
+        Ok(Request::Windows {
+            dock: true,
+            off_screen: false,
+            pin
+        })
     );
     let Ok(Request::Run { pin: run, .. }) =
         parse(br#"{"op":"run","argv":["true"],"session":{"securitySessionId":42,"displayId":7}}"#)
@@ -165,6 +169,7 @@ fn a_window_read_asks_for_the_dock_only_when_needed() {
             parse(line.as_bytes()),
             Ok(Request::Windows {
                 dock: false,
+                off_screen: false,
                 pin: None
             })
         );
@@ -173,6 +178,26 @@ fn a_window_read_asks_for_the_dock_only_when_needed() {
         let line = format!(r#"{{"op":"windows","dock":{dock}}}"#);
         assert_eq!(refused(&line)["error"], "\"dock\" must be true or false");
     }
+}
+
+#[test]
+fn a_window_read_off_screen_lists_every_ordinary_window_and_no_dock() {
+    assert_eq!(
+        parse(br#"{"op":"windows","offScreen":true}"#),
+        Ok(Request::Windows {
+            dock: false,
+            off_screen: true,
+            pin: None
+        })
+    );
+    assert_eq!(
+        refused(r#"{"op":"windows","offScreen":true,"dock":true}"#)["code"],
+        "bad-request"
+    );
+    assert_eq!(
+        refused(r#"{"op":"windows","offScreen":"yes"}"#)["error"],
+        "\"offScreen\" must be true or false"
+    );
 }
 
 /// The wording clients match on.

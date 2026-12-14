@@ -65,42 +65,61 @@ fn an_app_open_in_another_account_says_so_and_not_that_it_may_be_missing() {
     assert!(error.get("next").is_none());
 }
 
-/// Web pages for a browser already running open in a window of their own,
-/// so they never land as a tab in another agent's window; anything else
-/// opens as it always did.
+/// Web pages for a Chromium browser, running or not, open in a window of
+/// their own, so they never land as a tab in another agent's window or in
+/// one the browser restores; anything else opens as it always did.
 #[tokio::test]
-async fn web_pages_for_a_running_browser_open_in_a_window_of_their_own() {
+async fn web_pages_for_a_chromium_browser_open_in_a_window_of_their_own() {
     use crate::test_support::{Helper, completed};
     use atlas_core::test_support::UID;
 
     let chrome = json!([{"pid": 7, "name": "Google Chrome", "bundleId": "com.google.Chrome"}]);
+    let safari = json!([{"pid": 8, "name": "Safari", "bundleId": "com.apple.Safari"}]);
     let url = "https://example.com/".to_owned();
+    let own_window = |app: &str| {
+        json!([
+            "/usr/bin/open",
+            "-n",
+            "-a",
+            app,
+            "--args",
+            "--new-window",
+            url
+        ])
+    };
     let cases = [
         (
+            "Google Chrome",
             chrome.clone(),
             vec![url.clone()],
-            json!([
-                "/usr/bin/open",
-                "-n",
-                "-a",
-                "Google Chrome",
-                "--args",
-                "--new-window",
-                url
-            ]),
+            own_window("Google Chrome"),
         ),
         (
+            "Google Chrome",
             json!([]),
             vec![url.clone()],
-            json!(["/usr/bin/open", "-a", "Google Chrome", "--", url]),
+            own_window("Google Chrome"),
         ),
         (
+            "Google Chrome",
             chrome,
             vec!["notes.txt".to_owned()],
             json!(["/usr/bin/open", "-a", "Google Chrome", "--", "notes.txt"]),
         ),
+        (
+            "Safari",
+            safari,
+            vec![url.clone()],
+            json!(["/usr/bin/open", "-a", "Safari", "--", url]),
+        ),
+        (
+            "Safari",
+            json!([]),
+            vec![url.clone()],
+            json!(["/usr/bin/open", "-a", "Safari", "--", url]),
+        ),
     ];
-    for (apps, targets, expected) in cases {
+    for (app, apps, targets, expected) in cases {
         let directory = tempfile::tempdir().unwrap();
         let (client, helper) = Helper::client(directory.path(), UID);
         let copies = directory.path().join("copies");
@@ -111,7 +130,7 @@ async fn web_pages_for_a_running_browser_open_in_a_window_of_their_own() {
             .serve(
                 open_in(
                     &client,
-                    Some("Google Chrome"),
+                    Some(app),
                     &targets,
                     &[],
                     &Copies::in_folder(&copies),
@@ -129,7 +148,7 @@ async fn web_pages_for_a_running_browser_open_in_a_window_of_their_own() {
             .await
             .unwrap();
 
-        assert_eq!(launched, [expected], "{apps} {targets:?}");
+        assert_eq!(launched, [expected], "{app} {apps} {targets:?}");
     }
 }
 
@@ -228,6 +247,350 @@ async fn an_app_opened_by_name_is_listed_for_the_task_and_nothing_else_is() {
             State::Made
         )]
     );
+}
+
+/// A window of `pid` numbered `number` at `layer`, owned by `owner`.
+fn shown_window(owner: &str, pid: i64, number: i64, layer: i64) -> Value {
+    json!({"number": number, "pid": pid, "owner": owner, "title": null, "layer": layer,
+        "alpha": 1.0, "bounds": {"x": 0, "y": 0, "width": 800, "height": 600}})
+}
+
+/// A web page opened in an app by name, and the helper it is opened in.
+#[derive(Clone)]
+struct Page {
+    app: &'static str,
+    bundle: &'static str,
+    /// Whether the app runs before the open.
+    running: bool,
+    /// The windows open before the launch, on screen or not; none when
+    /// their list is refused.
+    open: Option<Vec<Value>>,
+    /// The windows on screen once the app launched.
+    shown: Vec<Value>,
+    /// Whether the helper lists windows off screen too.
+    off_screen: bool,
+    /// Whether the open is a task's, whose claims are written.
+    task: bool,
+    /// What the task claimed before the open.
+    claimed: Vec<task::Owned>,
+}
+
+impl Page {
+    /// A page for `app`, running as `bundle`, that had the windows `open`
+    /// open and shows `shown` once launched, for a task.
+    fn new(app: &'static str, bundle: &'static str, open: Vec<Value>, shown: Vec<Value>) -> Self {
+        Self {
+            app,
+            bundle,
+            running: true,
+            open: Some(open),
+            shown,
+            off_screen: true,
+            task: true,
+            claimed: Vec::new(),
+        }
+    }
+}
+
+/// What opening a [`Page`] came to.
+struct Opened {
+    reply: Value,
+    /// The task's claims afterwards.
+    claims: Vec<(task::Owned, task::State)>,
+    /// How many window lists were read.
+    reads: usize,
+    /// What `open` was given.
+    argv: Vec<String>,
+}
+
+/// Open `page`.
+async fn open_page(page: Page) -> Opened {
+    use crate::{
+        host_session::{Host, Key},
+        task::{Task, store::Store},
+        test_support::{Helper, completed},
+    };
+    use atlas_core::test_support::UID;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (mut client, helper) = Helper::client(directory.path(), UID);
+    let helper = if page.off_screen {
+        helper
+    } else {
+        helper.without_off_screen()
+    };
+    let task = Task::of(&Key::of(Host::Codex, "browsing"), Some("probe")).unwrap();
+    client.task = page.task.then(|| task.clone());
+    task::Claims::of(&client)
+        .claim_all(&page.claimed, task::State::Made)
+        .unwrap();
+    let copies = directory.path().join("copies");
+    std::fs::create_dir(&copies).unwrap();
+    let (mut argv, mut reads) = (Vec::new(), 0);
+
+    let reply = helper
+        .serve(
+            open_in(
+                &client,
+                Some(page.app),
+                &["https://example.com/".to_owned()],
+                &[],
+                &Copies::in_folder(&copies),
+            ),
+            |request| {
+                if request["op"] == "apps" {
+                    let apps = if page.running || !argv.is_empty() {
+                        json!([{"pid": 812, "name": page.app, "bundleId": page.bundle}])
+                    } else {
+                        json!([])
+                    };
+                    return Some(json!({"ok": true, "apps": apps}));
+                }
+                if request["op"] == "windows" {
+                    reads += 1;
+                    let windows = match (&page.open, request["offScreen"] == true) {
+                        (_, false) => &page.shown,
+                        (Some(open), true) => open,
+                        (None, true) => return Some(json!({"ok": false, "error": "no"})),
+                    };
+                    return Some(json!({"ok": true, "starts": {"812": [123, 456]},
+                        "windows": windows}));
+                }
+                if request["argv"][0] == "/usr/bin/open" {
+                    argv = serde_json::from_value(request["argv"].clone()).unwrap();
+                }
+                Some(completed(""))
+            },
+        )
+        .await
+        .unwrap();
+
+    let output = client.output_dir().unwrap().to_owned();
+    let claims = Store::at(&output)
+        .load(task.key())
+        .map(|record| record.claims().collect())
+        .unwrap_or_default();
+    Opened {
+        reply,
+        claims,
+        reads,
+        argv,
+    }
+}
+
+/// The window claim of Google Chrome's process 812 for window `number`.
+fn chrome_window(number: i64) -> task::Owned {
+    task::Owned::Window {
+        app: "google chrome".to_owned(),
+        pid: 812,
+        start: [123, 456],
+        number,
+    }
+}
+
+/// Whether `claims` hold no window.
+fn no_window(claims: &[(task::Owned, task::State)]) -> bool {
+    claims
+        .iter()
+        .all(|(owned, _)| !matches!(owned, task::Owned::Window { .. }))
+}
+
+/// The one new window a Chromium browser opened for a task's page is said
+/// and claimed for it, with its process's start, beside the browser it
+/// opened by name. Running or not, the browser is given the page after
+/// `--new-window`, so a window it restores as it starts never takes it.
+#[tokio::test]
+async fn a_chromium_browsers_one_new_window_is_claimed_for_the_task_and_said() {
+    let chrome = |number| shown_window("Google Chrome", 812, number, 0);
+    let opened = open_page(Page::new(
+        "google chrome",
+        "com.google.Chrome",
+        vec![chrome(4819), chrome(4820)],
+        vec![
+            chrome(4820),
+            shown_window("Google Chrome", 812, 4822, 3),
+            chrome(4821),
+        ],
+    ))
+    .await;
+
+    assert_eq!(opened.reply["opened"], true);
+    assert_eq!(opened.reply["window"], 4821);
+    assert_eq!(
+        opened.claims,
+        [
+            (
+                task::Owned::Launch {
+                    app: "google chrome".to_owned()
+                },
+                task::State::Made
+            ),
+            (chrome_window(4821), task::State::Made),
+        ]
+    );
+    let own_window = [
+        "/usr/bin/open",
+        "-n",
+        "-a",
+        "google chrome",
+        "--args",
+        "--new-window",
+        "https://example.com/",
+    ];
+    assert_eq!(opened.argv, own_window);
+
+    let opened = open_page(Page {
+        running: false,
+        ..Page::new(
+            "google chrome",
+            "com.google.Chrome",
+            vec![shown_window("Finder", 9, 30, 0)],
+            vec![chrome(31)],
+        )
+    })
+    .await;
+    assert_eq!(opened.reply["window"], 31);
+    assert!(
+        opened
+            .claims
+            .contains(&(chrome_window(31), task::State::Made))
+    );
+    assert_eq!(opened.argv, own_window, "a browser not yet running");
+}
+
+/// Several new windows, as a starting browser restores beside the page's,
+/// a window the browser had hidden and shows again, or windows that can't
+/// be read claim no window, and the open still succeeds.
+#[tokio::test]
+async fn an_open_claims_no_window_unless_exactly_one_new_one_shows() {
+    let chrome = |number| shown_window("Google Chrome", 812, number, 0);
+    let cases = [
+        Page::new(
+            "Google Chrome",
+            "com.google.Chrome",
+            vec![chrome(1)],
+            vec![chrome(1), chrome(2), chrome(3)],
+        ),
+        Page {
+            running: false,
+            ..Page::new(
+                "Google Chrome",
+                "com.google.Chrome",
+                vec![shown_window("Finder", 9, 1, 0)],
+                vec![chrome(2), chrome(3)],
+            )
+        },
+        Page::new(
+            "Google Chrome",
+            "com.google.Chrome",
+            vec![chrome(1), chrome(4)],
+            vec![chrome(1), chrome(4)],
+        ),
+        Page {
+            open: None,
+            ..Page::new(
+                "Google Chrome",
+                "com.google.Chrome",
+                vec![],
+                vec![chrome(2)],
+            )
+        },
+    ];
+    for page in cases {
+        let opened = open_page(page.clone()).await;
+
+        let case = format!("running {} {:?}", page.running, page.open);
+        assert_eq!(opened.reply["opened"], true, "{case}");
+        assert!(opened.reply.get("window").is_none(), "{case}");
+        assert!(no_window(&opened.claims), "{case}");
+    }
+}
+
+/// Safari and Firefox put later pages into a window already open, as tabs,
+/// so their windows are never claimed; nor are any for apps that are not
+/// browsers, helpers that cannot list windows off screen, or opens with no
+/// task. None of them waits for a window or reads one.
+#[tokio::test]
+async fn an_open_that_cannot_claim_a_window_waits_for_none() {
+    let shown = |owner| vec![shown_window(owner, 812, 2, 0)];
+    let cases = [
+        Page::new("Safari", "com.apple.Safari", vec![], shown("Safari")),
+        Page {
+            running: false,
+            ..Page::new("Firefox", "org.mozilla.firefox", vec![], shown("Firefox"))
+        },
+        Page::new("Preview", "com.apple.Preview", vec![], shown("Preview")),
+        Page {
+            running: false,
+            ..Page::new("Preview", "com.apple.Preview", vec![], shown("Preview"))
+        },
+        Page {
+            off_screen: false,
+            ..Page::new(
+                "Google Chrome",
+                "com.google.Chrome",
+                vec![],
+                shown("Google Chrome"),
+            )
+        },
+        Page {
+            task: false,
+            ..Page::new(
+                "Google Chrome",
+                "com.google.Chrome",
+                vec![],
+                shown("Google Chrome"),
+            )
+        },
+    ];
+    for page in cases {
+        let started = Instant::now();
+        let opened = open_page(page.clone()).await;
+
+        let case = format!("{} running {} task {}", page.app, page.running, page.task);
+        assert_eq!(opened.reply["opened"], true, "{case}");
+        assert!(opened.reply.get("window").is_none(), "{case}");
+        assert!(no_window(&opened.claims), "{case}");
+        assert_eq!(opened.reads, 0, "{case}");
+        assert!(started.elapsed() < NEW_WINDOW_SETTLE * 3, "{case}");
+        let chromium = page.bundle == "com.google.Chrome";
+        assert_eq!(opened.argv.contains(&"-n".to_owned()), chromium, "{case}");
+    }
+}
+
+/// A window the task claimed that is no longer open, as one the agent
+/// closed itself, is settled gone by the task's next page; one still open,
+/// on screen or not, stays claimed.
+#[tokio::test]
+async fn an_open_settles_the_windows_its_task_claimed_that_are_closed() {
+    let chrome = |number| shown_window("Google Chrome", 812, number, 0);
+    let restarted = task::Owned::Window {
+        app: "google chrome".to_owned(),
+        pid: 812,
+        start: [999, 0],
+        number: 4819,
+    };
+    let opened = open_page(Page {
+        claimed: vec![chrome_window(4818), chrome_window(4819), restarted.clone()],
+        ..Page::new(
+            "google chrome",
+            "com.google.Chrome",
+            vec![chrome(4819)],
+            vec![chrome(4820)],
+        )
+    })
+    .await;
+
+    let state = |owned: &task::Owned| {
+        opened
+            .claims
+            .iter()
+            .find_map(|(claimed, state)| claimed.same(owned).then_some(*state))
+    };
+    assert_eq!(state(&chrome_window(4818)), Some(task::State::Gone));
+    assert_eq!(state(&chrome_window(4819)), Some(task::State::Made));
+    assert_eq!(state(&restarted), Some(task::State::Gone));
+    assert_eq!(state(&chrome_window(4820)), Some(task::State::Made));
 }
 
 #[tokio::test]

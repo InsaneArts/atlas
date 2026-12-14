@@ -9,8 +9,11 @@ use crate::{
     host_session::{Host, HostSession},
     task::{Claims, store::Store as Tasks},
 };
-use atlas_core::error::{Code, Error};
-use run::{Hands, Quitted};
+use atlas_core::{
+    error::{Code, Error},
+    process::Start,
+};
+use run::{Closed, Hands, Quitted};
 use scope::Adopter;
 use std::{
     cell::{Cell, RefCell},
@@ -29,6 +32,7 @@ mod order;
 mod quit;
 mod sessions;
 mod settlement;
+mod windows;
 
 /// A stand-in for the helper that logs every call. It has no way to list a
 /// folder: a cleanup is given none.
@@ -51,6 +55,11 @@ struct Fake {
     hangs: Option<Token>,
     /// Whether quitting runs out of time.
     slow: bool,
+    /// The windows it lists, each `(pid, number)`.
+    windows: RefCell<Vec<(i64, i64)>>,
+    /// What closing each listed window answers, by its number; one not here
+    /// closes.
+    closes: RefCell<BTreeMap<i64, Result<Closed>>>,
     /// Whether the person stops agents once a plan is undone.
     stop_after_undo: bool,
     /// How each collection's copies stand, by receipt; one not here is
@@ -170,6 +179,31 @@ impl Hands for Fake {
             .borrow_mut()
             .retain(|(pid, ..)| !processes.iter().any(|process| process.pid == *pid));
         Ok(Quitted::Gone)
+    }
+
+    async fn whereabouts(&self, pid: i64, _: Start, window: i64) -> Result<Where> {
+        Ok(if self.windows.borrow().contains(&(pid, window)) {
+            Where::Shown
+        } else {
+            Where::Gone
+        })
+    }
+
+    async fn close_window(&self, _: &str, pid: i64, _: Start, window: i64) -> Result<Closed> {
+        let listed = (pid, window);
+        if !self.windows.borrow().contains(&listed) {
+            return Ok(Closed::AlreadyGone);
+        }
+        self.log.borrow_mut().push(format!("close window {window}"));
+        let closed = self
+            .closes
+            .borrow_mut()
+            .remove(&window)
+            .unwrap_or(Ok(Closed::Gone));
+        if matches!(closed, Ok(Closed::Gone)) {
+            self.windows.borrow_mut().retain(|shown| *shown != listed);
+        }
+        closed
     }
 
     async fn undo_plan(&self, plan: &Token) -> Result<Undone> {

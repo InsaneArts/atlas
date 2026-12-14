@@ -20,6 +20,7 @@ use crate::{
 use atlas_core::{
     error::{Code, Error, Result},
     files::Token,
+    process::Start,
     protocol::{JobId, JobRefusal, JobState, Left, Shown},
 };
 use serde_json::Value;
@@ -30,6 +31,33 @@ pub(super) enum Quitted {
     Gone,
     /// Some were still running when the wait ran out, as said.
     TimedOut(String),
+}
+
+/// How closing a window came out.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Closed {
+    /// The process that showed it no longer has it, on screen or off, so
+    /// nothing was pressed.
+    AlreadyGone,
+    /// Its close button was pressed and it went.
+    Gone,
+    /// Its close button was pressed and it was still listed when the wait
+    /// ran out, as said.
+    StillOpen(String),
+    /// It is open but not on screen (minimized, hidden or on another
+    /// Space), so nothing was pressed, as said.
+    NotShown(String),
+}
+
+/// Where a task's window is in the helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Where {
+    /// On screen.
+    Shown,
+    /// Open but not on screen: minimized, hidden or on another Space.
+    OffScreen,
+    /// Not open in the process that showed it, which may have ended.
+    Gone,
 }
 
 /// How stopping a job came out.
@@ -87,6 +115,15 @@ pub(super) trait Hands {
         folders: &[String],
         installs: &[Token],
     ) -> Result<Quitted>;
+    /// Where window `window` of process `pid` that started at `start` is,
+    /// only read.
+    async fn whereabouts(&self, pid: i64, start: Start, window: i64) -> Result<Where>;
+    /// Close window `window` of `app`'s process `pid` that started at
+    /// `start` by pressing its close button, under the control the cleanup
+    /// holds, and wait until the helper no longer lists it, on screen or
+    /// off. A window that process no longer has is gone. Never a key, a quit
+    /// or the window of another process.
+    async fn close_window(&self, app: &str, pid: i64, start: Start, window: i64) -> Result<Closed>;
     /// Undo one copy into the helper, under the control the cleanup holds.
     async fn undo_plan(&self, plan: &Token) -> Result<Undone>;
     /// Remove one install, when it is unchanged and nothing runs from it,
@@ -299,6 +336,7 @@ async fn removes_any(hands: &impl Hands, step: &Step, not_kept: &[NotKept]) -> b
         }
         Step::CheckOutputs { .. }
         | Step::Quit { .. }
+        | Step::CloseWindow { .. }
         | Step::StopJob { .. }
         | Step::FindJobs
         | Step::RemoveCopy { .. } => false,
@@ -324,6 +362,22 @@ async fn act(hands: &impl Hands, step: &Step, receipt: &Receipt, session: &Key) 
         Step::Quit { bundles } => quit(hands, bundles, session)
             .await
             .unwrap_or_else(helper_erred),
+        Step::CloseWindow {
+            app,
+            pid,
+            start,
+            window,
+        } => match hands.close_window(app, *pid, *start, *window).await {
+            Ok(Closed::AlreadyGone) => Outcome::gone(),
+            Ok(Closed::Gone) => Outcome::done(),
+            Ok(Closed::StillOpen(said)) => {
+                Outcome::failed(Reason::StillOpen).with(CameTo::failed(&said))
+            }
+            Ok(Closed::NotShown(said)) => {
+                Outcome::failed(Reason::NotShown).with(CameTo::failed(&said))
+            }
+            Err(error) => helper_erred(error),
+        },
         Step::UndoPlan { plan } => match hands.undo_plan(plan).await {
             Ok(Undone::AlreadyGone) => Outcome::gone(),
             Ok(Undone::Discarded | Undone::RolledBack) => Outcome::done(),

@@ -26,13 +26,13 @@ and type while the person uses their desktop. If `atlas` is missing or
 
 Commands print compact JSON when their output is not a terminal and exit
 non-zero on failure; then read both stdout and stderr. A failure has a
-`code`, an `error` and a short `next`. Chain steps with `&&`, never `;`, `|| true` or
-`>/dev/null`: those hide failures and `uncertain` replies. Wait with
-`atlas wait`, not `sleep`.
+`code`, an `error` and a short `next`. Chain steps with `&&`, never `;`,
+`|| true` or `>/dev/null`: those hide failures and `uncertain` replies.
+Wait with `atlas wait`, not `sleep`.
 
 ## Start
 
-`atlas doctor && atlas windows`. Go on when `ready` is true. Otherwise run the
+`atlas doctor && atlas windows`. Go on when `ready` is true; else run the
 Atlas commands in `nextSteps` and `warnings`, check again, and tell the
 person only what needs them.
 
@@ -69,7 +69,7 @@ Finish in few turns:
 
 - Chain known steps with `&&`, each written out in full, no shell
   variables: a whole form, a save and its check.
-- For several lines, put real line breaks inside the quotes; never `$'…'`.
+- For several lines, put real line breaks in the quotes; never `$'…'`.
 - Prove a step by reading it back: `verification: matched`, or
   `atlas elements --app A --values --name X --name Y` for values and
   state. Between steps, screenshot only what text cannot show; end with
@@ -132,8 +132,8 @@ Always, also after a failure; `atlas activity` lists what you did.
    yours: `atlas key --app A --window N cmd+w`.
 2. `atlas collect FILE` what you will report. `atlas cleanup` shows what
    else this session left (with `ATLAS_TASK`, that task's alone): check it,
-   then `atlas cleanup --apply` stops its jobs, rolls back its copies and
-   moves its installs aside.
+   then `atlas cleanup --apply` stops its jobs, closes its browser windows,
+   rolls back its copies and moves its installs aside.
 3. Delete files you made: `atlas run -- /bin/rm FILE...`, on its own.
 
 Never close or discard what you did not open: another agent's apps,
@@ -141,8 +141,8 @@ someone's unsaved work. If it is in your way, tell the person.
 
 ## Report
 
-Say briefly what you did and how you checked it, with the screenshot paths
-as evidence, and what you could not check and why (see Limits).
+Say briefly what you did and how you checked it, with screenshot paths as
+evidence, and what you could not check and why.
 
 ## References
 

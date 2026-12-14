@@ -129,8 +129,9 @@ pub(super) fn run(value: &Value) -> Rendered {
     rendered
 }
 
-/// What was opened. The copies made for it are said either way: a failed
-/// launch leaves them where close removes them.
+/// What was opened, and in which window when one is the task's. The
+/// copies made for it are said either way: a failed launch leaves them
+/// where close removes them.
 pub(super) fn opened(what: &str, value: &Value) -> Rendered {
     let copied = if value["copied"]
         .as_array()
@@ -149,11 +150,17 @@ pub(super) fn opened(what: &str, value: &Value) -> Rendered {
 
     match failed(value) {
         Some(failure) => Rendered::err(format!("{}{copied}", failure.err)),
-        None => Rendered::out(format!(
-            "{} Opened {}{copied}",
-            style::ok(),
-            text::printable(what)
-        )),
+        None => {
+            let window = value["window"]
+                .as_i64()
+                .map(|window| format!(" in window {window}"))
+                .unwrap_or_default();
+            Rendered::out(format!(
+                "{} Opened {}{window}{copied}",
+                style::ok(),
+                text::printable(what)
+            ))
+        }
     }
 }
 

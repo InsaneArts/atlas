@@ -3,6 +3,7 @@ use super::{Client, Verified};
 use crate::last_capture;
 use atlas_core::{
     error::{Code, Error, Result},
+    protocol::OFF_SCREEN_WINDOWS,
     screen::windows::{Bounds, Shown, Window, from_reply, hit_windows, same_routing},
     transport::refusal,
 };
@@ -51,12 +52,39 @@ impl Client {
                 Some(verified) => verified.pin()?,
                 None => self.verify().await?.pin()?,
             };
-            let request = json!({"op": "windows", "dock": dock, "session": pin});
-            let mut transport = self.transport.clone();
-            transport.timeout = limit;
-            window_list(transport.call(&request).await?)
+            self.window_read(
+                json!({"op": "windows", "dock": dock, "session": pin}),
+                limit,
+            )
+            .await
         };
         read.await.map_err(Error::certain)
+    }
+
+    /// Every ordinary window of the helper `verified` describes, on screen
+    /// or not (hidden, minimized or on another Space), read without starting
+    /// a process. Refused by a daemon that cannot list them.
+    pub(crate) async fn ordinary_windows_in(
+        &self,
+        verified: &Verified,
+        limit: Duration,
+    ) -> Result<Shown> {
+        verified.offering(
+            OFF_SCREEN_WINDOWS,
+            "The helper is running an older Atlas that cannot list windows off screen; run \
+             atlas restart, then try again",
+        )?;
+        let request = json!({"op": "windows", "offScreen": true, "session": verified.pin()?});
+        self.window_read(request, limit)
+            .await
+            .map_err(Error::certain)
+    }
+
+    /// The window list the daemon gives for `request`, within `limit`.
+    async fn window_read(&self, request: Value, limit: Duration) -> Result<Shown> {
+        let mut transport = self.transport.clone();
+        transport.timeout = limit;
+        window_list(transport.call(&request).await?)
     }
 
     /// Carry out `look`, remembering for this host session which windows it

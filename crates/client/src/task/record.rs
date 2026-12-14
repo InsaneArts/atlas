@@ -10,6 +10,7 @@ use atlas_core::{
     files::Token,
     host::Key,
     lenient::Lenient,
+    process::Start,
     protocol::{Expected, How, JobId, JobState},
 };
 use serde::{Deserialize, Serialize};
@@ -273,11 +274,22 @@ pub enum Owned {
     Install { id: Token, app: String },
     /// An app opened by name: listed, never quit.
     Launch { app: String },
+    /// A window a browser opened by name showed for the task's web pages:
+    /// the browser's name, its process by ID and start time, and the
+    /// window's number in the helper's window list. Its cleanup closes this
+    /// window alone, and only while that very process shows it.
+    Window {
+        app: String,
+        pid: i64,
+        start: Start,
+        number: i64,
+    },
 }
 
 impl Owned {
     /// Whether `self` and `other` are the same thing: one copy, plan or
-    /// install by its ID, one app by its name in any case.
+    /// install by its ID, one app by its name in any case, one window by
+    /// its process and number.
     pub(crate) fn same(&self, other: &Self) -> bool {
         match self {
             Self::Copy { id } => matches!(other, Self::Copy { id: other } if id == other),
@@ -288,6 +300,13 @@ impl Owned {
             Self::Launch { app } => {
                 matches!(other, Self::Launch { app: other } if atlas_core::name::same_text(app, other))
             }
+            Self::Window {
+                pid, start, number, ..
+            } => matches!(
+                other,
+                Self::Window { pid: other_pid, start: other_start, number: other_number, .. }
+                    if pid == other_pid && start == other_start && number == other_number
+            ),
         }
     }
 }
@@ -329,9 +348,21 @@ pub(crate) fn installs_of(tasks: &[Record], key: &Key) -> Vec<String> {
             Owned::Copy { .. }
             | Owned::Plan { .. }
             | Owned::Install { .. }
-            | Owned::Launch { .. } => None,
+            | Owned::Launch { .. }
+            | Owned::Window { .. } => None,
         })
         .collect()
+}
+
+/// How many browser windows the tasks of session `key` among `tasks` opened
+/// in the helper that may still be open.
+pub(crate) fn windows_of(tasks: &[Record], key: &Key) -> usize {
+    tasks
+        .iter()
+        .filter(|task| task.session == *key)
+        .flat_map(Record::claims)
+        .filter(|(owned, state)| matches!(owned, Owned::Window { .. }) && state.live())
+        .count()
 }
 
 /// How far the newest unfinished cleanup of the work of session `key`
@@ -357,6 +388,15 @@ pub(crate) struct Claim {
     id: Option<Token>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     app: Option<String>,
+    /// A window's process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pid: Option<i64>,
+    /// When a window's process started, as the kernel tells it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    start: Option<Start>,
+    /// A window's number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    window: Option<i64>,
     /// When it was claimed or last settled, in milliseconds since 1970.
     at: u64,
     state: State,
@@ -367,30 +407,70 @@ pub(crate) struct Claim {
 
 impl Claim {
     fn new(owned: &Owned, state: State, at: u64) -> Self {
-        let (kind, id, app) = match owned {
-            Owned::Copy { id } => (Kind::Copy, Some(id.clone()), None),
-            Owned::Plan { id } => (Kind::Plan, Some(id.clone()), None),
-            Owned::Install { id, app } => (Kind::Install, Some(id.clone()), Some(app.clone())),
-            Owned::Launch { app } => (Kind::Launch, None, Some(app.clone())),
-        };
-        Self {
+        let claim = |kind| Self {
             kind,
-            id,
-            app,
+            id: None,
+            app: None,
+            pid: None,
+            start: None,
+            window: None,
             at,
             state,
             later: Map::new(),
+        };
+        match owned {
+            Owned::Copy { id } => Self {
+                id: Some(id.clone()),
+                ..claim(Kind::Copy)
+            },
+            Owned::Plan { id } => Self {
+                id: Some(id.clone()),
+                ..claim(Kind::Plan)
+            },
+            Owned::Install { id, app } => Self {
+                id: Some(id.clone()),
+                app: Some(app.clone()),
+                ..claim(Kind::Install)
+            },
+            Owned::Launch { app } => Self {
+                app: Some(app.clone()),
+                ..claim(Kind::Launch)
+            },
+            Owned::Window {
+                app,
+                pid,
+                start,
+                number,
+            } => Self {
+                app: Some(app.clone()),
+                pid: Some(*pid),
+                start: Some(*start),
+                window: Some(*number),
+                ..claim(Kind::Window)
+            },
         }
     }
 
     /// The thing claimed, when the claim names it as its kind should.
     fn owned(&self) -> Option<Owned> {
-        match (self.kind, self.id.clone(), self.app.clone()) {
-            (Kind::Copy, Some(id), None) => Some(Owned::Copy { id }),
-            (Kind::Plan, Some(id), None) => Some(Owned::Plan { id }),
-            (Kind::Install, Some(id), Some(app)) => Some(Owned::Install { id, app }),
-            (Kind::Launch, None, Some(app)) => Some(Owned::Launch { app }),
-            (Kind::Copy | Kind::Plan | Kind::Install | Kind::Launch, ..) => None,
+        // A window's fields come all together or not at all.
+        let window = match (self.pid, self.start, self.window) {
+            (None, None, None) => None,
+            (Some(pid), Some(start), Some(number)) => Some((pid, start, number)),
+            _ => return None,
+        };
+        match (self.kind, self.id.clone(), self.app.clone(), window) {
+            (Kind::Copy, Some(id), None, None) => Some(Owned::Copy { id }),
+            (Kind::Plan, Some(id), None, None) => Some(Owned::Plan { id }),
+            (Kind::Install, Some(id), Some(app), None) => Some(Owned::Install { id, app }),
+            (Kind::Launch, None, Some(app), None) => Some(Owned::Launch { app }),
+            (Kind::Window, None, Some(app), Some((pid, start, number))) => Some(Owned::Window {
+                app,
+                pid,
+                start,
+                number,
+            }),
+            (Kind::Copy | Kind::Plan | Kind::Install | Kind::Launch | Kind::Window, ..) => None,
         }
     }
 }
@@ -403,6 +483,7 @@ enum Kind {
     Plan,
     Install,
     Launch,
+    Window,
 }
 
 /// How far a cleanup of a task's work got, as its receipt says.
