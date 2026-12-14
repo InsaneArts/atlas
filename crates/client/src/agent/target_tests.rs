@@ -45,32 +45,6 @@ fn window_snapshot_identities_are_read_but_never_appear_in_the_public_window_row
     assert!(public["windows"][0].get("starts").is_none());
 }
 
-/// An `apps` row is found by its shown name or its bundle's file name.
-#[test]
-fn an_app_row_is_named_by_its_shown_or_file_name() {
-    let row = app_row(json!({
-        "name": "Éditeur de texte",
-        "executable": "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit",
-    }));
-    assert!(app_named(&row, "éditeur de texte"));
-    assert!(app_named(&row, "TextEdit"));
-    assert!(
-        !app_named(&row, "Contents"),
-        "a folder on the way is not a name"
-    );
-    assert!(!app_named(&app_row(json!({"name": "Finder"})), "TextEdit"));
-
-    let nested = app_row(json!({
-        "name": "Simulator",
-        "executable": "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator",
-    }));
-
-    assert!(
-        !app_named(&nested, "Xcode"),
-        "the bundle it lives in is not its name"
-    );
-}
-
 #[test]
 fn apps_resolve_to_exactly_one_process() {
     let name = |name: &str| Target::Name(name.into());
@@ -124,14 +98,6 @@ fn an_app_name_keeps_its_identity_only_when_its_processes_agree() {
         )
         .is_none()
     );
-}
-
-fn app_row(mut fields: Value) -> crate::client::AppRow {
-    fields["pid"] = json!(1);
-    crate::client::AppList::decode(json!({"ok": true, "apps": [fields]}))
-        .unwrap()
-        .rows()[0]
-        .clone()
 }
 
 #[test]

@@ -335,7 +335,7 @@ pub(super) enum Command {
     /// them) stay.
     #[command(group(clap::ArgGroup::new("which").required(true).args(["app", "all"])))]
     Close {
-        /// The app's name, as `atlas apps` lists it.
+        /// The app's name, as `atlas apps` lists it, its bundle's file name or its bundle ID.
         #[arg(long)]
         app: Option<String>,
         /// Quit every app left open, another agent's too (not Atlas or macOS's own).

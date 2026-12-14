@@ -3,7 +3,7 @@
 //! or every app also removes the copies `open` made of them.
 use crate::{
     app_selection::{Closing, Process, atlas_bundle_in, selected},
-    client::{AppList, Client},
+    client::{AppList, AppRow, Client},
     handoff, task,
 };
 use atlas_control::Ownership;
@@ -208,14 +208,23 @@ pub(super) async fn close_in(
         Closing::All => None,
     };
 
-    // The helper's session and Atlas's own services are never closed.
-    if let Closing::App(app) = closing
-        && processes.iter().any(|process| process.protected)
-    {
-        return Err(Error::new(
-            Code::Input,
-            format!("Atlas does not close {app}: it is part of macOS or of Atlas"),
-        ));
+    // The helper's session and Atlas's own services are never closed, and
+    // a name two apps answer to closes neither.
+    let mut called = Vec::new();
+    if let Closing::App(app) = closing {
+        if processes.iter().any(|process| process.protected) {
+            return Err(Error::new(
+                Code::Input,
+                format!("Atlas does not close {app}: it is part of macOS or of Atlas"),
+            ));
+        }
+        let rows: Vec<&AppRow> = apps
+            .rows()
+            .iter()
+            .filter(|running| running.answers_to(app))
+            .collect();
+        refuse_several(app, &rows)?;
+        called = copy_names(app, &rows);
     }
 
     // What runs in the helper once the apps are gone, from the list that
@@ -254,10 +263,18 @@ pub(super) async fn close_in(
     };
 
     let names = match closing {
-        Closing::App(app) => vec![app.to_owned()],
+        Closing::App(_) => called,
         Closing::All => names_by_quit(&processes, &quit, true),
     };
     let removed = remove_copies(client, copies, &names, &after);
+    if let Closing::App(app) = closing
+        && processes.is_empty()
+        && removed.folders.is_empty()
+        && removed.failed.is_empty()
+        && removed.kept_others == 0
+    {
+        return Err(not_running(app));
+    }
     let reply = closed(closing, &processes, &quit, names, removed);
 
     if let Some((name, bundle_id)) = identity {
@@ -266,6 +283,54 @@ pub(super) async fn close_in(
             .await;
     }
     Ok(reply)
+}
+
+/// Refuse to close `app` when the running `rows` it names are of more than
+/// one app, by their bundle identifiers: one name never quits two apps.
+fn refuse_several(app: &str, rows: &[&AppRow]) -> Result<()> {
+    let mut ids: Vec<Option<&str>> = rows.iter().map(|row| row.bundle_id()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    if ids.len() < 2 {
+        return Ok(());
+    }
+
+    let named: Vec<&str> = ids.into_iter().flatten().collect();
+    Err(Error::new(
+        Code::Input,
+        format!("{app} names more than one running app, so none was closed"),
+    )
+    .with("bundleIds", json!(named))
+    .with(
+        "next",
+        json!("Close the one you mean by its bundle ID, as atlas apps lists it."),
+    ))
+}
+
+/// The names `open` may have recorded its copies of `app` under: the name
+/// given, and the shown and bundle file names of the running `rows` it
+/// names. A program's file name is not one: another app may share it.
+fn copy_names(app: &str, rows: &[&AppRow]) -> Vec<String> {
+    sorted(
+        std::iter::once(app.to_owned()).chain(
+            rows.iter()
+                .flat_map(|row| row.name().into_iter().chain(row.bundle_name()))
+                .map(str::to_owned),
+        ),
+    )
+}
+
+/// The refusal of a close that found no app `app` names running and no
+/// copy of it to remove: a name it does not answer to is never taken for
+/// one that quit.
+fn not_running(app: &str) -> Error {
+    Error::new(Code::Input, format!("{app} is not running in the helper"))
+        .with("app", json!(app))
+        .with("closed", json!(false))
+        .with(
+            "next",
+            json!("Run atlas apps to see the names of the apps running there."),
+        )
 }
 
 /// Remove the copies of `names`, once `after` proved those apps gone.

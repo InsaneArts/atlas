@@ -66,10 +66,26 @@ fn a_process_that_cannot_be_placed_is_left_out_unless_all() {
 use serde_json::json;
 
 #[test]
-fn app_name_comparison_folds_case_beyond_ascii_and_matches_whole_names() {
-    assert!(same_text("TextEdit", "textedit"));
-    assert!(same_text("ÉDITEUR", "éditeur"));
-    assert!(!same_text("TextEdit", "Text"));
+fn closing_an_app_selects_it_by_any_name_it_answers_to_and_only_whole_names() {
+    let apps = app_list(json!({"apps": [
+        {"pid": 1, "name": "WinDock", "bundleId": "dev.example.windock", "policy": "regular",
+            "executable": "/Users/atlas/Applications/WinDockShots.app/Contents/MacOS/WinDock"},
+        {"pid": 2, "name": "ÉDITEUR", "policy": "regular",
+            "executable": "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"},
+    ]}));
+    let pids = |name| {
+        selected(&apps, Closing::App(name), None)
+            .into_iter()
+            .map(|process| process.pid)
+            .collect::<Vec<_>>()
+    };
+
+    assert_eq!(pids("windockshots"), [1]);
+    assert_eq!(pids("WinDock"), [1]);
+    assert_eq!(pids("DEV.EXAMPLE.WINDOCK"), [1]);
+    assert_eq!(pids("éditeur"), [2]);
+    assert_eq!(pids("textedit"), [2]);
+    assert!(pids("Win").is_empty());
 }
 
 #[test]

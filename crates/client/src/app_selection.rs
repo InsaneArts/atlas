@@ -1,9 +1,6 @@
 //! Shared application-selection policy for close-all and held logout.
 use crate::client::{AppList, AppRow};
-use atlas_core::{
-    desktop::{Desktop, Kind},
-    name::same_text,
-};
+use atlas_core::desktop::{Desktop, Kind};
 use serde_json::{Value, json};
 
 /// Whether a running app (as `apps` lists it) belongs to macOS or to Atlas
@@ -28,7 +25,7 @@ fn protected(running: &AppRow, atlas: Option<&str>) -> bool {
 /// `/Applications/Notes.app/Contents/MacOS/Notes`, or an app shipped inside
 /// another (Simulator in Xcode), but not a helper app, framework program or
 /// XPC service inside an app.
-fn app_program(executable: &str) -> bool {
+pub(crate) fn app_program(executable: &str) -> bool {
     let Some((bundle, program)) = executable.rsplit_once(".app/Contents/MacOS/") else {
         return false;
     };
@@ -67,7 +64,8 @@ pub fn installed(desktop: &Desktop, name: &str) -> bool {
 /// Which running apps `close` quits.
 #[derive(Debug, Clone, Copy)]
 pub enum Closing<'a> {
-    /// Every process of the app with this name.
+    /// Every process of the app this name names: any name `open --app`
+    /// takes for it, or its bundle identifier.
     App(&'a str),
     /// Every app that is not part of macOS or of Atlas: what earlier
     /// sessions left open.
@@ -101,7 +99,7 @@ pub(crate) fn selected(apps: &AppList, closing: Closing, atlas: Option<&str>) ->
     apps.rows()
         .iter()
         .filter(|running| match closing {
-            Closing::App(app) => running.name().is_some_and(|name| same_text(name, app)),
+            Closing::App(app) => running.answers_to(app),
             // An app someone opened: the main program of an app bundle (not
             // a helper or service inside one), with a Dock icon, or a menu
             // bar app that is not part of macOS (its own, such as Siri,

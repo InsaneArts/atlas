@@ -230,3 +230,71 @@ async fn public_apps_discard_malformed_starts_without_rejecting_valid_rows() {
         assert_eq!(public, json!({"ok": true, "apps": [{"pid": 812}]}));
     }
 }
+
+fn row(mut fields: Value) -> AppRow {
+    fields["pid"] = json!(1);
+    AppList::decode(json!({"ok": true, "apps": [fields]}))
+        .unwrap()
+        .rows()[0]
+        .clone()
+}
+
+#[test]
+fn an_app_answers_to_its_shown_name_its_file_names_and_its_bundle_id() {
+    let row = row(json!({
+        "name": "Éditeur de texte",
+        "bundleId": "com.apple.TextEdit",
+        "executable": "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit",
+    }));
+    assert!(row.answers_to("éditeur de texte"));
+    assert!(row.answers_to("TextEdit"));
+    assert!(row.answers_to("com.apple.textedit"));
+    assert!(
+        !row.answers_to("Contents"),
+        "a folder on the way is not a name"
+    );
+    assert!(!row.answers_to("com.apple"), "nor is part of its bundle id");
+}
+
+#[test]
+fn an_app_answers_to_its_bundle_file_name_where_it_shows_another() {
+    let row = row(json!({
+        "name": "WinDock",
+        "executable": "/Users/atlas/Applications/WinDockShots.app/Contents/MacOS/WinDock",
+    }));
+
+    assert!(row.answers_to("WinDockShots"));
+    assert!(row.answers_to("WinDock"));
+    assert!(!row.answers_to("Finder"));
+}
+
+#[test]
+fn an_app_inside_another_does_not_answer_to_the_outer_one() {
+    let nested = row(json!({
+        "name": "Simulator",
+        "executable": "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator",
+    }));
+
+    assert!(
+        !nested.answers_to("Xcode"),
+        "the bundle it lives in is not its name"
+    );
+}
+
+#[test]
+fn a_helper_or_service_inside_an_app_never_answers_to_that_apps_name() {
+    let inside = [
+        "/Applications/Foo.app/Contents/XPCServices/Fetch.xpc/Contents/MacOS/Fetch",
+        "/Applications/Foo.app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate",
+        "/Applications/Foo.app/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater",
+        "/Applications/Foo.app/Contents/Frameworks/Foo Helper.app/Contents/MacOS/Foo Helper",
+    ];
+
+    for executable in inside {
+        let helper = row(json!({"name": "Helper", "executable": executable}));
+        assert!(!helper.answers_to("Foo"), "{executable}");
+        assert_eq!(helper.bundle_name(), None, "{executable}");
+    }
+    let main = row(json!({"executable": "/Applications/Foo.app/Contents/MacOS/Foo"}));
+    assert_eq!(main.bundle_name(), Some("Foo"));
+}
