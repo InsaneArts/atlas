@@ -217,7 +217,8 @@ pub(super) async fn open_in(
         argv.extend(given);
     }
 
-    let (finished, from_install) = launch(client, &ownership, app, argv, named_at).await?;
+    let (finished, installed) = launch(client, &ownership, app, argv, named_at).await?;
+    let from_install = installed.is_some();
 
     let opened = finished.succeeded;
     // An app opened by name is only listed for its task: which of its
@@ -254,6 +255,9 @@ pub(super) async fn open_in(
     }
 
     let mut value = json!({ "ok": true, "opened": true });
+    if let Some(path) = installed {
+        value["path"] = json!(path);
+    }
     if !copied.is_empty() {
         value["copied"] = json!(copied);
     }
@@ -350,35 +354,34 @@ fn wanted(app: Option<&str>, targets: &[String]) -> Vec<handoff::Target> {
 }
 
 /// Run `open`'s `argv`, again once a finished job launchd still held for
-/// the app is removed, and from the task's own install when LaunchServices
-/// does not know the app named at `named_at`. How the last run ended, and
-/// whether that launch was from the install.
+/// the app is removed. An app named at `named_at` that this task installed
+/// opens from where its install is: LaunchServices may know other copies
+/// by that name, and pick any of them. How the last run ended, and the
+/// install's path when it opened from there.
 async fn launch(
     client: &Client,
     ownership: &Ownership,
     app: Option<&str>,
     mut argv: Vec<String>,
     named_at: Option<usize>,
-) -> Result<(Finished, bool)> {
+) -> Result<(Finished, Option<String>)> {
+    let installed = match (app.filter(|app| !app.contains('/')), named_at) {
+        (Some(app), Some(at)) => {
+            let path = crate::install_app::installed_path(client, app).await;
+            if let Some(path) = &path {
+                argv[at].clone_from(path);
+            }
+            path
+        }
+        _ => None,
+    };
+
     let mut finished = client.run_finished(ownership, argv.clone(), OUTPUT).await?;
-
     if !finished.succeeded && cleared_stale_launch(client, ownership, None, &finished).await? {
-        finished = client.run_finished(ownership, argv.clone(), OUTPUT).await?;
+        finished = client.run_finished(ownership, argv, OUTPUT).await?;
     }
 
-    // An app this task installed that LaunchServices does not know by its
-    // name yet opens from where the install is.
-    if let (Some(app), Some(at)) = (app.filter(|app| !app.contains('/')), named_at)
-        && !finished.succeeded
-        && finished.said().contains("Unable to find application named")
-        && let Some(path) = crate::install_app::installed_path(client, app).await
-    {
-        argv[at] = path;
-        let finished = client.run_finished(ownership, argv, OUTPUT).await?;
-        return Ok((finished, true));
-    }
-
-    Ok((finished, false))
+    Ok((finished, installed))
 }
 
 /// How `open`'s message ends for an app that runs in one account at a time

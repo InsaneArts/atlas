@@ -62,7 +62,7 @@ impl Homes {
     }
 
     fn remove(&self, id: &str) -> Value {
-        remove(&self.home, id, &|| Ok(()), &looks(&|| Ok(Vec::new()))).unwrap()
+        self.remove_with(id, &move_between)
     }
 
     /// [`Homes::remove`], moving with `mover`.
@@ -73,6 +73,17 @@ impl Homes {
     /// [`Homes::remove`], moving with `mover` and telling volumes apart
     /// by `volume`.
     fn remove_on(&self, id: &str, mover: Mover, volume: Volume) -> Value {
+        self.remove_unregistering(id, mover, volume, &|_| true)
+    }
+
+    /// [`Homes::remove_on`], unregistering with `unregistrar`.
+    fn remove_unregistering(
+        &self,
+        id: &str,
+        mover: Mover,
+        volume: Volume,
+        unregistrar: Registrar,
+    ) -> Value {
         remove_moving(
             &self.home,
             id,
@@ -80,6 +91,7 @@ impl Homes {
             &looks(&|| Ok(Vec::new())),
             mover,
             volume,
+            unregistrar,
         )
         .unwrap()
     }
@@ -548,6 +560,55 @@ fn a_move_aside_not_written_through_is_found_held_next_time() {
     let second = homes.remove(&id);
     assert_eq!(second["outcome"], "held");
     assert_eq!(homes.record(&id).phase, InstallPhase::Held);
+}
+
+#[test]
+fn an_install_moved_aside_is_unregistered_where_it_is_held() {
+    let homes = Homes::new();
+    let id = id();
+    homes.install(&id, "Probe.app").unwrap();
+    let unregistered = std::cell::RefCell::new(Vec::new());
+
+    let unregistrar = |path: &Path| {
+        unregistered.borrow_mut().push(path.to_owned());
+        false
+    };
+
+    let reply = homes.remove_unregistering(&id, &move_between, &volume, &unregistrar);
+    assert_eq!(
+        reply["outcome"], "held",
+        "held, whether or not it was taken"
+    );
+    assert_eq!(unregistered.borrow().as_slice(), [homes.held(&id)]);
+
+    let again = homes.remove_unregistering(&id, &move_between, &volume, &unregistrar);
+    assert_eq!(again["outcome"], "held");
+    assert_eq!(
+        unregistered.into_inner(),
+        [homes.held(&id), homes.held(&id)],
+        "asked again, it is unregistered again"
+    );
+}
+
+#[test]
+fn a_move_aside_cut_short_is_unregistered_once_it_is_found_held() {
+    let homes = Homes::new();
+    let id = id();
+    homes.install(&id, "Probe.app").unwrap();
+    let unsynced = |from: &fs::File, a: &FileName, to: &fs::File, b: &FileName| {
+        moved(from, a, to, b).map(|_| Moved::Unsynced(std::io::Error::other("no sync")))
+    };
+    let unregistered = std::cell::RefCell::new(Vec::new());
+    let unregistrar = |path: &Path| {
+        unregistered.borrow_mut().push(path.to_owned());
+        true
+    };
+
+    homes.remove_unregistering(&id, &unsynced, &volume, &unregistrar);
+    assert!(unregistered.borrow().is_empty(), "not held yet");
+    homes.remove_unregistering(&id, &move_between, &volume, &unregistrar);
+
+    assert_eq!(unregistered.into_inner(), [homes.held(&id)]);
 }
 
 #[test]

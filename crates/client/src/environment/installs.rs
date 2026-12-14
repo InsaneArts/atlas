@@ -307,8 +307,21 @@ impl Store {
 /// Register the app at `path` with LaunchServices for the account this
 /// runs as, so it opens by its name at once. Whether it was.
 fn register(path: &Path) -> bool {
+    launch_services(path, "-f")
+}
+
+/// Unregister the app at `path` from LaunchServices for the account this
+/// runs as, so an install held aside never opens by its name in place of
+/// the one in Applications. Whether it was.
+fn unregister(path: &Path) -> bool {
+    launch_services(path, "-u")
+}
+
+/// Run LaunchServices' own tool with `flag` on the app at `path`, and say
+/// whether it succeeded in time.
+fn launch_services(path: &Path, flag: &str) -> bool {
     let mut command = Command::new(LSREGISTER);
-    command.arg("-f").arg(path);
+    command.arg(flag).arg(path);
     atlas_core::bounded::output(&mut command, REGISTERING)
         .is_ok_and(|output| output.status.success())
 }
@@ -358,8 +371,9 @@ pub(super) fn install(
     install_moving(home, id, source, name, guard, &move_between, &register)
 }
 
-/// What registers a placed app with LaunchServices, saying whether it
-/// did; tests stand in for it, so nothing they make is registered.
+/// What registers a placed app with LaunchServices, or unregisters a held
+/// one, saying whether it did; tests stand in for it, so nothing they make
+/// is registered or unregistered.
 type Registrar<'a> = &'a dyn Fn(&Path) -> bool;
 
 /// [`install`], moving with `mover` and registering with `registrar`.
@@ -619,17 +633,17 @@ fn side_effects(home: &Path, id: &str) -> Vec<(String, bool)> {
 
 /// Take install `id` away, into its own folder among the held installs,
 /// when it is still the exact copy Atlas made and nothing in the helper
-/// runs from it. Anything else is kept and said. One cut short is
-/// finished, every check made again first; a failure after anything
-/// changed is a reply to finish, never a refusal. Installs held for
-/// [`HELD_FOR`] are deleted after.
+/// runs from it, and unregister it there from LaunchServices. Anything
+/// else is kept and said. One cut short is finished, every check made
+/// again first; a failure after anything changed is a reply to finish,
+/// never a refusal. Installs held for [`HELD_FOR`] are deleted after.
 pub(super) fn remove(
     home: &Path,
     id: &str,
     guard: &impl Fn() -> Result<()>,
     looks: &Looks,
 ) -> Result<Value> {
-    remove_moving(home, id, guard, looks, &move_between, &volume)
+    remove_moving(home, id, guard, looks, &move_between, &volume, &unregister)
 }
 
 /// What moves an entry between two folders; tests stand in for it to cut
@@ -645,7 +659,8 @@ fn volume(folder: &fs::File) -> std::io::Result<u64> {
     Ok(folder.metadata()?.dev())
 }
 
-/// [`remove`], moving with `mover` and telling volumes apart by `volume`.
+/// [`remove`], moving with `mover`, telling volumes apart by `volume` and
+/// unregistering with `unregistrar`.
 fn remove_moving(
     home: &Path,
     id: &str,
@@ -653,6 +668,7 @@ fn remove_moving(
     looks: &Looks,
     mover: Mover,
     volume: Volume,
+    unregistrar: Registrar,
 ) -> Result<Value> {
     validate_id(id)?;
     guard()?;
@@ -668,6 +684,7 @@ fn remove_moving(
         looks,
         mover,
         volume,
+        unregistrar,
     };
     let reply = removing.by_id(id);
     if guard().is_ok() {
@@ -677,8 +694,8 @@ fn remove_moving(
 }
 
 /// One removal: where, through which store, under which guard, seeing the
-/// helper's processes through `looks`, moving with `mover` and telling
-/// volumes apart by `volume`.
+/// helper's processes through `looks`, moving with `mover`, telling
+/// volumes apart by `volume` and unregistering with `unregistrar`.
 struct Removing<'a, G> {
     home: &'a Path,
     store: &'a Store,
@@ -686,6 +703,7 @@ struct Removing<'a, G> {
     looks: &'a Looks<'a>,
     mover: Mover<'a>,
     volume: Volume<'a>,
+    unregistrar: Registrar<'a>,
 }
 
 impl<G: Fn() -> Result<()>> Removing<'_, G> {
@@ -716,7 +734,7 @@ impl<G: Fn() -> Result<()>> Removing<'_, G> {
         match record.phase {
             InstallPhase::Removed => Ok(Outcome::AlreadyGone),
             InstallPhase::Held => Ok(Outcome::Held {
-                held_path: self.store.held_path(record),
+                held_path: self.unregister_held(record),
             }),
             InstallPhase::Kept => Ok(Outcome::Kept {
                 reason: match record.kept {
@@ -816,13 +834,24 @@ impl<G: Fn() -> Result<()>> Removing<'_, G> {
         self.in_place(record)
     }
 
+    /// Unregister install `record` where it is held, before it is said to
+    /// be held, and say it is.
     fn held(&self, record: &mut Install) -> Result<Outcome> {
+        let held_path = self.unregister_held(record);
         record.phase = InstallPhase::Held;
         record.held_at = Some(now_ms());
         self.store.save(record)?;
-        Ok(Outcome::Held {
-            held_path: self.store.held_path(record),
-        })
+        Ok(Outcome::Held { held_path })
+    }
+
+    /// Unregister held install `record` from LaunchServices, and where it
+    /// is held: LaunchServices follows a bundle that moves, so it would
+    /// otherwise still open by the app's name, in place of a newer install.
+    /// Best effort, and done again each time its removal is asked for.
+    fn unregister_held(&self, record: &Install) -> PathBuf {
+        let held_path = self.store.held_path(record);
+        (self.unregistrar)(&held_path);
+        held_path
     }
 
     fn applications(&self) -> Result<fs::File> {

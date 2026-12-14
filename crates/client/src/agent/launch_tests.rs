@@ -268,12 +268,15 @@ async fn an_open_whose_list_is_refused_copies_prunes_and_launches_nothing() {
     );
 }
 
-#[tokio::test]
-async fn an_app_launch_services_cannot_find_opens_from_the_tasks_own_install() {
+/// Open Probe by its name for a task that installed it, with the helper
+/// saying its install is at [`PROBE_INSTALL`] and, as `verified` says,
+/// still the folder Atlas placed there. Each launch's argv, the reply and
+/// the task's claims.
+async fn open_installed_probe(verified: bool) -> (Vec<Value>, Value, Vec<crate::task::Owned>) {
     use crate::{
         host_session::{Host, HostSession},
         task::{Claims, Owned, State, Task, store::Store},
-        test_support::{Helper, completed, exited},
+        test_support::{Helper, completed},
     };
     use atlas_core::files::Token;
 
@@ -297,7 +300,6 @@ async fn an_app_launch_services_cannot_find_opens_from_the_tasks_own_install() {
         .unwrap();
     let copies = directory.path().join("copies");
     std::fs::create_dir(&copies).unwrap();
-    let path = "/Users/helper/Applications/Probe.app";
     let mut launched: Vec<Value> = Vec::new();
 
     let opened = helper
@@ -315,17 +317,12 @@ async fn an_app_launch_services_cannot_find_opens_from_the_tasks_own_install() {
                 }
                 if request["argv"][1] == "environment-worker" {
                     let listed = json!({"ok": true, "installs": [{"installId": install,
-                            "phase": "installed", "verified": true, "path": path,
+                            "phase": "installed", "verified": verified, "path": PROBE_INSTALL,
                             "root": {"device": 1, "inode": 2}}]});
                     return Some(completed(&listed.to_string()));
                 }
                 if request["argv"][0] == "/usr/bin/open" {
                     launched.push(request["argv"].clone());
-                    return Some(if request["argv"][2] == "Probe" {
-                        exited(1, "Unable to find application named 'Probe'\n")
-                    } else {
-                        completed("")
-                    });
                 }
                 Some(completed(""))
             },
@@ -333,25 +330,44 @@ async fn an_app_launch_services_cannot_find_opens_from_the_tasks_own_install() {
         .await
         .unwrap();
 
-    assert_eq!(opened["opened"], true, "{opened}");
-    assert_eq!(
-        launched,
-        [
-            json!(["/usr/bin/open", "-a", "Probe"]),
-            json!(["/usr/bin/open", "-a", path])
-        ]
-    );
-    let claims: Vec<_> = Store::at(&output)
+    let claims = Store::at(&output)
         .load(task.key())
         .unwrap()
         .claims()
+        .map(|(owned, _)| owned)
         .collect();
+    (launched, opened, claims)
+}
+
+/// Where Probe's install is in the helper.
+const PROBE_INSTALL: &str = "/Users/helper/Applications/Probe.app";
+
+#[tokio::test]
+async fn an_app_the_task_installed_opens_from_its_install_never_another_copy_of_its_name() {
+    let (launched, opened, claims) = open_installed_probe(true).await;
+
+    assert_eq!(opened["opened"], true, "{opened}");
+    assert_eq!(opened["path"], PROBE_INSTALL);
+    assert_eq!(
+        launched,
+        [json!(["/usr/bin/open", "-a", PROBE_INSTALL])],
+        "by its path alone, though LaunchServices knows the name"
+    );
     assert!(
         !claims
             .iter()
-            .any(|(owned, _)| matches!(owned, Owned::Launch { .. })),
+            .any(|owned| matches!(owned, crate::task::Owned::Launch { .. })),
         "the install's own cleanup quits it: {claims:?}"
     );
+}
+
+#[tokio::test]
+async fn an_install_no_longer_where_atlas_placed_it_is_opened_by_its_name() {
+    let (launched, opened, _) = open_installed_probe(false).await;
+
+    assert_eq!(opened["opened"], true, "{opened}");
+    assert!(opened.get("path").is_none(), "{opened}");
+    assert_eq!(launched, [json!(["/usr/bin/open", "-a", "Probe"])]);
 }
 
 #[tokio::test]
