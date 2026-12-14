@@ -80,7 +80,7 @@ A background job an agent starts is a change only until it runs: once the helper
 
 Collecting a file reads in the helper and changes nothing there; the copy is kept only once its SHA-256 matches. Cleanup checks those copies first, and never removes the file a missing or changed copy came from.
 
-Cleanup takes a thing away only after checking that thing itself, holds control from start to end, writes a receipt before each step and resumes from it after a crash. It moves an install into a private holding folder of the helper's install store (`~/.config/atlas/installs/held/<installId>/`) rather than deleting it, so a wrong judgement can be undone for 7 days. A record Atlas cannot read is kept and never acted on, and finishing an effect is separate from acknowledging its records, so bookkeeping is retried without repeating an effect.
+Cleanup takes a thing away only after checking that thing itself, holds control from start to end, writes a receipt before each step and resumes from it after a crash. It moves an install into a private holding folder of the helper's install store (`~/.config/atlas/installs/held/<installId>/`) rather than deleting it, so a wrong judgement can be undone for 7 days, and unregisters it there from LaunchServices, so a held install no longer opens by the app's name. A record Atlas cannot read is kept and never acted on, and finishing an effect is separate from acknowledging its records, so bookkeeping is retried without repeating an effect.
 
 The input journal records held keys and mouse buttons separately. A replacement input service cleans up held input before accepting new work. Tests for cancellation or recovery must include failure during execution and cleanup, not just a successful command followed by release.
 

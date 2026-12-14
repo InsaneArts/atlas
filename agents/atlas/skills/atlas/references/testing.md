@@ -40,7 +40,8 @@ assuming you are signed in.
 To test installing an app, or an app that must run from Applications,
 `atlas install-app /path/App.app` copies it into the helper's
 `~/Applications`, never over an app already there, and prints its `path`;
-then `atlas open --app NAME`. `atlas cleanup --apply` moves it aside in
+then `atlas open --app NAME` opens that install, and its reply gives the
+`path` it opened. `atlas cleanup --apply` moves it aside in
 the helper when you are done (`held` gives its path; it is removed 7 days
 later), unless it changed meanwhile (`kept`). Settings and data the app
 wrote in the helper stay. An app you put there any other way is not moved
