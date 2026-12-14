@@ -90,6 +90,25 @@ extension ViewerWords {
     "Removes \(copies(count))"
   }
 
+  /// The alert's line for closing the browser windows the session's `open` made.
+  ///
+  /// - Parameter count: How many it closes.
+  /// - Returns: "Closes 1 browser window it opened".
+  static func closesWindows(_ count: Int) -> String {
+    "Closes \(count == 1 ? "1 browser window" : "\(count) browser windows") it opened"
+  }
+
+  /// What a window's step did, in the receipt.
+  ///
+  /// - Parameters:
+  ///   - number: The window's number; nil when the service gives none.
+  ///   - app: The app it belongs to; nil when the service names none.
+  /// - Returns: "Close window 7 of Google Chrome", or "Close a window".
+  static func closeWindow(_ number: Int?, of app: String?) -> String {
+    let window = number.map { "window \($0)" } ?? "a window"
+    return app.map { "Close \(window) of \($0)" } ?? "Close \(window)"
+  }
+
   /// The alert's line for checking the files the session collected out of the helper.
   static let checksOutputs = "Checks the files it collected are still kept"
 
@@ -232,6 +251,8 @@ extension ViewerWords {
     case .labelUnreadable: "Atlas can't tell whose it is"
     case .keptTargets: "the helper changed some of its files since"
     case .timeout: "it didn't quit in time"
+    case .stillOpen: "the window is still open"
+    case .notShown: "the window is minimized, hidden or on another Space"
     case .inUse: "still in use"
     case .io: "the file system refused"
     case .helper: "the helper couldn't do it"

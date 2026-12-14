@@ -31,6 +31,8 @@ public struct HostSessionRecord: Decodable, Equatable, Sendable, Identifiable {
   public var plans: [HostSessionPlan]
   /// The names of the apps its tasks installed that may still be in the helper's Applications.
   public var installs: [String]
+  /// How many browser windows its tasks opened that may still be open in the helper.
+  public var windows: Int
   /// Where its newest cleanup that did not finish stands; nil when every cleanup finished, or none ran.
   public var cleanup: CleanupState?
   /// Its newest screenshots' file names, newest first.
@@ -46,10 +48,11 @@ public struct HostSessionRecord: Decodable, Equatable, Sendable, Identifiable {
   /// Whether the list says it ended: its state, or the time it ended.
   public var isEnded: Bool { state == .ended || endedAt != nil }
 
-  /// Whether it left something to clean up: a copy, a plan, an installed app, or a cleanup that did not finish.
+  /// Whether it left something to clean up: a copy, a plan, an installed app, a browser window, or a cleanup that did
+  /// not finish.
   public var leftWork: Bool {
     let unfinished = cleanup.map { $0 != .complete } == true
-    return !copies.isEmpty || !plans.isEmpty || !installs.isEmpty || unfinished
+    return !copies.isEmpty || !plans.isEmpty || !installs.isEmpty || windows > 0 || unfinished
   }
 
   /// Creates a record.
@@ -69,6 +72,7 @@ public struct HostSessionRecord: Decodable, Equatable, Sendable, Identifiable {
   ///   - copies: The copies of apps made for it.
   ///   - plans: The environment plans it applied.
   ///   - installs: The apps its tasks installed that may still be there.
+  ///   - windows: How many browser windows its tasks opened that may still be open.
   ///   - cleanup: Where its newest unfinished cleanup stands.
   ///   - screenshots: Its newest screenshots' file names.
   ///   - counts: How many of each verb it did.
@@ -88,6 +92,7 @@ public struct HostSessionRecord: Decodable, Equatable, Sendable, Identifiable {
     copies: [HostSessionCopy] = [],
     plans: [HostSessionPlan] = [],
     installs: [String] = [],
+    windows: Int = 0,
     cleanup: CleanupState? = nil,
     screenshots: [String] = [],
     counts: [String: Int] = [:],
@@ -107,6 +112,7 @@ public struct HostSessionRecord: Decodable, Equatable, Sendable, Identifiable {
     self.copies = copies
     self.plans = plans
     self.installs = installs
+    self.windows = windows
     self.cleanup = cleanup
     self.screenshots = screenshots
     self.counts = counts
@@ -117,7 +123,7 @@ public struct HostSessionRecord: Decodable, Equatable, Sendable, Identifiable {
   enum CodingKeys: String, CodingKey {
     /// Each field by the name the service writes.
     case key, host, hostLabel, name, folder, startedAt, lastSeenAt, endedAt, state, actions, apps, copies, plans,
-      installs, cleanup, screenshots, counts, appCounts
+      installs, windows, cleanup, screenshots, counts, appCounts
   }
 
   /// Decodes a record, keeping the default of anything missing or of the wrong type; each app, copy, plan and install
@@ -149,6 +155,7 @@ public struct HostSessionRecord: Decodable, Equatable, Sendable, Identifiable {
     plans = container.lenientList(HostSessionPlan.self, forKey: .plans)
     installs = container.lenientList(String.self, forKey: .installs)
       .filter { !$0.isEmpty }
+    windows = container.lenientCount(.windows)
     cleanup = CleanupState(word: container.lenientText(.cleanup))
     screenshots = container.lenientList(String.self, forKey: .screenshots)
       .filter { !$0.isEmpty }

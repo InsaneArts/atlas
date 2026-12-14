@@ -120,6 +120,54 @@ struct ViewerPresenterCleanupTests {
     #expect(ViewerPresenter.cleanupSteps(one) == ["Removes 1 copy"])
   }
 
+  @Test("browser windows the session opened are counted in the confirmation and named in the receipt")
+  func browserWindowsAreCountedAndNamed() {
+    let preview = CleanupReply(
+      preview: true,
+      steps: [
+        CleanupStep(number: 1, kind: .closeWindow, app: "Google Chrome", window: 7),
+        CleanupStep(number: 2, kind: .closeWindow, app: "Google Chrome", window: 9),
+      ]
+    )
+    #expect(ViewerPresenter.cleanupSteps(preview) == ["Closes 2 browser windows it opened"])
+    let applied = CleanupReply(
+      state: .incomplete,
+      steps: [
+        CleanupStep(number: 1, kind: .closeWindow, app: "Google Chrome", window: 7, state: .done),
+        CleanupStep(
+          number: 2,
+          kind: .closeWindow,
+          app: "Google Chrome",
+          window: 9,
+          state: .failed,
+          reason: .stillOpen,
+          retry: true
+        ),
+        CleanupStep(
+          number: 3,
+          kind: .closeWindow,
+          app: "Google Chrome",
+          window: 11,
+          state: .failed,
+          reason: .notShown,
+          retry: true
+        ),
+        CleanupStep(number: 4, kind: .closeWindow, state: .pending),
+      ]
+    )
+    #expect(
+      ViewerPresenter.cleanupReceipt(applied) == [
+        Fact(name: "Close window 7 of Google Chrome", value: "Done"),
+        Fact(name: "Close window 9 of Google Chrome", value: "Couldn't: the window is still open. Try again."),
+        Fact(
+          name: "Close window 11 of Google Chrome",
+          value: "Couldn't: the window is minimized, hidden or on another Space. Try again."
+        ),
+        Fact(name: "Close a window", value: "Didn't run"),
+      ]
+    )
+  }
+
   @Test("an uncertain or blocked cleanup says so on its own")
   func anUncertainOrBlockedCleanupSaysSoOnItsOwn() {
     let uncertain = CleanupReply(

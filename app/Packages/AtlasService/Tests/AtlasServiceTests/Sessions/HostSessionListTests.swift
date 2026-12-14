@@ -26,7 +26,7 @@ struct HostSessionListTests {
          "apps": [{"name": "Notes", "copied": false}, {"copied": true}, 3],
          "copies": [{"app": "Notes"}],
          "plans": [{"phase": "applied", "madeAt": 1793163300000, "canRollBack": true}, {"phase": "rolledSideways"}],
-         "installs": ["Probe", 5, ""], "cleanup": "incomplete",
+         "installs": ["Probe", 5, ""], "windows": 2, "cleanup": "incomplete",
          "screenshots": ["1793163300000000000-capture.png", 4, ""]},
         {"host": "codex", "name": "Codex · opie"},
         "not a session"
@@ -42,6 +42,7 @@ struct HostSessionListTests {
     #expect(record.plans.first?.canRollBack == true)
     #expect(record.screenshots == ["1793163300000000000-capture.png"])
     #expect(record.installs == ["Probe"])
+    #expect(record.windows == 2)
     #expect(record.cleanup == .incomplete)
   }
 
@@ -50,6 +51,7 @@ struct HostSessionListTests {
     let reading = try list(#"{"ok": true, "sessions": [{"key": "a1", "name": "Pi · notes-sync", "cleanup": null}]}"#)
     let record = try #require(reading.sessions.first)
     #expect(record.installs.isEmpty)
+    #expect(record.windows == 0)
     #expect(record.cleanup == nil)
   }
 
@@ -105,6 +107,7 @@ struct HostSessionListTests {
       HostSessionRecord(key: "a1", name: "Pi · notes", host: .pi, copies: [HostSessionCopy(app: "Opie")]).leftWork
     )
     #expect(HostSessionRecord(key: "a1", name: "Pi · notes", host: .pi, installs: ["Probe"]).leftWork)
+    #expect(HostSessionRecord(key: "a1", name: "Pi · notes", host: .pi, windows: 1).leftWork)
     #expect(HostSessionRecord(key: "a1", name: "Pi · notes", host: .pi, cleanup: .incomplete).leftWork)
     #expect(!HostSessionRecord(key: "a1", name: "Pi · notes", host: .pi, cleanup: .complete).leftWork)
   }

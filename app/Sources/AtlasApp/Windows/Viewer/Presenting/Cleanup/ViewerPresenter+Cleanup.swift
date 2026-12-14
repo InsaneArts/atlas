@@ -3,9 +3,9 @@ import AtlasUI
 
 extension ViewerPresenter {
   /// Clean Up This Session's Work… in a session's menu and the Session menu, while the session left something to clean
-  /// up (a copy, a plan, an installed app, or a cleanup that did not finish) or a cleanup from this window has
-  /// something to say: it waits while one is read, runs or may still run, as one whose reply never came may, and keeps
-  /// what the last one did once it ran.
+  /// up (a copy, a plan, an installed app, a browser window, or a cleanup that did not finish) or a cleanup from this
+  /// window has something to say: it waits while one is read, runs or may still run, as one whose reply never came may,
+  /// and keeps what the last one did once it ran.
   ///
   /// - Parameters:
   ///   - record: The session, as the list has it.
@@ -63,6 +63,8 @@ extension ViewerPresenter {
       for app in quits.flatMap(\.apps) where !apps.contains(app) { apps.append(app) }
       lines.append(ViewerWords.quits(apps))
     }
+    let windows = kinds(.closeWindow).count
+    if windows > 0 { lines.append(ViewerWords.closesWindows(windows)) }
     let jobs = kinds(.stopJob)
     if !jobs.isEmpty { lines.append(ViewerWords.stopsJobs(jobs.map(\.name))) }
     let plans = kinds(.undoPlan).count
@@ -115,6 +117,7 @@ extension ViewerPresenter {
     switch step.kind {
     case .checkOutputs: ViewerWords.checkOutputs
     case .quit: ViewerWords.quit(step.apps)
+    case .closeWindow: ViewerWords.closeWindow(step.window, of: step.app)
     case .stopJob: ViewerWords.stopJob(step.name)
     case .undoPlan: ViewerWords.undoChange
     case .removeInstall: ViewerWords.removeInstall(step.app)

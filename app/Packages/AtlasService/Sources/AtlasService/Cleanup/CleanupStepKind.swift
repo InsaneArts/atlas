@@ -5,6 +5,8 @@ public enum CleanupStepKind: String, Equatable, Sendable {
   case checkOutputs = "check-outputs"
   /// Quits the apps that run from the session's copies.
   case quit
+  /// Closes one browser window the session's `open` made, by its close button.
+  case closeWindow = "close-window"
   /// Stops one background job a task of the session started.
   case stopJob = "stop-job"
   /// Rolls back an environment plan the session applied in the helper.
