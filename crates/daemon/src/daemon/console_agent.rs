@@ -29,6 +29,7 @@
 //! Unlike the agent it runs for as long as its login does, so it is paused
 //! whenever found running while the helper is hidden, at any age, and runs
 //! again on screen and when the daemon stops, as the agent does.
+use atlas_core::audio::{self, Check};
 use atlas_core::process::{self, Info, Instance};
 use atlas_native::native::{
     process_token::Token,
@@ -646,6 +647,51 @@ enum Phase {
     Paused(Kept),
 }
 
+/// One opt-in check at keeper startup. Sampling on this thread would miss
+/// launchd's starts. Only the keeper may act on the answer.
+struct Probe {
+    started: std::time::SystemTime,
+    answer: Receiver<Check>,
+}
+
+impl Probe {
+    fn start(phase: &Phase) -> Option<Self> {
+        if !matches!(phase, Phase::Watching(_))
+            || std::env::var("ATLAS_AUDIO_RECOVERY").as_deref() != Ok("terminate-once")
+        {
+            return None;
+        }
+        let started = std::time::SystemTime::now();
+        let (send, answer) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("audio-check".into())
+            .spawn(move || {
+                let _ = send.send(audio::check());
+            })
+            .ok()?;
+        Some(Self { started, answer })
+    }
+
+    // Wall time includes sleep. A clock change backwards also invalidates the sample.
+    fn fresh(&self) -> bool {
+        self.started
+            .elapsed()
+            .is_ok_and(|age| age <= Duration::from_secs(7))
+    }
+
+    fn poll(self, keeper: &Keeper<impl System>, stopping: &AtomicBool) -> Option<Self> {
+        if !matches!(keeper.phase, Phase::Watching(_)) || !keeper.owed.is_empty() || !self.fresh() {
+            return None;
+        }
+        match self.answer.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return Some(self),
+            Ok(Check::Competing(pair)) => keeper.recover(pair, &self, stopping),
+            _ => {}
+        }
+        None
+    }
+}
+
 /// The agent's keeper: everything is decided and signalled from its one
 /// thread. However it goes, the agent is continued: at its end, and as it
 /// is dropped, a panic's unwinding included.
@@ -1203,10 +1249,43 @@ impl<S: System> Keeper<S> {
         self.owed.is_empty()
     }
 
+    /// Recheck both ends. Never suspend an established agent. A replacement
+    /// launched by macOS goes through the ordinary young-start guard.
+    fn recover(&self, mut pair: [(u32, Instance); 2], probe: &Probe, stopping: &AtomicBool) {
+        if pair[1].0 == self.uid {
+            pair.swap(0, 1);
+        }
+        let [(uid, ours), (other, peer)] = pair;
+        if uid != self.uid || other == uid || !self.peer_running(peer, other) {
+            return;
+        }
+        let Some(exact) = self.established(ours) else {
+            return;
+        };
+        if self.system.hidden() && probe.fresh() && !stopping.load(Ordering::SeqCst) {
+            self.system.signal(&exact.token, Signal::SIGTERM);
+        }
+    }
+
+    fn established(&self, ours: Instance) -> Option<Exact> {
+        let Is::Agent(found, exact) = self.identify(ours.pid, PROGRAM) else {
+            return None;
+        };
+        (found.instance == ours && !found.stopped && exact.age > YOUNG).then_some(exact)
+    }
+
+    fn peer_running(&self, peer: Instance, uid: u32) -> bool {
+        matches!(self.system.process(peer.pid), Seen::Found(info)
+            if info.instance == peer && info.uid == uid && info.ruid == uid
+            && info.ppid == LAUNCHD && info.name == "audioaccessoryd"
+            && !info.stopped && !info.zombie)
+    }
+
     /// Keep the agent until `stopping`: the kernel's notices as they come,
     /// and a look each [`LOOK`].
     fn run(&mut self, stopping: &AtomicBool) {
         self.look();
+        let mut probe = Probe::start(&self.phase);
         let mut next = self.system.now() + LOOK;
         while !stopping.load(Ordering::SeqCst) {
             let wait = next.saturating_duration_since(self.system.now());
@@ -1214,8 +1293,13 @@ impl<S: System> Keeper<S> {
                 Some(events) => events.into_iter().for_each(|event| self.on(event)),
                 None => self.untold(),
             }
+            // A later look may start a new watch. Never carry evidence across it.
+            if !matches!(self.phase, Phase::Watching(_)) {
+                probe = None;
+            }
             if self.system.now() >= next {
                 self.look();
+                probe = probe.and_then(|pending| pending.poll(self, stopping));
                 next = self.system.now() + LOOK;
             }
         }

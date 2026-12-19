@@ -118,6 +118,12 @@ These operations cannot be implemented as a collection of unconditional file del
 
 [Configuration](configuration.md#where-data-lives) owns the storage map. In brief, the person's account holds settings, captures, service records and control state; the helper holds its sockets, logs, selected environment and transaction records. Swift UI preferences live in user defaults. Each has a different cleanup owner, as described in [Maintenance](maintenance.md).
 
+### Experimental audio recovery
+
+For supervised testing only, setting `ATLAS_AUDIO_RECOVERY=terminate-once` in the signed helper daemon’s environment requests one sample when its process watcher starts off screen. Leave it unset for normal use. A persistent setting requests another attempt on each daemon start. Setting it on the controller or running `atlas doctor` never triggers recovery.
+
+If two live accounts keep alternating Bluetooth audio connections, the watcher can send one `SIGTERM` to its own verified `audioaccessoryd`. This can interrupt Bluetooth services in the helper. macOS decides whether to relaunch it. The normal 25 ms age limit still governs pausing a replacement. There is no retry or signal to Core Audio. An observed switch to the helper, loss of the watch, stale evidence or daemon shutdown cancels the attempt. The bounded read may finish after cancellation, but its result is discarded.
+
 ## Checks and desktop evidence
 
 Rust tests cover protocol, ownership, recovery and file transactions. CLI contract tests check real process output and exit behavior. Node tests cover the embedded view, host integrations and repository checks. Swift tests exercise service models, rules, presentation and interaction state with controlled dependencies.

@@ -1575,3 +1575,101 @@ fn a_rapportd_held_again_after_a_continue_that_did_not_show_is_owed_nothing() {
     keeper.look();
     assert!(fake.stopped(300), "held, so no continue is sent");
 }
+
+fn evidence(fake: &Fake) -> Probe {
+    let helper = fake.start_agent(40);
+    let peer = fake.start(41);
+    fake.become_program(41, PROGRAM, PERSON);
+    fake.change(41, |p| p.info.name = "audioaccessoryd".into());
+    fake.pass(LOOK);
+    let (send, answer) = mpsc::channel();
+    send.send(Check::Competing([(PERSON, peer), (HELPER, helper)]))
+        .unwrap();
+    Probe {
+        started: std::time::SystemTime::now(),
+        answer,
+    }
+}
+
+#[test]
+fn one_opt_in_attempt_targets_only_the_verified_hidden_agent() {
+    let fake = Fake::new(true);
+    let probe = evidence(&fake);
+    let mut keeper = keeper(&fake);
+    assert!(probe.poll(&keeper, &fake.stop).is_none());
+    keeper.look();
+    assert_eq!(fake.signals(), [(40, Signal::SIGTERM)]);
+    assert!(kept(&keeper).is_none());
+}
+
+#[test]
+fn switching_sleep_wake_exit_or_losing_the_watch_discard_recovery() {
+    for case in ["switch", "sleep", "clock", "exit", "blind"] {
+        let fake = Fake::new(true);
+        let mut probe = evidence(&fake);
+        fake.tells_starts.set(case != "blind");
+        let keeper = keeper(&fake);
+        match case {
+            "switch" => fake.hidden.set(false),
+            "sleep" => probe.started -= Duration::from_secs(60),
+            "clock" => probe.started += Duration::from_secs(60),
+            "exit" => fake.stop.store(true, Ordering::SeqCst),
+            _ => {}
+        }
+        assert!(probe.poll(&keeper, &fake.stop).is_none());
+        assert!(fake.signals().is_empty(), "{case}");
+    }
+}
+
+fn refuses_recovery(change: impl FnOnce(&Fake)) {
+    let fake = Fake::new(true);
+    let probe = evidence(&fake);
+    let keeper = keeper(&fake);
+    change(&fake);
+    assert!(probe.poll(&keeper, &fake.stop).is_none());
+    assert!(fake.signals().is_empty());
+}
+
+#[test]
+fn recovery_refuses_a_reused_pid_or_a_missing_or_changed_peer() {
+    refuses_recovery(|fake| {
+        fake.end(40);
+        fake.start_agent(40);
+        fake.pass(LOOK);
+    });
+    refuses_recovery(|fake| fake.end(41));
+    refuses_recovery(|fake| fake.change(41, |p| p.info.name = "other".into()));
+    refuses_recovery(|fake| fake.change(41, |p| p.info.ppid = 123));
+}
+
+#[test]
+fn recovery_requires_the_right_login_and_program() {
+    refuses_recovery(|fake| fake.change(40, |p| p.session = ELSEWHERE));
+    refuses_recovery(|fake| fake.change(40, |p| p.program = OTHER.into()));
+    refuses_recovery(|fake| fake.readable.set(false));
+}
+
+#[test]
+fn recovery_leaves_stopped_and_young_agents_alone() {
+    refuses_recovery(|fake| fake.change(40, |p| p.info.stopped = true));
+    refuses_recovery(|fake| fake.change(40, |p| p.born = fake.elapsed.get()));
+}
+
+#[test]
+fn switching_discards_a_pending_sample_even_if_the_helper_hides_again() {
+    let fake = Fake::new(true);
+    let mut keeper = keeper(&fake);
+    let (send, answer) = mpsc::channel();
+    let probe = Probe {
+        started: std::time::SystemTime::now(),
+        answer,
+    };
+    let pending = probe.poll(&keeper, &fake.stop).unwrap();
+    fake.hidden.set(false);
+    keeper.look();
+    assert!(pending.poll(&keeper, &fake.stop).is_none());
+    fake.hidden.set(true);
+    keeper.look();
+    assert!(send.send(Check::Quiet).is_err());
+    assert!(fake.signals().is_empty());
+}
