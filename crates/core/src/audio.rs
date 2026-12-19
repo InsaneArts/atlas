@@ -105,6 +105,7 @@ fn alternating(stream: &str, audio: i32, agents: [Agent; 2]) -> Check {
     let [(_, a), (_, b)] = agents;
     let mut last = None;
     let mut count = 0;
+    let mut repeats = 0;
     let mut first = None;
     let mut span = 0.0;
     let prefix = format!(" coreaudiod[{audio}:");
@@ -112,18 +113,23 @@ fn alternating(stream: &str, audio: i32, agents: [Agent; 2]) -> Check {
         let Some((second, pid)) = caller(line) else {
             return Check::Inconclusive;
         };
-        if ![a.pid, b.pid].contains(&pid) || last == Some(pid) {
+        if ![a.pid, b.pid].contains(&pid) {
             return Check::Quiet;
         }
         // Compact times end in SS.mmm. Allow a minute boundary.
         span = (second - *first.get_or_insert(second)).rem_euclid(60.0);
+        repeats += usize::from(last == Some(pid));
         last = Some(pid);
         count += 1;
     }
-    match (count, span) {
-        (0, _) => Check::Inconclusive,
-        (50.., 1.0..=4.0) => Check::Competing(agents),
-        _ => Check::Quiet,
+    // The live stream can drop individual events. Require at least 90%
+    // of transitions to alternate, even when both agents are busy.
+    if count == 0 {
+        Check::Inconclusive
+    } else if count >= 50 && (1.0..=4.0).contains(&span) && repeats * 10 < count {
+        Check::Competing(agents)
+    } else {
+        Check::Quiet
     }
 }
 

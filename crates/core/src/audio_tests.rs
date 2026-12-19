@@ -24,7 +24,12 @@ fn only_sustained_alternation_between_two_live_accounts_counts() {
     let stream = burst.clone() + &burst.replace("57:59", "58:01");
     let a = busy();
     assert!(matches!(classify(&a, &a, &stream), Check::Competing(_)));
+    let noisy = line(20) + &stream;
+    assert!(matches!(classify(&a, &a, &noisy), Check::Competing(_)));
+    let malformed = stream.clone() + " Df coreaudiod[10:abc] incomplete";
+    assert_eq!(classify(&a, &a, &malformed), Check::Inconclusive);
     for ordinary in [
+        line(20).repeat(10) + &stream,
         pair,
         burst.repeat(2),
         line(20).repeat(70),
