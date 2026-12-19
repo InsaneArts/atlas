@@ -7,6 +7,7 @@ use atlas_client::{
     host_session::{Asker, Recovery},
     idle_time::{IdleTime, Look},
 };
+use atlas_core::audio::{self, Check};
 use atlas_core::desktop::Kind;
 use atlas_core::host::{HostSession, Key};
 use serde_json::{Value, json};
@@ -51,13 +52,66 @@ pub(crate) struct Observed {
 pub(super) async fn report(client: &Client, verbose: bool) -> Value {
     let Observed {
         mut report,
-        mut first_steps,
+        first_steps,
         shell_blocked,
         restarts,
     } = match client.desktop().kind() {
         Kind::User(login) => crate::user::doctor::user_report(client, login).await,
     };
 
+    first_checks(client, &mut report, shell_blocked, first_steps);
+
+    let controller = client.controller.clone();
+    let causes = pending_result(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            tokio::task::spawn_blocking(move || {
+                controller.pending_causes_within(std::time::Duration::from_millis(50))
+            }),
+        )
+        .await
+        .ok(),
+    );
+    let session = client.host_session.as_ref().map(HostSession::key);
+    let asking = asker(client.actor, session, ui::interactive());
+    audio_report(&mut report, asking, verbose).await;
+    recorder_report(&mut report, asking);
+    restarting_report(&mut report, restarts.as_deref(), asking, verbose);
+    let named = answer_within(LOOK_LIMIT, Named::Unknown, Named::now).await;
+    named_report(&mut report, &named, asking);
+    let idle_time = answer_within(IDLE_LOOK_LIMIT, IdleTime::Unknown, || {
+        IdleTime::now(Look::Only)
+    })
+    .await;
+    idle_time_report(&mut report, &idle_time, asking);
+    pending_report(&mut report, causes, asking);
+    if verbose || ui::human() {
+        match client.desktop().kind() {
+            Kind::User(login) => crate::user::doctor::user_files(login, &mut report).await,
+        }
+        add_accounts(&mut report, asking);
+        report
+    } else {
+        atlas_client::capability::summary(report)
+    }
+}
+
+fn add_accounts(report: &mut Value, asking: Asker<'_>) {
+    // Account names are the person's: only when the person asks, in
+    // text on a terminal, never in output an agent could read.
+    if shows_accounts(asking, ui::human(), std::io::stdout().is_terminal())
+        && let atlas_client::sign_ins::Listed::Accounts(accounts) = atlas_client::sign_ins::listed()
+    {
+        report["accounts"] = json!(accounts.iter().map(|entry| &entry.name).collect::<Vec<_>>());
+    }
+}
+
+fn first_checks(
+    client: &Client,
+    report: &mut Value,
+    shell_blocked: bool,
+    mut first_steps: Vec<String>,
+) {
     // Every command keeps a lock and screenshots in the person's Library;
     // a shell that may not write there cannot use the helper. (A shell
     // that could not even connect has been told so already.)
@@ -73,46 +127,30 @@ pub(super) async fn report(client: &Client, verbose: bool) -> Value {
             }
         }
     }
+}
 
-    let controller = client.controller.clone();
-    let causes = pending_result(
-        tokio::time::timeout(
-            std::time::Duration::from_millis(250),
-            tokio::task::spawn_blocking(move || {
-                controller.pending_causes_within(std::time::Duration::from_millis(50))
-            }),
-        )
-        .await
-        .ok(),
-    );
-    let session = client.host_session.as_ref().map(HostSession::key);
-    let asking = asker(client.actor, session, ui::interactive());
-    recorder_report(&mut report, asking);
-    restarting_report(&mut report, restarts.as_deref(), asking, verbose);
-    let named = answer_within(LOOK_LIMIT, Named::Unknown, Named::now).await;
-    named_report(&mut report, &named, asking);
-    let idle_time = answer_within(IDLE_LOOK_LIMIT, IdleTime::Unknown, || {
-        IdleTime::now(Look::Only)
-    })
+async fn audio_report(report: &mut Value, asking: Asker<'_>, verbose: bool) {
+    if !verbose && asking != Asker::Person {
+        return;
+    }
+    let check = answer_within(
+        std::time::Duration::from_secs(7),
+        Check::Inconclusive,
+        audio::check,
+    )
     .await;
-    idle_time_report(&mut report, &idle_time, asking);
-    pending_report(&mut report, causes, asking);
-    if verbose || ui::human() {
-        match client.desktop().kind() {
-            Kind::User(login) => crate::user::doctor::user_files(login, &mut report).await,
-        }
-        // Account names are the person's: only when the person asks, in
-        // text on a terminal, never in output an agent could read.
-        if shows_accounts(asking, ui::human(), std::io::stdout().is_terminal())
-            && let atlas_client::sign_ins::Listed::Accounts(accounts) =
-                atlas_client::sign_ins::listed()
-        {
-            report["accounts"] =
-                json!(accounts.iter().map(|entry| &entry.name).collect::<Vec<_>>());
-        }
-        report
-    } else {
-        atlas_client::capability::summary(report)
+    add_audio(report, asking, verbose, &check);
+}
+
+fn add_audio(report: &mut Value, asking: Asker<'_>, verbose: bool, check: &Check) {
+    if verbose {
+        report["coreAudio"] = json!(check.summary());
+    }
+    if asking == Asker::Person
+        && matches!(check, Check::Competing(_))
+        && let Some(warnings) = report["warnings"].as_array_mut()
+    {
+        warnings.push(json!(check.summary()));
     }
 }
 

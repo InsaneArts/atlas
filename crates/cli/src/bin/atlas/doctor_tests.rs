@@ -2,6 +2,25 @@ use super::*;
 use atlas_control::Cause;
 use atlas_core::host::Host;
 
+#[test]
+fn audio_warns_only_people_and_preserves_readiness_and_omits_ids() {
+    use atlas_core::process::Instance;
+    let check = Check::Competing([
+        (501, Instance::new(20, [1, 0])),
+        (502, Instance::new(30, [2, 0])),
+    ]);
+    let ready = json!({"ready":true,"warnings":[]});
+    let mut report = ready.clone();
+    add_audio(&mut report, Asker::Agent(None), false, &check);
+    add_audio(&mut report, Asker::Person, false, &Check::Inconclusive);
+    assert_eq!(report, ready);
+    add_audio(&mut report, Asker::Person, true, &check);
+    assert_eq!(
+        report,
+        json!({"ready":true,"warnings":[check.summary()],"coreAudio":check.summary()})
+    );
+}
+
 fn cause(session: &Key) -> Cause {
     Cause {
         generation: atlas_core::files::token(),
