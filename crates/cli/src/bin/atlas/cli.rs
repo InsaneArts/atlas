@@ -552,6 +552,9 @@ pub(super) struct Doctor {
     /// Show how long the last login of the past two hours took, step by step.
     #[arg(long, conflicts_with = "verbose")]
     pub(super) login_timing: bool,
+    /// Check Core Audio alone, even without an Atlas helper.
+    #[arg(long, conflicts_with_all = ["verbose", "login_timing"])]
+    pub(super) audio: bool,
 }
 
 #[derive(clap::Args)]

@@ -40,6 +40,9 @@ Options:
       --login-timing
           Show how long the last login of the past two hours took, step by step
 
+      --audio
+          Check Core Audio alone, even without an Atlas helper
+
   -h, --help
           Print help
 
@@ -57,6 +60,7 @@ Examples:
   atlas doctor
   atlas doctor --verbose
   atlas doctor --login-timing
+  atlas doctor --audio
 ```
 
 ## atlas agents

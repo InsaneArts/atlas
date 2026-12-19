@@ -50,6 +50,11 @@ fn main() -> ExitCode {
     };
 
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    if let Some(Command::Doctor(cli::Doctor { audio: true, .. })) = &cli.command {
+        show_audio(output_format(cli.json));
+        return ExitCode::SUCCESS;
+    }
+
     let config = configuration(cli.command.as_ref(), cli.config.take());
 
     // `atlas` alone shows what it can do; opened as an app (Finder,
@@ -67,8 +72,27 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     };
 
-    let policy = Policy::of(&command);
+    start(config, cli, command)
+}
 
+fn show_audio(format: Format) {
+    let summary = atlas_core::audio::check().summary();
+    match format {
+        Format::Json => output::print(&format!("{}\n", json!({"ok":true,"coreAudio":summary}))),
+        Format::Human => output::print(&format!("{summary}\n")),
+    }
+}
+
+fn output_format(json: bool) -> Format {
+    ui::detect(
+        json,
+        std::env::var("ATLAS_JSON").ok().as_deref(),
+        std::io::stdout().is_terminal(),
+    )
+}
+
+/// Local checks and service processes run before any controller or async runtime.
+fn start(config: PathBuf, cli: Cli, command: Command) -> ExitCode {
     // A proof worker reads only its private, parent-owned standard input. It
     // needs no client, controller claim, signal task or activity attribution.
     if matches!(command, Command::SessionProofServe) {
@@ -81,18 +105,10 @@ fn main() -> ExitCode {
         };
     }
 
+    let policy = Policy::of(&command);
     // Commands run by Atlas itself always answer in JSON, and their
     // failures carry no step for an agent: another Atlas process reads them.
-    let machine = policy.machine_only();
-    let format = if machine {
-        Format::Json
-    } else {
-        ui::detect(
-            cli.json,
-            std::env::var("ATLAS_JSON").ok().as_deref(),
-            std::io::stdout().is_terminal(),
-        )
-    };
+    let format = output_format(cli.json || policy.machine_only());
 
     ui::set(format);
 
@@ -107,6 +123,17 @@ fn main() -> ExitCode {
         std::time::Duration::ZERO
     };
 
+    launch(config, command, policy, wait, cli.allow_disrupt, format)
+}
+
+fn launch(
+    config: PathBuf,
+    command: Command,
+    policy: Policy,
+    wait: std::time::Duration,
+    allow_disrupt: bool,
+    format: Format,
+) -> ExitCode {
     // A background job's first process becomes the job itself, before
     // anything else of Atlas starts in it.
     if let Command::JobLaunch {
@@ -134,7 +161,7 @@ fn main() -> ExitCode {
         };
     }
 
-    run(config, command, policy, wait, cli.allow_disrupt, format)
+    run(config, command, policy, wait, allow_disrupt, format)
 }
 
 /// Keep runtime, interrupt ownership and result reporting alive for one command.

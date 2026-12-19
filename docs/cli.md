@@ -22,6 +22,8 @@ atlas environment rollback --help
 | `agents`  | Show or change [agent connections](agents.md).                                                                                                                                                                                 |
 | `menubar` | Start the menu bar panel. `--login on`, `--login off` and `--login status` manage Open at Login.                                                                                                                               |
 
+Run `atlas doctor --audio` to check Core Audio alone, even without setting up Atlas. It reads local process and log data, reports only the result and never pauses or restarts audio services. Use `atlas doctor --audio --json` for the same result in `coreAudio`.
+
 When two accounts have Bluetooth audio agents and `coreaudiod` uses at least 20% of a core, an interactive `atlas doctor` samples live connections for three seconds. It warns if the same two agents keep alternating while CPU stays high. This does not affect readiness or change audio settings. `--json` with `--verbose` includes the result in `coreAudio`. Missing log access or a process restart can leave the check inconclusive.
 
 `atlas agents status` reports connections, and `atlas agents status --brief` gives a short session summary. `install` and `remove` accept host selectors. `project DIR` adds project instructions; `forget DIR` removes Atlas's sections. See the [connection guide](agents.md) for the selectors and refresh steps.

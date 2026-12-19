@@ -602,3 +602,21 @@ fn mcp_ends_on_a_signal_while_its_host_still_holds_the_pipe_open() {
     assert!(status.success());
     drop(input);
 }
+
+#[test]
+fn audio_alone_needs_no_setup_or_valid_config() {
+    let fixture = Fixture::new();
+    let config = fixture.config("broken.toml");
+    let args = ["doctor", "--audio"];
+    let output = fixture.run(&config, &args, Some("1"));
+    assert!(output.status.success());
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(result["coreAudio"].is_string());
+    let human = fixture.run(&fixture.config("missing.toml"), &args, Some("0"));
+    assert!(human.status.success());
+    assert!(String::from_utf8_lossy(&human.stdout).contains("Core Audio"));
+    for other in ["--verbose", "--login-timing"] {
+        let invalid = fixture.run(&config, &["doctor", "--audio", other], None);
+        assert_eq!(invalid.status.code(), Some(2));
+    }
+}

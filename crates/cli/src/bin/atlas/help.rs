@@ -24,6 +24,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
                     "atlas doctor",
                     "atlas doctor --verbose",
                     "atlas doctor --login-timing",
+                    "atlas doctor --audio",
                 ],
             ),
             (
