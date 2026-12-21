@@ -512,14 +512,26 @@ pub const JOB_RUNNING: &str =
 /// Returns `busy`, held by an agent with `running` `job`, while a job may
 /// still run, and `job` when the helper's list can't be read.
 pub async fn require_none(client: &Client) -> Result<()> {
-    let jobs = shown_all(client).await.map_err(|cause| {
+    require_idle(client, shown_all(client).await, None)
+}
+
+/// An exclusive run needs a complete inventory from the verified account.
+pub(crate) async fn require_quiet(client: &Client, uid: u32) -> Result<()> {
+    require_idle(client, complete_inventory(client).await, Some(uid))
+}
+
+fn require_idle(client: &Client, inventory: Result<Vec<Shown>>, uid: Option<u32>) -> Result<()> {
+    let jobs = inventory.map_err(|cause| {
         Error::new(
             Code::Job,
             "Atlas couldn't read the helper's background jobs. Try again.",
         )
         .with_source(cause)
     })?;
-    if jobs.iter().any(|job| may_run(job, &client.desktop())) {
+    if jobs.iter().any(|job| {
+        uid.is_some_and(|uid| !job.job().is_some_and(|view| view.ended_in(uid)))
+            || may_run(job, &client.desktop())
+    }) {
         return Err(Error::new(Code::Busy, JOB_RUNNING)
             .held_by(atlas_core::error::Holder::Agent)
             .with("running", json!("job")));
@@ -864,16 +876,38 @@ pub(crate) async fn of_session(
 
 /// Every job as the helper shows it now, or why it cannot say.
 pub(crate) async fn shown_all(client: &Client) -> Result<Vec<Shown>> {
+    shown_from(&job_inventory(client).await?)
+}
+
+async fn job_inventory(client: &Client) -> Result<Value> {
     let daemon = Transport {
         timeout: Duration::from_secs(10),
         ..client.transport.clone()
     };
-    let reply = daemon
-        .call(&json!({"op": "job", "action": "show"}))
+    daemon
+        .call(&json!({"op":"job","action":"show"}))
         .await
-        .map_err(Error::certain)?;
+        .map_err(Error::certain)
+}
 
-    shown_from(&reply)
+/// Older job replies can omit the survivor list. Such an omission
+/// cannot demonstrate idleness even when the compatibility decoder accepts it.
+async fn complete_inventory(client: &Client) -> Result<Vec<Shown>> {
+    complete_from(&job_inventory(client).await?)
+}
+
+fn complete_from(reply: &Value) -> Result<Vec<Shown>> {
+    let jobs = shown_from(reply)?;
+    if reply["jobs"].as_array().is_none_or(|rows| {
+        rows.iter()
+            .any(|row| row["state"] == "ended" && !row["left"].is_array())
+    }) {
+        return Err(Error::new(
+            Code::Protocol,
+            "The helper's background job inventory is incomplete",
+        ));
+    }
+    Ok(jobs)
 }
 
 fn shown_from(reply: &Value) -> Result<Vec<Shown>> {

@@ -84,9 +84,6 @@ struct State {
     unresolved: usize,
     /// Whether the last count could account for every record.
     complete: bool,
-    /// The jobs the records named when they were last counted, read again
-    /// by their IDs when a scan leaves them out.
-    known: HashSet<JobId>,
     /// Whether one is stopping, so it is looked at more often.
     stopping: bool,
     pruned: Option<Instant>,
@@ -108,20 +105,27 @@ impl State {
     /// and whether the scan could account for every record. Every job
     /// found is still checked by its record and a fresh look before
     /// anything is done to it.
-    fn inventory(&self) -> Scan {
+    fn inventory(&mut self) -> Scan {
         let mut scan = self.store.scan();
         let listed: HashSet<&JobId> = scan.found.iter().map(Found::id).collect();
         let omitted: HashSet<&JobId> = self
+            .store
             .known
             .iter()
             .chain(self.children.keys())
+            .chain(self.presession.keys())
+            .chain(self.launching.iter())
             .filter(|id| !listed.contains(id))
             .collect();
-        let reread: Vec<Found> = omitted
-            .into_iter()
-            .filter_map(|id| self.store.read(id))
-            .collect();
-        scan.found.extend(reread);
+        for id in omitted {
+            match self.store.read(id) {
+                Some(record) => scan.found.push(record),
+                None => scan.complete = false,
+            }
+        }
+        self.store
+            .known
+            .extend(scan.found.iter().map(|found| found.id().clone()));
         scan
     }
 }
@@ -200,7 +204,6 @@ impl Jobs {
                 running: 0,
                 unresolved: 0,
                 complete: false,
-                known: HashSet::new(),
                 stopping: false,
                 pruned: None,
                 launching: HashSet::new(),
@@ -478,7 +481,7 @@ impl Jobs {
                 None => return unknown(id),
             },
             None => {
-                let scan = state.store.scan();
+                let scan = state.inventory();
                 if !scan.complete {
                     return JobFailure::new(JobRefusal::Unobserved, INCOMPLETE).into_value();
                 }
@@ -497,6 +500,24 @@ impl Jobs {
                     self.look(&mut state, &mut record, processes.as_deref(), None, now);
                     views.push(Shown::Job(Box::new(record.view())));
                 }
+            }
+        }
+        if id.is_none() {
+            // A missing or stale record cannot turn a supervised child
+            // into an empty job inventory.
+            let active: HashSet<_> = views
+                .iter()
+                .filter(|view| view.state() != Some(JobState::Ended))
+                .filter_map(Shown::id)
+                .collect();
+            if state
+                .children
+                .keys()
+                .chain(state.presession.keys())
+                .chain(state.launching.iter())
+                .any(|id| !active.contains(id))
+            {
+                return JobFailure::new(JobRefusal::Unobserved, INCOMPLETE).into_value();
             }
         }
         views.sort_by_key(Shown::started_at);

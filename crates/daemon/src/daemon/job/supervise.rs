@@ -72,14 +72,16 @@ impl Jobs {
             }
         }
         self.count(&mut state);
-        if (state.known.len() > RECORDS_MAX
+        if state.store.known.len() > RECORDS_MAX
             || state
                 .pruned
-                .is_none_or(|pruned| pruned.elapsed() >= PRUNE_EVERY))
-            && state.store.prune(now)
+                .is_none_or(|pruned| pruned.elapsed() >= PRUNE_EVERY)
         {
-            state.pruned = Some(Instant::now());
-            self.count(&mut state);
+            let scan = state.inventory();
+            if state.store.prune_scanned(now, scan) {
+                state.pruned = Some(Instant::now());
+                self.count(&mut state);
+            }
         }
         Ok(())
     }
@@ -129,17 +131,9 @@ impl Jobs {
 
     /// Count again, from the records, the jobs that may still run and
     /// whether one is stopping, and whether the records could all be read.
-    /// The jobs found are known from then on; one a scan that could not
-    /// account for every record left out stays known.
     pub(super) fn count(&self, state: &mut State) {
         let (mut running, mut stopping, mut unresolved) = (0, false, 0);
         let scan = state.inventory();
-        let found = scan.found.iter().map(|read| read.id().clone());
-        if scan.complete {
-            state.known = found.collect();
-        } else {
-            state.known.extend(found);
-        }
         for read in scan.found {
             match read {
                 // A job still launching is counted as launching.

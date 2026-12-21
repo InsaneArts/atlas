@@ -1087,6 +1087,25 @@ fn ended(left: Value) -> Value {
     view
 }
 
+#[test]
+fn an_exclusive_command_refuses_a_survivor_count_that_disagrees_with_the_job_list() {
+    let mut row = ended(json!([{"pid": 4313, "pgid":4312, "name":"sleep"}]));
+    row["pgid"] = json!(4312);
+    row["remaining"] = json!(1);
+    assert!(viewed(&row).ended_in(60001));
+    row["remaining"] = json!(2);
+    assert!(!viewed(&row).ended_in(60001));
+}
+
+#[test]
+fn an_exclusive_command_needs_an_explicit_list_of_survivors_even_for_an_ended_job() {
+    let mut reply = json!({"ok": true, "op":"job", "action": "show", "jobs": [ended(json!([]))]});
+    assert_eq!(complete_from(&reply).unwrap().len(), 1);
+    reply["jobs"][0].as_object_mut().unwrap().remove("left");
+    assert!(shown_from(&reply).is_ok());
+    assert_eq!(complete_from(&reply).unwrap_err().code, Code::Protocol);
+}
+
 #[tokio::test]
 async fn a_sign_in_goes_ahead_when_every_job_ended_clean() {
     sign_in_admits(vec![]).await.unwrap();

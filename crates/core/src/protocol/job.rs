@@ -268,6 +268,33 @@ pub struct JobView {
 }
 
 impl JobView {
+    /// Whether the caller can account for this ended job in the chosen login.
+    /// The caller must still check its listed processes and groups for liveness.
+    pub fn ended_in(&self, uid: u32) -> bool {
+        use crate::process::user_pid as valid;
+        let leader = match (self.pid, self.start, self.pgid) {
+            (Some(pid), Some(start), Some(group)) => {
+                valid(pid)
+                    && pid == group
+                    && start[0] > 0
+                    && start[1] < 1_000_000
+                    && !self.boot.is_empty()
+            }
+            _ => false,
+        };
+        self.uid == uid
+            && self.state == JobState::Ended
+            && leader
+            && self.ended().is_some_and(|end| {
+                (end.how != How::LeaderGone || !end.left.is_empty())
+                    && end.remaining.is_none_or(|n| n == end.left.len())
+                    && end
+                        .left
+                        .iter()
+                        .all(|p| valid(p.pid) && p.pgid.is_some_and(valid))
+            })
+    }
+
     /// What the job is, when it has a process: what a stop is checked
     /// against.
     pub fn expected(&self) -> Option<Expected> {

@@ -1,5 +1,7 @@
 //! Which pending changes are commands agents started with `run`, kept
-//! beside the marker as `["<generation>", …]`. It is read only against the
+//! beside the marker as `["<generation>", …]`. An exclusive command carries
+//! an `exclusive:` prefix. Older clients cannot match that mark to a pending
+//! token and conservatively refuse to act. It is read only against the
 //! marker and the claims: an entry the marker no longer has means nothing,
 //! and one whose claim no live process holds is an outcome nothing will
 //! settle, like any other. A list that is missing, unreadable, malformed or
@@ -9,12 +11,28 @@ use atlas_core::error::Result;
 pub(super) use by_generation::read;
 use std::path::Path;
 
+const EXCLUSIVE: &str = "exclusive:";
+
+pub(super) fn reserved(mark: &str) -> Option<&str> {
+    mark.strip_prefix(EXCLUSIVE)
+}
+
+pub(super) fn generation(mark: &str) -> &str {
+    reserved(mark).unwrap_or(mark)
+}
+
 /// Mark `generation` as a command, keeping only the marks of generations
 /// still `pending`.
-pub(super) fn mark(path: &Path, generation: &str, pending: &[String]) -> Result<()> {
+pub(super) fn mark(path: &Path, token: &str, pending: &[String], exclusive: bool) -> Result<()> {
     let mut commands: Vec<String> = read(path);
-    commands.retain(|kept| kept != generation && pending.contains(kept));
-    commands.push(generation.to_owned());
+    commands.retain(|kept| {
+        generation(kept) != token && pending.iter().any(|entry| entry == generation(kept))
+    });
+    commands.push(if exclusive {
+        format!("{EXCLUSIVE}{token}")
+    } else {
+        token.to_owned()
+    });
     write(path, &commands)
 }
 
@@ -25,7 +43,7 @@ pub(super) fn keep(path: &Path, pending: &[String]) -> Result<()> {
         path,
         |path| {
             let mut commands: Vec<String> = read(path);
-            commands.retain(|kept| pending.contains(kept));
+            commands.retain(|kept| pending.iter().any(|entry| entry == generation(kept)));
             (!commands.is_empty()).then_some(commands)
         },
         |path, commands: &Vec<String>| write(path, commands),

@@ -186,6 +186,10 @@ pub struct Daemon {
     /// The background jobs it supervises; none when their folder could not
     /// be opened, and then it offers none.
     jobs: Option<Arc<Jobs>>,
+    stop_marker: Option<PathBuf>,
+    /// A Stop is an event too. A quick Resume cannot undo it for a
+    /// command already under way, even if the input service was down.
+    person_stop: watch::Sender<()>,
     /// Foreground commands outlive a cancelled socket handler until their
     /// process group and observed event writer have finished.
     runs: Mutex<JoinSet<Result<()>>>,
@@ -236,6 +240,8 @@ impl Daemon {
             restarting: Notify::new(),
             stopping: watch::Sender::new(false),
             jobs: None,
+            stop_marker: None,
+            person_stop: watch::channel(()).0,
             runs: Mutex::new(JoinSet::new()),
             commands_closed: AtomicBool::new(false),
             collect_runs: Notify::new(),
@@ -279,8 +285,9 @@ impl Daemon {
         // overlaps the input service's input, told beside its socket.
         let mut recorder = Recorder::new(recorder::System::real(), Some(uid));
         if let Some(home) = std::env::var_os("HOME") {
-            let input =
-                crate::helper_paths::HelperPaths::new(uid, PathBuf::from(home)).input_socket();
+            let paths = crate::helper_paths::HelperPaths::new(uid, PathBuf::from(home));
+            daemon.stop_marker = Some(paths.stop_marker());
+            let input = paths.input_socket();
             recorder = recorder.beside_input(atlas_native::native::activity::beside(&input));
         }
         // A recorder grown under an earlier version is restarted once, early;
@@ -320,12 +327,11 @@ impl Daemon {
     }
 
     /// Start supervising the jobs, when there are any.
-    fn supervision(&self, uid: u32) -> Option<JoinHandle<Result<()>>> {
+    fn supervision(&self) -> Option<JoinHandle<Result<()>>> {
         // The person's Stop is seen through the input service's saved marker,
         // where the helper's layout puts it: the configuration's input socket
         // comes from the same layout.
-        let home = std::env::var_os("HOME")?;
-        let marker = crate::helper_paths::HelperPaths::new(uid, PathBuf::from(home)).stop_marker();
+        let marker = self.stop_marker.clone()?;
         Some(tokio::spawn(job::supervise(
             self.jobs.clone()?,
             marker,
@@ -461,7 +467,7 @@ pub(crate) async fn serve(uid: u32, controller_uid: u32, socket: PathBuf) -> Res
     // that is gone must not leave it paused.
     let _keeping = daemon.agent.start();
     let mut serving = Serving {
-        supervision: daemon.supervision(uid),
+        supervision: daemon.supervision(),
         daemon: daemon.clone(),
         helper: uid,
         controller: controller_uid,
@@ -754,6 +760,7 @@ pub(crate) async fn handle(
     controller: bool,
     phase: watch::Sender<ConnectionPhase>,
 ) -> Result<()> {
+    let person_stop = daemon.person_stop.subscribe();
     let peer = stream.peer_cred()?;
     // Capture the connection owner's start before reading a request, so a
     // passed socket or a reused PID cannot acquire another caller's ancestry.
@@ -840,9 +847,19 @@ pub(crate) async fn handle(
             )
             .await
         }
-        Request::Run { argv, timeout, .. } => {
+        Request::Run {
+            argv,
+            timeout,
+            exclusive,
+            ..
+        } => {
             let connection = (reader, writer, remembering);
-            return serve_run(daemon, argv, timeout, policy, connection, phase).await;
+            let command = Command {
+                argv,
+                timeout,
+                stop: exclusive.then_some(person_stop),
+            };
+            return serve_run(daemon, command, policy, connection, phase).await;
         }
         Request::Restart => {
             return acknowledge(&mut writer, "restart", remembering, || {
@@ -855,13 +872,23 @@ pub(crate) async fn handle(
             return acknowledge(&mut writer, "logout", remembering, force_log_out).await;
         }
         Request::Logout { force: false } => ask_to_log_out().await,
-        Request::Job(request) => match &daemon.jobs {
-            Some(jobs) => jobs.serve(request).await,
-            None => failure(
-                Code::Daemon,
-                "This helper daemon cannot keep background jobs; run atlas restart",
-            ),
-        },
+        Request::Job(request) => {
+            if matches!(
+                request,
+                protocol::JobRequest::StopAll {
+                    reason: protocol::StopReason::Person
+                }
+            ) {
+                daemon.person_stop.send_replace(());
+            }
+            match &daemon.jobs {
+                Some(jobs) => jobs.serve(request).await,
+                None => failure(
+                    Code::Daemon,
+                    "This helper daemon cannot keep background jobs; run atlas restart",
+                ),
+            }
+        }
         Request::Read(request) => return serve_read(&daemon, request, policy, writer).await,
         // Setting it waits briefly for the mute to follow; reading it only
         // says what the mute last reported.
@@ -1007,12 +1034,38 @@ async fn serve_windows(daemon: Arc<Daemon>, dock: bool, policy: Policy) -> Value
     .unwrap_or_else(|_| failure(Code::Windows, "The helper window list is unavailable"))
 }
 
+struct Command {
+    argv: Vec<String>,
+    timeout: Duration,
+    stop: Option<watch::Receiver<()>>,
+}
+
+// The same saved Stop that governs background jobs also applies when
+// the exclusive caller has been suspended and cannot watch it itself.
+fn agents_stopped(marker: Option<&Path>) -> bool {
+    !marker.is_some_and(|path| matches!(path.try_exists(), Ok(false)))
+}
+
+async fn wait_for_stop(stop: Option<watch::Receiver<()>>, marker: Option<&Path>) {
+    let Some(mut stop) = stop else {
+        return std::future::pending().await;
+    };
+    loop {
+        tokio::select! {
+            _=stop.changed()=>return,
+            ()=tokio::time::sleep(Duration::from_millis(250))=>{}
+        }
+        if agents_stopped(marker) {
+            return;
+        }
+    }
+}
+
 /// Register a streamed command before permitting execution, retaining its writer
 /// and child cleanup independently of the socket handler's lifetime.
 async fn serve_run(
     daemon: Arc<Daemon>,
-    argv: Vec<String>,
-    timeout: Duration,
+    command: Command,
     policy: Policy,
     connection: (OwnedReadHalf, OwnedWriteHalf, Option<Remembering>),
     phase: watch::Sender<ConnectionPhase>,
@@ -1041,8 +1094,7 @@ async fn serve_run(
         let (mut reader, writer, remembering) = connection;
         let result = run_registered(
             &runner,
-            &argv,
-            timeout,
+            command,
             policy,
             (&mut reader, writer, remembering),
             &phase,
@@ -1072,8 +1124,7 @@ async fn serve_run(
 /// reply is written.
 async fn run_registered(
     daemon: &Daemon,
-    argv: &[String],
-    timeout: Duration,
+    command: Command,
     policy: Policy,
     (reader, mut writer, remembering): (&mut OwnedReadHalf, OwnedWriteHalf, Option<Remembering>),
     phase: &watch::Sender<ConnectionPhase>,
@@ -1083,6 +1134,14 @@ async fn run_registered(
         phase.send_replace(ConnectionPhase::Refusal);
         remember(remembering, &refusal);
         return write(&mut writer, &refusal).await;
+    }
+    if command.stop.as_ref().is_some_and(|stop| {
+        stop.has_changed().unwrap_or(true) || agents_stopped(daemon.stop_marker.as_deref())
+    }) {
+        phase.send_replace(ConnectionPhase::Refusal);
+        let reply = failure(Code::Stopped, "Atlas cannot confirm that agents may run");
+        remember(remembering, &reply);
+        return write(&mut writer, &reply).await;
     }
     // Events reach the client through their own writer, so a slow
     // client never stalls supervision of the command.
@@ -1097,9 +1156,10 @@ async fn run_registered(
             () = handler.closed() => run::Cancel::Left,
             () = daemon.stopped() => run::Cancel::Stopping,
             () = daemon.on_screen() => run::Cancel::OnConsole,
+            () = wait_for_stop(command.stop,daemon.stop_marker.as_deref()) => run::Cancel::Person,
         }
     };
-    let reply = run::run(argv, timeout, events, cancel).await;
+    let reply = run::run(&command.argv, command.timeout, events, cancel).await;
     remember(remembering, &reply);
     let delivered = tokio::select! {
         delivered = &mut delivery => delivered,

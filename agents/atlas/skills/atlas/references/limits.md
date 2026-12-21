@@ -206,7 +206,7 @@ output, so its end may be missing. `pid` is the command's process.
 A command is stopped after 20 seconds; `--timeout SECONDS` allows up to 600.
 If the helper stops while it runs, it fails with the code `restart`; if the
 helper comes on screen, the command is stopped with `on-console`. Both are
-uncertain. Other agents can act while it runs; recovery, restart and updates
+uncertain. By default other agents can act while it runs. Recovery, restart and updates
 answer `busy` until it ends. At most 8 commands agents started run at once;
 one more answers `busy` until one ends. A command must end within its
 `--timeout`; for a server or worker that must keep running, use a background
@@ -214,6 +214,12 @@ job (below), never `nohup … &`, which Atlas cannot find or stop. Atlas ends a
 command it started when the person stops agents, when the helper comes on
 screen and at its timeout. Keep `--timeout`, plus any wait, under your shell
 tool's time limit (see Time limits).
+
+For focus-sensitive work, use `atlas run --exclusive --timeout 600 -- ./run-ui-tests.sh`.
+The usual wait limit applies. An active command, job or surviving process group
+can prevent the test from starting. Until it ends, other agents can read the
+desktop but must wait to act. Take Control and Stop remain available to the person.
+Apps can still change focus. A lost reply can still require recovery.
 
 Never send keys or clicks from inside `run` (`osascript` with System Events,
 `cliclick` and the like): use Atlas's own commands, which check where input
@@ -225,7 +231,8 @@ agents see, so pass `--app` to keyboard commands.
 A command that changes the helper waits its turn while another Atlas command,
 usually another agent's, is changing it: up to 30 seconds, or `--wait SECONDS`
 (0 to 600; `ATLAS_WAIT` sets it for every command; 0 answers `busy` at once).
-Waiting commands go in the order they began. It never waits for the person:
+This includes waiting behind an exclusive command. Waiting commands go
+in the order they began. Atlas never waits for the person:
 with `holder: person`, or after a Stop, the answer comes at once. Nor does it
 wait for a slot among running commands: `busy` with `running: "command"` and
 no `waited` comes at once, and a longer `--wait` does not change that.

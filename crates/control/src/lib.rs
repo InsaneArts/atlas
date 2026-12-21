@@ -4,7 +4,8 @@
 //! the short-lived [`Lease`] a viewer holds while a person has control.
 //! A command an agent starts with `run` lets go of the lock once it is sent
 //! and is marked as one, so other agents' actions go on beside it while
-//! recovery still waits for it.
+//! recovery still waits for it. An exclusive command additionally reserves
+//! the turn against other agents, leaving the person free to take control.
 //! Beside the lock and the marker it keeps labels for people and agents:
 //! which host session holds control, which waits, and which claimed each
 //! pending change. Nothing here decides anything by them.
@@ -194,6 +195,9 @@ pub struct Cause {
 pub struct Controller {
     directory: PathBuf,
     lock: PathBuf,
+    /// A viewer taking control skips an agent's reservation. It still needs
+    /// the controller lock, a known outcome and a valid lease.
+    personal: bool,
     marker: PathBuf,
     marker_lock: PathBuf,
     /// Present while the person holds control through a viewer, so whoever
@@ -286,6 +290,7 @@ impl Controller {
         Self {
             directory: directory.to_owned(),
             lock: directory.join(format!("{name}.lock")),
+            personal: false,
             marker: directory.join(format!("{name}.uncertain.json")),
             marker_lock: directory.join(format!("{name}.state.lock")),
             person: directory.join(format!("{name}.person")),
@@ -478,7 +483,7 @@ impl Controller {
         self.settle_unrecorded_runs();
         match purpose {
             Purpose::Recovery => self.require_nothing_running()?,
-            Purpose::Change(beside) => self.require_known_beside(beside)?,
+            Purpose::Change(beside) => self.require_admission(beside, self.personal)?,
         }
         Ok(self.owning(lock))
     }
@@ -515,8 +520,6 @@ impl Controller {
         let lock = open_lock(&self.lock)?;
         self.take(&lock)?;
 
-        // Nobody held it, so a note left by a viewer that ended is stale.
-        let _ = fs::remove_file(&self.person);
         Ok(lock)
     }
 
@@ -692,7 +695,11 @@ impl Controller {
     /// [`Beside::Nothing`], one still running refuses it. The person's note
     /// holds a new lease generation, which a private hold names.
     pub(crate) fn acquire_for_person(&self, beside: Beside) -> Result<Ownership> {
-        let mut ownership = self.acquire_for(Purpose::Change(beside))?;
+        let personal = Self {
+            personal: true,
+            ..self.clone()
+        };
+        let mut ownership = personal.acquire_for(Purpose::Change(beside))?;
         // No earlier lease holds control now: a hold it left is cleared
         // before the new lease could be taken for its holder.
         self.clear_stale_private()?;
@@ -724,11 +731,22 @@ impl Controller {
     /// Refuses an unknown outcome, an unreadable marker, and a running command unless `beside`
     /// lets it through.
     pub fn require_known_beside(&self, beside: Beside) -> Result<()> {
+        // Recheck for a caller already holding control, including a viewer's lease.
+        self.require_admission(beside, true)
+    }
+
+    fn require_admission(&self, beside: Beside, can_join_reserved: bool) -> Result<()> {
         if !self.marker.try_exists()? {
             return Ok(());
         }
 
-        Self::require_unsettled_beside(self.unsettled(), beside)
+        // The earlier reservation probe only schedules waiters. Decide from
+        // the same locked read that accounts for every pending generation.
+        let state = self.unsettled();
+        if !can_join_reserved && matches!(state, Ok(Unsettled::Commands { reserved: true })) {
+            return Err(busy_command(Purpose::Change(Beside::Nothing)));
+        }
+        Self::require_unsettled_beside(state, beside)
     }
 
     /// Apply the acquisition rules to state read under the marker lock. A
@@ -741,8 +759,10 @@ impl Controller {
             )
         };
         match (unsettled, beside) {
-            (Ok(Unsettled::Nothing), _) | (Ok(Unsettled::Commands), Beside::Commands) => Ok(()),
-            (Ok(Unsettled::Commands), Beside::Nothing) => {
+            (Ok(Unsettled::Nothing), _) | (Ok(Unsettled::Commands { .. }), Beside::Commands) => {
+                Ok(())
+            }
+            (Ok(Unsettled::Commands { .. }), Beside::Nothing) => {
                 Err(busy_command(Purpose::Change(Beside::Nothing)))
             }
             (Ok(Unsettled::Unknown), _) => Err(unknown()),

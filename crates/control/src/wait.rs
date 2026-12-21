@@ -125,6 +125,15 @@ impl Controller {
     ) -> Result<bool> {
         let tried = turn.then(|| FileExt::try_lock_exclusive(&lock.0));
         let taken = matches!(tried, Some(Ok(())));
+        if taken {
+            // A viewer that still held control would have kept the lock.
+            let _ = std::fs::remove_file(&self.person);
+        }
+        let reserved = taken && !self.personal && self.reserved();
+        if reserved {
+            // Yield between polls so Take Control remains available.
+            FileExt::unlock(&lock.0)?;
+        }
         let waited = (!self.wait.is_zero()).then(|| now().saturating_duration_since(started));
         if !taken && self.person.exists() {
             return Err(busy_person(waited));
@@ -132,11 +141,14 @@ impl Controller {
         if self.heeds_stop && waited.is_some() && self.stop_noted() {
             return Err(Error::stopped());
         }
-        if taken {
+        if taken && !reserved {
             return Ok(true);
         }
         if self.remaining_at(now()).is_zero() {
             let busy = busy_agent(waited, self.wait);
+            if reserved {
+                return Err(busy.with("running", serde_json::json!("command")));
+            }
             return Err(match tried {
                 Some(Err(cause)) if cause.kind() != ErrorKind::WouldBlock => {
                     busy.with_source(cause)

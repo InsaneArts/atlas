@@ -1381,6 +1381,7 @@ pub(super) fn command() -> Mutation<'static> {
 /// A run of `argv` the helper stops after `millis` milliseconds.
 pub(super) fn run_of(argv: &[&str], millis: u64) -> Mutation<'static> {
     Mutation::Run {
+        exclusive: false,
         argv: argv.iter().map(|&argument| argument.to_owned()).collect(),
         timeout: Duration::from_millis(millis),
         pin: None,
@@ -2404,4 +2405,164 @@ async fn an_allow_after_the_observation_freshness_limit_still_runs_through_a_fre
         looks[1].duration_since(looks[0]) >= Duration::from_secs(8),
         "the first look was past its limit when the person answered"
     );
+}
+
+#[tokio::test]
+async fn an_exclusive_run_is_pinned_and_releases_its_turn_on_every_outcome() {
+    for outcome in [
+        "stopped",
+        "held",
+        "old helper",
+        "job",
+        "incomplete",
+        "completed",
+        "lost",
+        "stop during run",
+    ] {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let mut client = crate::test_support::client(dir.path());
+        client.transport.peer_uid = nix::unistd::getuid().as_raw();
+        client.input_peer_uid = Some(client.transport.peer_uid);
+        let input = UnixListener::bind(&client.config.input_socket).unwrap();
+        let (mut client, helper, _interrupt) = running(dir.path(), client);
+        // The public entry point must heed Stop even without CLI labels.
+        client.doing = None;
+        let other = another(&client, dir.path());
+        let mut caller =
+            Box::pin(client.run_exclusive(vec!["true".into()], Duration::from_secs(10)));
+        if outcome == "stopped" {
+            other.controller.note_stop(true).unwrap();
+            assert_eq!(caller.await.unwrap_err().code, Code::Stopped);
+            continue;
+        }
+        let mut status = verified_status(&[]);
+        status["daemon"]["capabilities"] = json!([
+            atlas_core::protocol::SESSION_PROOF,
+            atlas_core::protocol::SESSION_PIN,
+            atlas_core::protocol::EXCLUSIVE_RUN
+        ]);
+        if outcome == "held" {
+            status["inputService"]["held"] = json!(true);
+        }
+        if outcome == "old helper" {
+            status["daemon"]["capabilities"]
+                .as_array_mut()
+                .unwrap()
+                .pop();
+        }
+        let mut hello = dispatched(&mut caller, &helper, "hello").await;
+        answer(&mut hello, status.clone()).await;
+        let mut native = dispatched(&mut caller, &input, "hello").await;
+        let (mut proof, request) = received(&mut caller, &helper, "session-proof").await;
+        answer(
+            &mut proof,
+            json!({"ok":true,"challenge":request["challenge"],"proof":status["sessionProof"]}),
+        )
+        .await;
+        answer(&mut native, status["inputService"].clone()).await;
+        if matches!(outcome, "held" | "old helper") {
+            let error = caller.await.unwrap_err();
+            assert_eq!(
+                error.code,
+                if outcome == "held" {
+                    Code::Stopped
+                } else {
+                    Code::Daemon
+                }
+            );
+            assert!(other.controller.acquire(false).is_ok());
+            continue;
+        }
+        let (mut inventory, request) = received(&mut caller, &helper, "job").await;
+        assert_eq!(request["action"], "show");
+        assert_eq!(
+            other.controller.acquire_beside_commands().unwrap_err().code,
+            Code::Busy
+        );
+        let jobs = match outcome {
+            "job" => {
+                json!([{"id":"7c2e91a04b3f","state":"starting","uid":7001,"boot":"B","name":"build","startedAt":1,"endsAt":500,"logResets":0}])
+            }
+            "incomplete" => {
+                json!([{"id":"7c2e91a04b3f","state":"ended","uid":7001,"how":"leader-gone","endedAt":2}])
+            }
+            _ => json!([]),
+        };
+        answer(
+            &mut inventory,
+            json!({"ok":true,"op":"job","action":"show","jobs":jobs}),
+        )
+        .await;
+        if matches!(outcome, "job" | "incomplete") {
+            let error = tokio::time::timeout(Duration::from_secs(2), caller)
+                .await
+                .unwrap()
+                .unwrap_err();
+            if outcome == "job" {
+                assert_eq!(error.details["running"], "job");
+            } else {
+                assert_eq!(error.code, Code::Job);
+            }
+            assert!(other.controller.acquire(false).is_ok());
+            assert!(
+                tokio::time::timeout(Duration::from_millis(50), helper.accept())
+                    .await
+                    .is_err()
+            );
+            continue;
+        }
+        let activity =
+            fs::File::create(client.output_dir().unwrap().join(activity_log::LOCK)).unwrap();
+        FileExt::lock_exclusive(&activity).unwrap();
+        let (mut peer, request) = received(&mut caller, &helper, "run").await;
+        assert_eq!(request["exclusive"], true);
+        assert_eq!(
+            request["session"],
+            json!({"securitySessionId":42,"displayId":7})
+        );
+        waits(&mut caller).await;
+        assert_eq!(
+            other.controller.acquire_beside_commands().unwrap_err().code,
+            Code::Busy
+        );
+        assert!(other.controller.acquire_for_person_for_test().is_ok());
+        match outcome {
+            "completed" => {
+                answer(&mut peer, json!({"ok":true,"exitCode":0,"timedOut":false})).await
+            }
+            "lost" => drop(peer),
+            _ => other.controller.note_stop(true).unwrap(),
+        }
+        // The completion row is still blocked. Neither the reservation nor
+        // an unconfirmed result may depend on the activity writer.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                tokio::select! {
+                    result=&mut caller=>panic!("completed before recording: {result:?}"),
+                    ()=tokio::time::sleep(Duration::from_millis(10))=>{}
+                }
+                match other.controller.acquire_beside_commands() {
+                    Ok(_) if outcome == "completed" => break,
+                    Err(e) if e.code == Code::Uncertain && outcome != "completed" => break,
+                    Err(e) if e.code == Code::Busy => (),
+                    unexpected => panic!("{outcome}: {unexpected:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        FileExt::unlock(&activity).unwrap();
+        if outcome == "completed" {
+            caller.await.unwrap();
+            assert!(other.controller.pending().unwrap().is_empty());
+        } else {
+            let error = caller.await.unwrap_err();
+            assert!(error.uncertain);
+            if outcome == "stop during run" {
+                assert_eq!(error.code, Code::Stopped);
+                other.controller.note_stop(false).unwrap();
+            }
+            recovery_settles_the_abandoned_claim(&other);
+        }
+    }
 }

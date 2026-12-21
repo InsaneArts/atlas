@@ -9,7 +9,7 @@ use atlas_core::{
     record_folder::{LISTED, RecordFolder, Records},
 };
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, OpenOptions},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -60,6 +60,9 @@ pub(super) struct Store {
     /// Records whose last write failed, by ID: they stand for the file
     /// until a write succeeds.
     unwritten: HashMap<JobId, Record>,
+    /// Keep every observed ID until an explicit discard. Even an ended
+    /// record can be the only evidence of a surviving process group.
+    pub(super) known: HashSet<JobId>,
 }
 
 impl Store {
@@ -71,6 +74,7 @@ impl Store {
         Ok(Self {
             folder,
             unwritten: HashMap::new(),
+            known: HashSet::new(),
         })
     }
 
@@ -143,6 +147,7 @@ impl Store {
     /// Keep `record`: written whole, or held in memory when the write
     /// fails. Whether it reached the disk.
     pub(super) fn put(&mut self, record: &Record) -> bool {
+        self.known.insert(record.id.clone());
         let written = self.write(record).is_ok();
         if written {
             self.unwritten.remove(&record.id);
@@ -159,6 +164,7 @@ impl Store {
 
     /// Remove `id`'s record and log.
     pub(super) fn forget(&mut self, id: &JobId) {
+        self.known.remove(id);
         self.unwritten.remove(id);
         self.folder.remove(id);
         let _ = fs::remove_file(self.log_path(id));
@@ -190,6 +196,7 @@ impl Store {
     /// what keeps the person from signing in beside them. The in-memory result must reach disk before retention can
     /// discard it and the previous durable record. Nothing is removed while
     /// a scan cannot account for every record. Whether it pruned.
+    #[cfg(test)]
     pub(super) fn prune(&mut self, now: u64) -> bool {
         let scan = self.scan();
         self.prune_scanned(now, scan)

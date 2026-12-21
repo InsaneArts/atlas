@@ -28,6 +28,11 @@ pub struct Instance {
     pub start: Start,
 }
 
+/// Whether a PID can identify a user process or its group on macOS.
+pub fn user_pid(pid: i32) -> bool {
+    (2..=99_999).contains(&pid)
+}
+
 impl Instance {
     pub fn new(pid: i32, start: Start) -> Self {
         Self { pid, start }

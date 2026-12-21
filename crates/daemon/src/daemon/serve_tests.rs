@@ -1653,6 +1653,7 @@ async fn an_unlistable_jobs_folder_still_answers_hello_and_says_its_jobs_are_inc
         hello["daemon"]["capabilities"],
         json!([
             "session-pin",
+            "exclusive-run",
             "app-parts",
             "read",
             "rgb-stream-v1",
@@ -1719,6 +1720,7 @@ fn a_blocked_hello_lookup_leaves_other_daemon_requests_responsive() {
         hello["daemon"]["capabilities"],
         json!([
             "session-pin",
+            "exclusive-run",
             "app-parts",
             "read",
             "rgb-stream-v1",
@@ -1744,6 +1746,7 @@ async fn the_daemon_offers_jobs_and_reads() {
         hello["daemon"]["capabilities"],
         json!([
             "session-pin",
+            "exclusive-run",
             "app-parts",
             "read",
             "rgb-stream-v1",
@@ -1765,6 +1768,7 @@ async fn the_daemon_offers_jobs_and_reads() {
         hello["daemon"]["capabilities"],
         json!([
             "session-pin",
+            "exclusive-run",
             "app-parts",
             "read",
             "rgb-stream-v1",
@@ -1933,5 +1937,63 @@ async fn a_sound_request_answers_what_the_mute_last_reported() {
         assert_eq!(reply["op"], "sound");
         assert_eq!(reply["helperSound"], "unavailable");
         assert!(reply["reason"].is_string(), "{reply}");
+    }
+}
+
+#[tokio::test]
+async fn stop_ends_an_exclusive_command_even_if_its_caller_is_suspended() {
+    for event in ["already stopped", "saved marker", "stop request"] {
+        let stopped_before = event == "already stopped";
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("stopped");
+        let mut daemon = Daemon::new("Aqua".into(), synthetic, || false, session);
+        daemon.stop_marker = Some(marker.clone());
+        if stopped_before {
+            std::fs::write(&marker, b"").unwrap();
+        }
+        let daemon = Arc::new(daemon);
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let served = tokio::spawn(handle(
+            server,
+            daemon.clone(),
+            true,
+            watch::channel(ConnectionPhase::Refusal).0,
+        ));
+        let request = json!({"op":"run","argv":["/bin/sleep","30"],"exclusive":true,"session":{"securitySessionId":42,"displayId":7}});
+        client
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut lines = BufReader::new(client).lines();
+        let group = if stopped_before {
+            None
+        } else {
+            let started: Value =
+                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+            let group = started["pid"].as_i64().unwrap() as i32;
+            if event == "stop request" {
+                exchange(
+                    daemon,
+                    r#"{"op":"job","action":"stop-all","reason":"person"}"#,
+                )
+                .await;
+                assert!(!marker.exists());
+            } else {
+                std::fs::write(&marker, b"").unwrap();
+            }
+            Some(nix::unistd::Pid::from_raw(group))
+        };
+        let result = tokio::time::timeout(Duration::from_secs(8), lines.next_line())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let reply: Value = serde_json::from_str(&result).unwrap();
+        assert_eq!(reply["code"], "stopped", "{reply}");
+        assert_eq!(reply["uncertain"] == true, !stopped_before);
+        served.await.unwrap().unwrap();
+        if let Some(group) = group {
+            assert!(nix::sys::signal::killpg(group, None).is_err());
+        }
     }
 }

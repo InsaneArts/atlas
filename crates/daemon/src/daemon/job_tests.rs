@@ -2447,6 +2447,23 @@ fn an_ended_jobs_record_is_kept_while_a_process_it_left_still_runs() {
     store.prune(u64::MAX);
     assert!(store.holds(&job.id), "a survivor keeps its record");
 
+    let jobs = Jobs::open_with(
+        directory.path(),
+        PathBuf::from("/nonexistent"),
+        job.uid,
+        1 << 20,
+    )
+    .unwrap();
+    let path = directory.path().join("jobs").join(format!("{ID}.json"));
+    let held = directory.path().join("survivor.json");
+    std::fs::rename(&path, &held).unwrap();
+    for _ in 0..2 {
+        jobs.watch_once(None).unwrap();
+        assert_eq!(jobs.show(None)["reason"], "unobserved");
+    }
+    std::fs::rename(held, path).unwrap();
+    assert_eq!(jobs.show(None)["jobs"][0]["state"], "ended");
+
     child.kill().unwrap();
     child.wait().unwrap();
     store.prune(u64::MAX);
@@ -2512,4 +2529,64 @@ fn an_ended_jobs_record_is_kept_while_work_a_survivor_handed_on_still_runs() {
     }
     store.prune(u64::MAX);
     assert!(!store.holds(&job.id), "it goes once nothing of it runs");
+}
+
+#[tokio::test]
+async fn a_supervision_tick_during_a_failed_launch_does_not_block_future_jobs() {
+    let table = Table::with(vec![leader()]);
+    let (_folder, jobs) = jobs_with(&record(), &table);
+    let jobs = Arc::new(jobs);
+    let start = JobStart {
+        argv: vec!["/usr/bin/true".into()],
+        lifetime: Duration::from_secs(60),
+        name: None,
+        task: None,
+        session: None,
+    };
+    let prepared = jobs.prepare(&start).unwrap();
+    let id = prepared.record.id.clone();
+    jobs.watch_once(None).unwrap();
+    assert_eq!(jobs.census().unwrap().launching, 1);
+    // The fixture's launcher does not exist. Finish as Jobs::start does.
+    assert_eq!(jobs.launch(prepared, &start).await["code"], "spawn-failed");
+    assert!(jobs.state().unwrap().launching.remove(&id));
+    for _ in 0..2 {
+        jobs.watch_once(None).unwrap();
+        assert!(!jobs.census().unwrap().incomplete);
+        assert_eq!(jobs.show(None)["jobs"].as_array().unwrap().len(), 1);
+    }
+    assert!(jobs.prepare(&start).is_ok());
+}
+
+#[test]
+fn a_tracked_launch_missing_from_disk_never_looks_idle() {
+    let table = Table::with(vec![leader()]);
+    let (_directory, jobs) = jobs_with(&record(), &table);
+    let absent = JobId::parse("0123456789ab").unwrap();
+    assert_ne!(absent, record().id);
+    assert_eq!(jobs.show(None)["ok"], true);
+    jobs.state().unwrap().launching.insert(absent);
+    let reply = jobs.show(None);
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["reason"], "unobserved");
+}
+
+#[test]
+fn losing_an_adopted_record_cannot_make_the_helper_look_idle() {
+    let table = Table::with(vec![leader()]);
+    let (folder, jobs) = jobs_with(&record(), &table);
+    assert_eq!(shown(&jobs)["adopted"], true);
+    assert_eq!(shown(&jobs)["state"], "running");
+    let path = folder.path().join("jobs").join(format!("{ID}.json"));
+    let held = folder.path().join("fixture.json");
+    std::fs::rename(&path, &held).unwrap();
+    for _ in 0..2 {
+        assert_eq!(jobs.show(None)["reason"], "unobserved");
+        jobs.watch_once(None).unwrap();
+        assert!(jobs.census().unwrap().incomplete);
+    }
+    std::fs::rename(held, path).unwrap();
+    jobs.watch_once(None).unwrap();
+    assert!(!jobs.census().unwrap().incomplete);
+    assert_eq!(jobs.show(None)["jobs"][0]["state"], "running");
 }

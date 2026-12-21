@@ -1085,7 +1085,7 @@ Examples:
 ```text
 Run a command in the helper and print its output.
 
-The command starts in the helper's home and finds programs where readiness looks for them: the helper's .local/bin and .cargo/bin, Homebrew, /usr/local/bin and the system folders. It is stopped after --timeout seconds (20 unless given, at most 600). Other agents may act while it runs; recovery, restart and updates answer busy until it ends. Atlas exits 1 when the command's exit code is not 0 or it was stopped, with the reply still ok. For a server or worker that must keep running, use atlas job start.
+The command starts in the helper's home and finds programs where readiness looks for them: the helper's .local/bin and .cargo/bin, Homebrew, /usr/local/bin and the system folders. It is stopped after --timeout seconds (20 unless given, at most 600). Other agents can act while it runs unless you add --exclusive. Recovery, restart and updates cannot proceed until the command ends. Atlas exits 1 when the command's exit code is not 0 or it was stopped, with the reply still ok. For a server or worker that must keep running, use atlas job start.
 
 Usage: atlas run [OPTIONS] -- <COMMAND>...
 
@@ -1094,6 +1094,9 @@ Arguments:
           The program and its arguments, after `--`
 
 Options:
+      --exclusive
+          Reserve the helper against other agents' actions until exit. Refuses active commands and jobs. Reads, Take Control and Stop stay available
+
       --timeout <SECONDS>
           Seconds before the command is stopped, 1 to 600
           
@@ -1114,6 +1117,7 @@ Global options:
 
 Examples:
   atlas run -- /bin/sh -c 'ls "$HOME/atlas-work"'
+  atlas run --exclusive --timeout 600 -- ./run-ui-tests.sh
   atlas run --timeout 300 -- xcodebuild test-without-building -xctestrun Tests.xctestrun
 ```
 
