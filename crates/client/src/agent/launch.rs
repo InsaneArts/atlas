@@ -1,10 +1,9 @@
 //! Opening apps, files and URLs in the helper: what this side holds is
-//! handed over, `open` launches it, and a launch is tried again when
-//! launchd still holds a finished job for the app or the app is known only
-//! by the task's own install.
+//! handed over, and a task's install opens by verified path. A launch
+//! is retried once when launchd still holds a finished job for the app.
 use crate::{
-    client::{AppList, AppRow, Client, Finished, Verified, WINDOW_LOOKUP},
-    handoff, task,
+    client::{AppList, AppRow, Client, Finished, Run, Verified, WINDOW_LOOKUP},
+    handoff, install_app, task,
 };
 use atlas_control::{Ownership, SharedLease};
 use atlas_core::error::{Code, Error, Result};
@@ -133,14 +132,10 @@ async fn launch_for_person(
 ) -> Result<Value> {
     let mut argv = vec!["/usr/bin/open".to_owned()];
     argv.extend_from_slice(arguments);
-    let leased = Some(lease);
-    let mut finished = client
-        .run_finished_under(ownership, leased, argv.clone(), OUTPUT)
-        .await?;
-    if !finished.succeeded && cleared_stale_launch(client, ownership, leased, &finished).await? {
-        finished = client
-            .run_finished_under(ownership, leased, argv, OUTPUT)
-            .await?;
+    let run = Run::owned(ownership).leased(Some(lease));
+    let mut finished = client.run_finished_under(run, argv.clone(), OUTPUT).await?;
+    if !finished.succeeded && cleared_stale_launch(client, run, None, &finished).await? {
+        finished = client.run_finished_under(run, argv, OUTPUT).await?;
     }
     // A lease that ran out meanwhile ends the person's flow, opened or not.
     lease.0.lock().await.require(lease.1)?;
@@ -182,6 +177,18 @@ pub(super) async fn open_in(
     let running = listed.rows();
     task::settle_copies_gone(client, copies.prune(running));
 
+    // Verify claimed installs before copying targets. A stale claim
+    // cannot authorize a launch by name or by a different path.
+    let named = app.filter(|name| !name.contains('/'));
+    let installed = match named {
+        Some(name) if client.task.is_some() => {
+            install_app::installed_path(client, name, verified.helper_home()?).await?
+        }
+        _ => None,
+    };
+    if let Some(install) = &installed {
+        install.running(&listed)?;
+    }
     let handed = handoff::hand_over(client, &ownership, wanted, running).await?;
     let copied = handed.copied;
     // Web pages for a browser already running get a window of their own:
@@ -189,24 +196,26 @@ pub(super) async fn open_in(
     let own_window = app.is_some()
         && !targets.is_empty()
         && targets.iter().all(|target| web_page(target))
-        && handed
-            .paths
-            .first()
+        && installed
+            .as_ref()
+            .map(|install| &install.path)
+            .or_else(|| handed.paths.first())
             .and_then(|app| running_app(&listed, app))
             .and_then(AppRow::bundle_id)
             .is_some_and(|bundle| OWN_WINDOW_BROWSERS.contains(&bundle));
     let mut given = handed.paths.into_iter();
 
-    // Where the app's name or path is in `argv`, for a launch tried again
-    // from the task's own install.
-    let mut named_at = None;
     if own_window {
         argv.push("-n".to_owned());
     }
     if app.is_some() {
         argv.push("-a".to_owned());
-        named_at = Some(argv.len());
-        argv.push(given.next().unwrap_or_default());
+        let requested = given.next().unwrap_or_default();
+        argv.push(
+            installed
+                .as_ref()
+                .map_or(requested, |install| install.path.clone()),
+        );
     }
 
     if own_window {
@@ -217,30 +226,42 @@ pub(super) async fn open_in(
         argv.extend(given);
     }
 
-    let (finished, installed) = launch(client, &ownership, app, argv, named_at).await?;
-    let from_install = installed.is_some();
-
-    let opened = finished.succeeded;
+    let result = launch_for_task(
+        client,
+        &verified,
+        Run::owned(&ownership).pinned(&verified),
+        installed.as_ref(),
+        &argv,
+        !targets.is_empty(),
+        started,
+    )
+    .await;
+    match result {
+        Ok(finished) if !finished.succeeded => {
+            let error = not_opened(&finished, &copied);
+            client.record_open_failure(&error, started.elapsed()).await;
+            return Ok(json!(error));
+        }
+        Err(error) => {
+            client.record_open_failure(&error, started.elapsed()).await;
+            return Err(with_copies(error, &copied));
+        }
+        Ok(_) => {}
+    }
     // An app opened by name is only listed for its task: which of its
     // processes the launch started, nothing can tell. One opened from the
     // task's own install is quit by its cleanup, as the install's.
-    if let Some(app) =
-        app.filter(|app| opened && !from_install && copied.is_empty() && !app.contains('/'))
-    {
+    if let Some(app) = named.filter(|_| installed.is_none() && copied.is_empty()) {
         let launch = task::Owned::Launch {
             app: atlas_core::name::bounded(app),
         };
         let _ = task::Claims::of(client).claim(&launch, task::State::Made);
     }
 
-    if !opened {
-        return Ok(json!(not_opened(&finished, &copied)));
-    }
-
-    // A newly launched app was absent from the pre-launch list. Its
-    // identity comes from the helper after the successful launch; a read
-    // that fails must not turn an already completed launch into a failure.
-    if let Some(name) = client
+    let mut value = json!({ "ok": true, "opened": true });
+    if let Some(install) = installed {
+        value["path"] = json!(install.path);
+    } else if let Some(name) = client
         .doing
         .as_ref()
         .and_then(crate::doing::Doing::app_name)
@@ -249,20 +270,57 @@ pub(super) async fn open_in(
         && let Ok(apps) = client.apps_in(&verified).await
         && let Some(app) = super::target::named_app(&apps, name)
     {
+        // A newly launched app was absent from the pre-launch list. Its
+        // identity is best effort for ordinary named launches.
         client
             .record_app_completion(app.name(), app.bundle_id(), started.elapsed())
             .await;
     }
 
-    let mut value = json!({ "ok": true, "opened": true });
-    if let Some(path) = installed {
-        value["path"] = json!(path);
-    }
     if !copied.is_empty() {
         value["copied"] = json!(copied);
     }
 
     Ok(value)
+}
+
+/// Every dispatch, including stale-job repair, shares the original
+/// session and ownership. A named install also requires process proof.
+async fn launch_for_task(
+    client: &Client,
+    verified: &Verified,
+    run: Run<'_>,
+    installed: Option<&install_app::Launch>,
+    argv: &[String],
+    handed_off: bool,
+    started: Instant,
+) -> Result<Finished> {
+    let launch = async |recheck: bool| {
+        if let Some(install) = installed {
+            if recheck {
+                install.recheck(client, verified.helper_home()?).await?;
+            }
+            install.running(&client.apps_in(verified).await?)?;
+        }
+        client.run_finished_under(run, argv.to_vec(), OUTPUT).await
+    };
+
+    let mut finished = launch(handed_off).await?;
+    let selected = installed.map(|install| (install, verified));
+    if !finished.succeeded && cleared_stale_launch(client, run, selected, &finished).await? {
+        finished = launch(true).await?;
+    }
+    if let Some(install) = installed
+        && finished.succeeded
+    {
+        let row = confirm_install(client, verified, install).await?;
+        let mut completion = client.clone();
+        completion.doing = completion.doing.map(|doing| doing.app(row.name()));
+        completion
+            .record_app_completion(row.name(), row.bundle_id(), started.elapsed())
+            .await;
+    }
+    Ok(finished)
 }
 
 /// The start of `open`'s command line: each of `environment`, which must be
@@ -353,35 +411,58 @@ fn wanted(app: Option<&str>, targets: &[String]) -> Vec<handoff::Target> {
         .collect()
 }
 
-/// Run `open`'s `argv`, again once a finished job launchd still held for
-/// the app is removed. An app named at `named_at` that this task installed
-/// opens from where its install is: LaunchServices may know other copies
-/// by that name, and pick any of them. How the last run ended, and the
-/// install's path when it opened from there.
-async fn launch(
+/// Launch Services may accept an open without starting the requested
+/// program. Only the verified helper's process list confirms its path.
+async fn confirm_install(
     client: &Client,
-    ownership: &Ownership,
-    app: Option<&str>,
-    mut argv: Vec<String>,
-    named_at: Option<usize>,
-) -> Result<(Finished, Option<String>)> {
-    let installed = match (app.filter(|app| !app.contains('/')), named_at) {
-        (Some(app), Some(at)) => {
-            let path = crate::install_app::installed_path(client, app).await;
-            if let Some(path) = &path {
-                argv[at].clone_from(path);
-            }
-            path
+    verified: &Verified,
+    install: &install_app::Launch,
+) -> Result<AppRow> {
+    let check_stop = || {
+        if client.controller.interrupt().asked().is_some() || client.stop_marked() {
+            return Err(Error::new(
+                Code::WaitFailed,
+                "Stopped while confirming the installed app. Check atlas apps.",
+            ));
         }
-        _ => None,
+        Ok(())
     };
-
-    let mut finished = client.run_finished(ownership, argv.clone(), OUTPUT).await?;
-    if !finished.succeeded && cleared_stale_launch(client, ownership, None, &finished).await? {
-        finished = client.run_finished(ownership, argv, OUTPUT).await?;
-    }
-
-    Ok((finished, installed))
+    let missing = || {
+        Error::new(
+            Code::WaitFailed,
+            "macOS accepted the launch but Atlas could not confirm the installed executable. Check atlas apps.",
+        )
+    };
+    let confirm = async {
+        loop {
+            check_stop()?;
+            let apps = client.apps_in(verified).await?;
+            let pids: Vec<_> = install
+                .running(&apps)?
+                .into_iter()
+                .map(AppRow::pid)
+                .collect();
+            if !pids.is_empty() {
+                return Ok::<_, Error>(pids);
+            }
+            tokio::time::sleep(NEW_WINDOW_POLL).await;
+        }
+    };
+    let before = tokio::time::timeout(NEW_WINDOW_WAIT, confirm)
+        .await
+        .map_err(|_| missing())??;
+    let processes = install.recheck(client, verified.helper_home()?).await?;
+    check_stop()?;
+    let apps = client.apps_in(verified).await?;
+    check_stop()?;
+    // A short-lived forwarding instance may have exited. Require at
+    // least one exact process common to all three observations.
+    install
+        .running(&apps)?
+        .into_iter()
+        .find(|row| before.contains(&row.pid()) && processes.contains(&row.pid()))
+        .cloned()
+        .ok_or_else(missing)
 }
 
 /// How `open`'s message ends for an app that runs in one account at a time
@@ -393,7 +474,7 @@ const ONE_ACCOUNT_AT_A_TIME: &str = "with error -10829.";
 /// made for it, which stay reported: the launch may still be on its way (a
 /// Gatekeeper question, say), and close removes them.
 fn not_opened(finished: &Finished, copied: &[crate::handoff::Copied]) -> Error {
-    let mut error = if finished.timed_out {
+    let error = if finished.timed_out {
         Error::new(
             Code::WaitFailed,
             "macOS did not finish opening that in time; it may still be launching: \
@@ -429,7 +510,11 @@ fn not_opened(finished: &Finished, copied: &[crate::handoff::Copied]) -> Error {
         }
     };
 
-    error = error.with("opened", json!(false));
+    with_copies(error.with("opened", json!(false)), copied)
+}
+
+/// A handoff may have succeeded even when the launch outcome is unknown.
+fn with_copies(mut error: Error, copied: &[crate::handoff::Copied]) -> Error {
     if !copied.is_empty() {
         // Non-Unicode paths leave the whole copied detail null, as before.
         let copied: Option<Vec<Value>> = copied
@@ -448,8 +533,8 @@ fn not_opened(finished: &Finished, copied: &[crate::handoff::Copied]) -> Error {
 /// one was removed, so the launch is worth trying again.
 async fn cleared_stale_launch(
     client: &Client,
-    ownership: &Ownership,
-    lease: Option<(&SharedLease, &str)>,
+    run: Run<'_>,
+    selected: Option<(&install_app::Launch, &Verified)>,
     failed: &Finished,
 ) -> Result<bool> {
     let said = failed.said();
@@ -457,6 +542,13 @@ async fn cleared_stale_launch(
         return Ok(false);
     };
 
+    if let Some((install, verified)) = selected {
+        if bundle != install.path {
+            return Ok(false);
+        }
+        install.recheck(client, verified.helper_home()?).await?;
+        install.running(&client.apps_in(verified).await?)?;
+    }
     let argv = vec![
         "/bin/sh".to_owned(),
         "-c".to_owned(),
@@ -464,9 +556,7 @@ async fn cleared_stale_launch(
         "sh".to_owned(),
         bundle.to_owned(),
     ];
-    let cleared = client
-        .run_finished_under(ownership, lease, argv, OUTPUT)
-        .await?;
+    let cleared = client.run_finished_under(run, argv, OUTPUT).await?;
 
     Ok(!cleared.output().is_empty())
 }

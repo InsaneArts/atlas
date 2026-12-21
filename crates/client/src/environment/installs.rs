@@ -30,6 +30,7 @@ use super::{
 use atlas_core::{
     files::{Held, Lock, LockFile, lock_within},
     fs_move::{FileName, Moved, move_between},
+    lenient::Lenient,
     time::now_ms,
 };
 pub(super) use print::{BundlePrint, Limits};
@@ -45,6 +46,9 @@ const APPLICATIONS: &str = "Applications";
 /// Where installs taken away are held, in the install store: each in a
 /// private folder of its own, named by its install ID.
 const HELD: &str = "held";
+/// Only a move to the extensionless holding layout needs a new record
+/// version. Earlier builds must leave such moves and their pruning alone.
+const BUNDLE_LAYOUT: u32 = 2;
 /// How many days an install taken away is held before it is deleted.
 pub const HELD_DAYS: u64 = 7;
 /// [`HELD_DAYS`], as a duration.
@@ -106,12 +110,51 @@ pub(super) struct Install {
 }
 
 impl Install {
-    /// A path proves this install only while it names the recorded bundle inode.
-    fn occupies(&self, path: &Path) -> bool {
-        fs::symlink_metadata(path)
-            .ok()
-            .zip(self.print.as_ref())
-            .is_some_and(|(metadata, print)| metadata.is_dir() && node(&metadata) == print.root)
+    fn app(&self) -> &str {
+        self.name.strip_suffix(".app").unwrap_or(&self.name)
+    }
+
+    /// A new move records its layout before touching the bundle. Finishing
+    /// an interrupted move retains the layout chosen by its original writer.
+    fn set_phase(&mut self, phase: InstallPhase) {
+        self.version = match phase {
+            InstallPhase::Holding => BUNDLE_LAYOUT,
+            InstallPhase::Held => self.version,
+            InstallPhase::Copying
+            | InstallPhase::Placing
+            | InstallPhase::Installed
+            | InstallPhase::Kept
+            | InstallPhase::Removed => 1,
+        };
+        self.phase = phase;
+    }
+
+    /// Launch Services can register a moved .app again after an explicit
+    /// unregister. Keep the original name in the record, away from discovery.
+    /// Recover and prune older moves at their original .app paths.
+    fn held_name(&self) -> &str {
+        if self.version == BUNDLE_LAYOUT {
+            "bundle"
+        } else {
+            &self.name
+        }
+    }
+
+    /// Both the helper's Applications and our bundle must still be the
+    /// real, protected directories. A symlink can lead to the same inode.
+    fn in_applications(&self, home: &Path) -> Option<fs::File> {
+        let parent = home.join(APPLICATIONS);
+        installation_parent(&directory(&parent, false).ok()??).ok()?;
+        let folder = directory(&parent.join(&self.name), false).ok()??;
+        self.owns(&folder.metadata().ok()?).then_some(folder)
+    }
+
+    fn owns(&self, metadata: &fs::Metadata) -> bool {
+        metadata.is_dir()
+            && self
+                .print
+                .as_ref()
+                .is_some_and(|print| node(metadata) == print.root)
     }
 }
 
@@ -144,6 +187,49 @@ impl InstallPhase {
             Self::Placing | Self::Installed | Self::Holding => true,
             Self::Copying | Self::Held | Self::Removed | Self::Kept => false,
         }
+    }
+}
+
+/// Remove only the optional final app extension.
+pub(crate) fn stem(app: &str) -> &str {
+    match app.rsplit_once('.') {
+        Some((stem, ext)) if ext.eq_ignore_ascii_case("app") => stem,
+        _ => app,
+    }
+}
+
+impl InstallState {
+    pub(crate) fn matches(&self, name: &str) -> bool {
+        use atlas_core::name::same_text;
+        let named = |label: &str| same_text(name, label) || same_text(stem(name), label);
+        self.recorded.as_ref().is_some_and(|app| {
+            named(&app.app)
+                || app
+                    .bundle_id
+                    .as_deref()
+                    .is_some_and(|id| id.eq_ignore_ascii_case(name))
+        }) || self.aliases.iter().flatten().any(|alias| named(alias))
+    }
+
+    /// A task label alone is never launch authority. Check the original
+    /// folder, program and contents under the verified helper home.
+    pub(crate) fn launch_path(&self, home: &Path) -> Option<&str> {
+        let recorded = &self.recorded.as_ref()?.app;
+        let placed = self.placed.as_ref()?;
+        let file = format!("{recorded}.app");
+        if self.phase != Lenient::Known(InstallSeen::Recorded(InstallPhase::Installed))
+            || !self.verified()
+            || !placed.present
+            || placed.unchanged != Some(true)
+            || !placed.unproven.is_empty()
+            || !bundle_name(&file)
+            || !home.is_absolute()
+            || placed.path.as_os_str() != home.join(APPLICATIONS).join(file).as_os_str()
+        {
+            return None;
+        }
+        FileName::new(placed.executable.as_deref()?)?;
+        placed.path.to_str()
     }
 }
 
@@ -188,6 +274,9 @@ impl Store {
     /// this build writes it, of any version, is unreadable, and is left
     /// exactly as it is.
     fn load(&self, id: &str) -> Found {
+        if validate_id(id).is_err() {
+            return Found::Unreadable;
+        }
         let path = self.folder(id).join("record.json");
         if fs::symlink_metadata(&path)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
@@ -197,7 +286,13 @@ impl Store {
         let install = read_limited(&path, MAX_RECORD)
             .and_then(|bytes| decode::<Install>(&bytes))
             .ok()
-            .filter(|install| install.id == id && install.version == 1);
+            .filter(|install| {
+                install.id == id
+                    && bundle_name(&install.name)
+                    && (install.version == 1
+                        || (install.version == BUNDLE_LAYOUT
+                            && matches!(install.phase, InstallPhase::Holding | InstallPhase::Held)))
+            });
         match install {
             Some(install) => Found::Record(Box::new(install)),
             None => Found::Unreadable,
@@ -236,7 +331,22 @@ impl Store {
 
     /// Where install `record` is once held.
     fn held_path(&self, record: &Install) -> PathBuf {
-        self.path.join(HELD).join(&record.id).join(&record.name)
+        self.path
+            .join(HELD)
+            .join(&record.id)
+            .join(record.held_name())
+    }
+
+    /// A recovery may infer absence only through real private directories.
+    fn held_entry(&self, record: &Install) -> Result<Option<fs::Metadata>> {
+        let holding = self.path.join(HELD);
+        for path in [&holding, &holding.join(&record.id)] {
+            let Some(folder) = directory(path, false)? else {
+                return Ok(None);
+            };
+            validate_private(&folder, true)?;
+        }
+        bundle_entry(&self.held_path(record))
     }
 
     /// Delete each install this store's records say was held at least
@@ -278,17 +388,17 @@ impl Store {
     /// is still the one Atlas placed, and say it is removed once nothing of
     /// it is left there.
     fn delete_held(&self, record: &mut Install) -> Result<()> {
-        let Some(print) = &record.print else {
+        if record.print.is_none() {
             return Ok(());
-        };
+        }
         let folder = self.path.join(HELD).join(&record.id);
         let Some(own) = directory(&folder, false)? else {
             return self.removed(record);
         };
         validate_private(&own, true)?;
-        let held = folder.join(&record.name);
+        let held = self.held_path(record);
         match fs::symlink_metadata(&held) {
-            Ok(metadata) if metadata.is_dir() && node(&metadata) == print.root => delete(&held)?,
+            Ok(metadata) if record.owns(&metadata) => delete(&held)?,
             Ok(_) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
@@ -299,8 +409,17 @@ impl Store {
 
     /// Say nothing of install `record` is left.
     fn removed(&self, record: &mut Install) -> Result<()> {
-        record.phase = InstallPhase::Removed;
+        record.set_phase(InstallPhase::Removed);
         self.save(record)
+    }
+}
+
+/// Only genuine absence can settle an interrupted move.
+fn bundle_entry(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -311,8 +430,7 @@ fn register(path: &Path) -> bool {
 }
 
 /// Unregister the app at `path` from LaunchServices for the account this
-/// runs as, so an install held aside never opens by its name in place of
-/// the one in Applications. Whether it was.
+/// runs as. This is best effort. macOS can rediscover a moved .app.
 fn unregister(path: &Path) -> bool {
     launch_services(path, "-u")
 }
@@ -448,8 +566,10 @@ fn install_moving(
             ok: true,
             installed: true,
             install_id: id.to_owned(),
-            app: record.name.trim_end_matches(".app").to_owned(),
-            registered: registrar(&destination),
+            app: record.app().to_owned(),
+            registered: record.in_applications(home).is_some()
+                && guard().is_ok()
+                && registrar(&destination),
             path: destination,
             bundle_id: record.bundle_id,
             version: record.version_string,
@@ -534,7 +654,7 @@ fn place(
         record.before = side_effects(home, bundle_id).into_iter().collect();
     }
     record.print = Some(print);
-    record.phase = InstallPhase::Placing;
+    record.set_phase(InstallPhase::Placing);
     store.save(record)?;
 
     let applications = home.join(APPLICATIONS);
@@ -570,7 +690,7 @@ fn place(
         Err(error) => return Err(error.into()),
     }
 
-    record.phase = InstallPhase::Installed;
+    record.set_phase(InstallPhase::Installed);
     store.save(record)?;
     delete(&staging)?;
     Ok(Placing::Installed)
@@ -733,9 +853,7 @@ impl<G: Fn() -> Result<()>> Removing<'_, G> {
     fn recorded(&self, record: &mut Install) -> Result<Outcome> {
         match record.phase {
             InstallPhase::Removed => Ok(Outcome::AlreadyGone),
-            InstallPhase::Held => Ok(Outcome::Held {
-                held_path: self.unregister_held(record),
-            }),
+            InstallPhase::Held => self.held(record),
             InstallPhase::Kept => Ok(Outcome::Kept {
                 reason: match record.kept {
                     Some(reason @ (KeptReason::Replaced | KeptReason::OtherVolume)) => reason,
@@ -745,9 +863,6 @@ impl<G: Fn() -> Result<()>> Removing<'_, G> {
                 },
             }),
             InstallPhase::Copying => self.unplaced(record),
-            InstallPhase::Placing if !record.occupies(&self.destination(record)) => {
-                self.unplaced(record)
-            }
             InstallPhase::Holding => self.finish_holding(record),
             InstallPhase::Placing | InstallPhase::Installed => self.in_place(record),
         }
@@ -769,15 +884,22 @@ impl<G: Fn() -> Result<()>> Removing<'_, G> {
         let Some(print) = record.print.clone() else {
             return self.keep(record, KeptReason::Changed);
         };
-        let metadata = match fs::symlink_metadata(&destination) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                self.store.removed(record)?;
-                return Ok(Outcome::AlreadyGone);
-            }
-            Err(error) => return Err(error.into()),
+        let metadata = if let Some(parent) = directory(&self.home.join(APPLICATIONS), false)? {
+            installation_parent(&parent)?;
+            bundle_entry(&destination)?
+        } else {
+            None
         };
-        if !metadata.is_dir() || node(&metadata) != print.root {
+        if record.phase == InstallPhase::Placing
+            && metadata.as_ref().is_none_or(|entry| !record.owns(entry))
+        {
+            return self.unplaced(record);
+        }
+        let Some(metadata) = metadata else {
+            self.store.removed(record)?;
+            return Ok(Outcome::AlreadyGone);
+        };
+        if !record.owns(&metadata) {
             return self.keep(record, KeptReason::Replaced);
         }
         if !same_print(&destination, record, &print) {
@@ -799,19 +921,20 @@ impl<G: Fn() -> Result<()>> Removing<'_, G> {
         if (self.volume)(&self.store.holding()?)? != (self.volume)(&applications)? {
             return self.keep(record, KeptReason::OtherVolume);
         }
-        record.phase = InstallPhase::Holding;
+        record.set_phase(InstallPhase::Holding);
         self.store.save(record)?;
         (self.guard)()?;
         let folder = self.store.hold_folder(&record.id)?;
         let name = file_name(&record.name)?;
-        match (self.mover)(&applications, &name, &folder, &name) {
+        let held = file_name(record.held_name())?;
+        match (self.mover)(&applications, &name, &folder, &held) {
             Ok(Moved::Synced) => self.held(record),
             // Moved, but not written through: the record says holding, so
             // the next removal finds it held and is done.
             Ok(Moved::Unsynced(error)) => Err(error.into()),
             Err(error) => {
                 // Nothing moved: the bundle is where it was.
-                record.phase = InstallPhase::Installed;
+                record.set_phase(InstallPhase::Installed);
                 self.store.save(record)?;
                 if error.raw_os_error() == Some(libc::EXDEV) {
                     return self.keep(record, KeptReason::OtherVolume);
@@ -826,32 +949,40 @@ impl<G: Fn() -> Result<()>> Removing<'_, G> {
     /// not, and the bundle is then checked again from the start where it
     /// was placed, and is already gone when it is not there either.
     fn finish_holding(&self, record: &mut Install) -> Result<Outcome> {
-        if record.occupies(&self.store.held_path(record)) {
+        if self
+            .store
+            .held_entry(record)?
+            .is_some_and(|metadata| record.owns(&metadata))
+        {
             return self.held(record);
         }
-        record.phase = InstallPhase::Installed;
+        record.set_phase(InstallPhase::Installed);
         self.store.save(record)?;
         self.in_place(record)
     }
 
-    /// Unregister install `record` where it is held, before it is said to
-    /// be held, and say it is.
+    /// LaunchServices follows a moved bundle. Ask it to forget the held
+    /// copy on every removal, verifying the private folder and bundle
+    /// again before doing so. A retry never extends the retention period.
     fn held(&self, record: &mut Install) -> Result<Outcome> {
-        let held_path = self.unregister_held(record);
-        record.phase = InstallPhase::Held;
-        record.held_at = Some(now_ms());
-        self.store.save(record)?;
-        Ok(Outcome::Held { held_path })
-    }
-
-    /// Unregister held install `record` from LaunchServices, and where it
-    /// is held: LaunchServices follows a bundle that moves, so it would
-    /// otherwise still open by the app's name, in place of a newer install.
-    /// Best effort, and done again each time its removal is asked for.
-    fn unregister_held(&self, record: &Install) -> PathBuf {
         let held_path = self.store.held_path(record);
-        (self.unregistrar)(&held_path);
-        held_path
+        match self.store.held_entry(record)? {
+            Some(metadata) if record.owns(&metadata) => {}
+            Some(_) => return self.keep(record, KeptReason::Replaced),
+            None => {
+                self.store.removed(record)?;
+                return Ok(Outcome::AlreadyGone);
+            }
+        }
+        (self.guard)()?;
+        // The move is complete even if LaunchServices is unavailable.
+        let _ = (self.unregistrar)(&held_path);
+        if record.phase != InstallPhase::Held {
+            record.set_phase(InstallPhase::Held);
+            record.held_at = Some(now_ms());
+            self.store.save(record)?;
+        }
+        Ok(Outcome::Held { held_path })
     }
 
     fn applications(&self) -> Result<fs::File> {
@@ -863,7 +994,7 @@ impl<G: Fn() -> Result<()>> Removing<'_, G> {
 
     /// Keep the install for `reason`, and say so from now on.
     fn keep(&self, record: &mut Install, reason: KeptReason) -> Result<Outcome> {
-        record.phase = InstallPhase::Kept;
+        record.set_phase(InstallPhase::Kept);
         record.kept = Some(reason);
         self.store.save(record)?;
         Ok(Outcome::Kept { reason })
@@ -900,7 +1031,7 @@ fn removal(id: &str, outcome: &Outcome, record: Option<&Install>, home: &Path) -
         ok: true,
         install_id: id.to_owned(),
         outcome: outcome.clone(),
-        app: record.map(|record| record.name.trim_end_matches(".app").to_owned()),
+        app: record.map(|record| record.app().to_owned()),
         side_effects,
     };
     json!(removal)
@@ -915,6 +1046,7 @@ fn removal(id: &str, outcome: &Outcome, record: Option<&Install>, home: &Path) -
 pub(super) fn states(
     home: &Path,
     ids: &[String],
+    launch: Option<&str>,
     guard: &impl Fn() -> Result<()>,
     looks: &Looks,
 ) -> Result<Value> {
@@ -935,7 +1067,7 @@ pub(super) fn states(
 
     let listed: Vec<InstallState> = ids
         .iter()
-        .map(|id| state_of(home, store.as_ref(), id, looks, &running, until))
+        .map(|id| state_of(home, store.as_ref(), id, looks, &running, until, launch))
         .collect();
     Ok(json!({"ok": true, "installs": listed}))
 }
@@ -949,6 +1081,7 @@ fn state_of(
     looks: &Looks,
     running: &[(u32, String)],
     until: Instant,
+    launch: Option<&str>,
 ) -> InstallState {
     let record = match store.map(|store| store.load(id)) {
         None | Some(Found::Missing) => return InstallState::of(id, InstallSeen::Missing, None),
@@ -959,31 +1092,33 @@ fn state_of(
     };
     let mut said = InstallState {
         recorded: Some(InstalledApp {
-            app: record.name.trim_end_matches(".app").to_owned(),
+            app: record.app().to_owned(),
             bundle_id: record.bundle_id.clone(),
         }),
         ..InstallState::of(id, InstallSeen::Recorded(record.phase), Some(false))
     };
     let destination = home.join(APPLICATIONS).join(&record.name);
-    let Some(print) = record
-        .print
-        .as_ref()
-        .filter(|_| record.phase.placed() && record.occupies(&destination))
-    else {
+    let Some(print) = record.print.as_ref().filter(|_| record.phase.placed()) else {
         return said;
     };
+    let Some(folder) = record.in_applications(home) else {
+        return said;
+    };
+    if let Some(name) = launch {
+        said.aliases = print::aliases(&folder, print);
+        if !said.matches(name) {
+            return said;
+        }
+    }
 
     let limits = Limits {
         until: Some(until),
         ..Limits::default()
     };
-    let unchanged = match directory(&destination, false) {
-        Ok(Some(folder)) => match print_at(&folder, record.executable.as_deref(), limits) {
-            Ok(now) => Some(now == *print),
-            Err(Unprinted::TooSlow) => None,
-            Err(Unprinted::TooLarge | Unprinted::Unreadable(_)) => Some(false),
-        },
-        Ok(None) | Err(_) => Some(false),
+    let unchanged = match print_at(&folder, record.executable.as_deref(), limits) {
+        Ok(now) => Some(now == *print),
+        Err(Unprinted::TooSlow) => None,
+        Err(Unprinted::TooLarge | Unprinted::Unreadable(_)) => Some(false),
     };
     let (mut processes, mut unproven) = (Vec::new(), Vec::new());
     for (pid, executable, runs) in
@@ -997,6 +1132,7 @@ fn state_of(
     }
     said.verified = Some(true);
     said.placed = Some(Placed {
+        executable: print.executable.as_ref().and(record.executable.clone()),
         path: destination,
         root: print.root.clone(),
         present: true,

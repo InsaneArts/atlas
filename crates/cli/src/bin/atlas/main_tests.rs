@@ -75,3 +75,19 @@ fn a_signal_gives_its_status_whatever_the_result() {
         );
     }
 }
+
+#[test]
+fn diagnosing_a_logout_keeps_the_completed_handoff_without_transport_details() {
+    let copies = json!([{"from":"file.txt", "to":"copy/file.txt"}]);
+    let failure = Error::new(Code::Transport, "No answer")
+        .with("copied", copies.clone())
+        .with("other", json!(true));
+    let logged_out = logged_out_after(failure);
+    assert_eq!(logged_out.code, Code::LoggedOut);
+    assert_eq!(logged_out.details["copied"], copies);
+    assert_eq!(logged_out.details.len(), 1);
+    let lost = Error::new(Code::Transport, "No answer").uncertain();
+    let reported = or_logged_out(lost, std::path::Path::new("/missing/config"));
+    assert_eq!(reported.code, Code::Transport);
+    assert!(reported.uncertain);
+}

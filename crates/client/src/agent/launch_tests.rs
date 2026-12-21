@@ -25,6 +25,9 @@ fn a_failed_launch_keeps_copied_paths_or_explicit_null_for_non_unicode_paths() {
                 Value::Null
             }
         };
+        let postcheck = with_copies(Error::new(Code::Input, "Install changed"), &copied);
+        assert_eq!(postcheck.details["copied"], expected);
+        assert!(postcheck.details.get("opened").is_none());
         let error = not_opened(&finished, &copied);
         assert_eq!(
             serde_json::to_value(error).unwrap(),
@@ -121,6 +124,7 @@ async fn web_pages_for_a_running_browser_open_in_a_window_of_their_own() {
                         return Some(json!({"ok": true, "apps": apps}));
                     }
                     if request["argv"][0] == "/usr/bin/open" {
+                        assert!(request["session"].is_object());
                         launched.push(request["argv"].clone());
                     }
                     Some(completed(""))
@@ -268,11 +272,26 @@ async fn an_open_whose_list_is_refused_copies_prunes_and_launches_nothing() {
     );
 }
 
-/// Open Probe by its name for a task that installed it, with the helper
-/// saying its install is at [`PROBE_INSTALL`] and, as `verified` says,
-/// still the folder Atlas placed there. Each launch's argv, the reply and
-/// the task's claims.
-async fn open_installed_probe(verified: bool) -> (Vec<Value>, Value, Vec<crate::task::Owned>) {
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Probe {
+    Normal,
+    Changed,
+    ConflictBefore,
+    ConflictAfter,
+    Forwarding,
+    DifferentPid,
+    Exited,
+    SessionLost,
+    Malformed,
+    Retry,
+    OtherJob,
+    NoJob,
+    LostReply,
+    ReplacedBeforeRetry,
+}
+
+/// The task's install, the open requests and activity observed around it.
+async fn open_installed_probe(case: Probe) -> (Vec<Value>, Result<Value>, Vec<crate::task::Owned>) {
     use crate::{
         host_session::{Host, HostSession},
         task::{Claims, Owned, State, Task, store::Store},
@@ -287,6 +306,7 @@ async fn open_installed_probe(verified: bool) -> (Vec<Value>, Value, Vec<crate::
     let task = Task::of(session.key(), Some("probe")).unwrap();
     client.host_session = Some(session);
     client.task = Some(task.clone());
+    let client = client.doing(crate::doing::Doing::open(Some("Probe"), &[]));
     let output = client.output_dir().unwrap().to_owned();
     let install = Token::new();
     Claims::in_store(Store::at(&output), task.clone())
@@ -302,6 +322,13 @@ async fn open_installed_probe(verified: bool) -> (Vec<Value>, Value, Vec<crate::
     std::fs::create_dir(&copies).unwrap();
     let mut launched: Vec<Value> = Vec::new();
 
+    let mut repaired = false;
+    let mut pin = Value::Null;
+    let mut confirming = false;
+    let retry = matches!(
+        case,
+        Probe::Retry | Probe::NoJob | Probe::OtherJob | Probe::ReplacedBeforeRetry
+    );
     let opened = helper
         .serve(
             open_in(
@@ -312,23 +339,85 @@ async fn open_installed_probe(verified: bool) -> (Vec<Value>, Value, Vec<crate::
                 &Copies::in_folder(&copies),
             ),
             |request| {
+                let executable = format!("{PROBE_INSTALL}/Contents/MacOS/Runner");
+                let opened = launched.len() > usize::from(retry);
                 if request["op"] == "apps" {
-                    return Some(json!({"ok": true, "apps": []}));
+                    if pin.is_null() {
+                        pin = request["session"].clone();
+                        assert!(pin.is_object());
+                    }
+                    assert_eq!(request["session"], pin);
+                    if confirming && case == Probe::SessionLost {
+                        return Some(refused("apps"));
+                    }
+                    let mut apps = Vec::new();
+                    if case == Probe::ConflictBefore || (case == Probe::ConflictAfter && opened) {
+                        apps.push(json!({"pid": 900, "name":"Probe", "bundleId":"dev.probe",
+                            "executable":"/Users/helper/held/Probe.app/Contents/MacOS/Runner"}));
+                    } else if opened && !(case == Probe::Exited && confirming) {
+                        apps.push(json!({"pid": 812, "name": "Shown", "bundleId":"dev.probe",
+                            "executable": executable}));
+                        if case == Probe::Forwarding && !confirming {
+                            apps.push(json!({"pid": 813, "name": "Shown", "bundleId":"dev.probe",
+                                "executable": executable}));
+                        }
+                    }
+                    return Some(json!({"ok": true, "apps": apps}));
                 }
                 if request["argv"][1] == "environment-worker" {
-                    let listed = json!({"ok": true, "installs": [{"installId": install,
-                            "phase": "installed", "verified": verified, "path": PROBE_INSTALL,
-                            "root": {"device": 1, "inode": 2}}]});
-                    return Some(completed(&listed.to_string()));
+                    confirming = opened;
+                    let pid = if case == Probe::DifferentPid { 900 } else { 812 };
+                    let inode = if repaired && case == Probe::ReplacedBeforeRetry { 3 } else { 2 };
+                    let mut rows = vec![json!({"installId": install,
+                        "phase": "installed", "verified": case != Probe::Changed, "aliases": [],
+                        "processes": [{"pid":pid,"executable":executable}], "app": "Probe",
+                        "unchanged": true, "executable": "Runner", "bundleId": "dev.probe",
+                        "present": true, "path": PROBE_INSTALL, "root": {"device": 1, "inode": inode}})];
+                    if confirming && case == Probe::Malformed {
+                        rows.push(Value::Null);
+                    }
+                    return Some(completed(&json!({"ok":true,"installs":rows}).to_string()));
                 }
                 if request["argv"][0] == "/usr/bin/open" {
+                    assert_eq!(request["session"], pin);
                     launched.push(request["argv"].clone());
+                    if case == Probe::LostReply { return None; }
+                    if retry && !repaired {
+                        let path = if case == Probe::OtherJob { "/Other.app" } else { PROBE_INSTALL };
+                        return Some(crate::test_support::exited(1, &format!("The application {path} cannot open: OSLaunchdErrorDomain Code=37")));
+                    }
+                } else if request["argv"][2] == CLEAR_STALE_JOB {
+                    assert_eq!(request["session"], pin);
+                    assert_eq!(request["argv"][4], PROBE_INSTALL);
+                    assert!(!repaired);
+                    repaired = true;
+                    return Some(completed(if case == Probe::NoJob { "" } else { "removed" }));
                 }
                 Some(completed(""))
             },
         )
-        .await
-        .unwrap();
+        .await;
+    assert_eq!(
+        repaired,
+        matches!(
+            case,
+            Probe::Retry | Probe::NoJob | Probe::ReplacedBeforeRetry
+        )
+    );
+    if !launched.is_empty() {
+        let rows = crate::activity_log::recent(&output, 10);
+        assert_eq!(rows.len(), 1, "{case:?}");
+        let success = opened.as_ref().is_ok_and(|reply| reply["ok"] == true);
+        assert_eq!(rows[0].ok, Some(success), "{case:?}");
+        if case == Probe::LostReply {
+            assert!(rows[0].coded(Code::Uncertain));
+            assert!(!client.controller.pending().unwrap().is_empty());
+        }
+        if success {
+            assert_eq!(rows[0].app.as_deref(), Some("Shown"));
+            assert_eq!(rows[0].bundle_id.as_deref(), Some("dev.probe"));
+        }
+    }
 
     let claims = Store::at(&output)
         .load(task.key())
@@ -344,7 +433,8 @@ const PROBE_INSTALL: &str = "/Users/helper/Applications/Probe.app";
 
 #[tokio::test]
 async fn an_app_the_task_installed_opens_from_its_install_never_another_copy_of_its_name() {
-    let (launched, opened, claims) = open_installed_probe(true).await;
+    let (launched, opened, claims) = open_installed_probe(Probe::Normal).await;
+    let opened = opened.unwrap();
 
     assert_eq!(opened["opened"], true, "{opened}");
     assert_eq!(opened["path"], PROBE_INSTALL);
@@ -362,12 +452,24 @@ async fn an_app_the_task_installed_opens_from_its_install_never_another_copy_of_
 }
 
 #[tokio::test]
-async fn an_install_no_longer_where_atlas_placed_it_is_opened_by_its_name() {
-    let (launched, opened, _) = open_installed_probe(false).await;
+async fn an_unverified_install_never_falls_back_to_another_copy_by_name() {
+    let (launched, opened, _) = open_installed_probe(Probe::Changed).await;
+    assert_eq!(opened.unwrap_err().code, Code::Input);
+    assert!(launched.is_empty());
+}
 
-    assert_eq!(opened["opened"], true, "{opened}");
-    assert!(opened.get("path").is_none(), "{opened}");
-    assert_eq!(launched, [json!(["/usr/bin/open", "-a", "Probe"])]);
+#[tokio::test]
+async fn a_running_older_copy_blocks_the_launch_and_cannot_confirm_it_if_it_appears_late() {
+    for after_launch in [false, true] {
+        let (launched, result, _) = open_installed_probe(if after_launch {
+            Probe::ConflictAfter
+        } else {
+            Probe::ConflictBefore
+        })
+        .await;
+        assert_eq!(launched.len(), usize::from(after_launch));
+        assert_eq!(result.unwrap_err().code, Code::Input);
+    }
 }
 
 #[tokio::test]
@@ -831,4 +933,44 @@ async fn a_web_page_opens_for_the_person_in_a_new_window_at_once() {
     );
     drop(ownership);
     lease.lock().await.release();
+}
+
+#[tokio::test]
+async fn process_confirmation_requires_one_surviving_pid_and_a_complete_pinned_inventory() {
+    for case in [
+        Probe::Exited,
+        Probe::DifferentPid,
+        Probe::SessionLost,
+        Probe::Malformed,
+    ] {
+        let (launched, result, _) = open_installed_probe(case).await;
+        assert_eq!(launched.len(), 1);
+        let error = result.unwrap_err();
+        assert!(error.details.get("opened").is_none());
+    }
+    let (_, result, _) = open_installed_probe(Probe::Forwarding).await;
+    assert_eq!(result.unwrap()["opened"], true);
+}
+
+#[tokio::test]
+async fn only_the_same_install_in_the_same_session_can_have_its_stale_job_cleared_and_retried() {
+    let (launched, result, _) = open_installed_probe(Probe::Retry).await;
+    assert_eq!(launched.len(), 2);
+    assert_eq!(result.unwrap()["opened"], true);
+    let (launched, result, _) = open_installed_probe(Probe::OtherJob).await;
+    assert_eq!(launched.len(), 1);
+    assert_eq!(result.unwrap()["opened"], false);
+    let (launched, result, _) = open_installed_probe(Probe::ReplacedBeforeRetry).await;
+    assert_eq!(launched.len(), 1);
+    assert_eq!(result.unwrap_err().code, Code::Input);
+}
+
+#[tokio::test]
+async fn a_lost_open_reply_stays_uncertain_and_a_repair_that_found_nothing_keeps_the_failure() {
+    let (launched, lost, _) = open_installed_probe(Probe::LostReply).await;
+    assert_eq!(launched.len(), 1);
+    assert!(lost.unwrap_err().uncertain);
+    let (launched, failed, _) = open_installed_probe(Probe::NoJob).await;
+    assert_eq!(launched.len(), 1);
+    assert_eq!(failed.unwrap()["opened"], false);
 }

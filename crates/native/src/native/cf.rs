@@ -36,6 +36,40 @@ unsafe fn record(dictionary: CFRetained<CFDictionary>) -> CFRetained<Record> {
     unsafe { CFRetained::cast_unchecked(dictionary) }
 }
 
+/// Read the app names from the exact Info.plist bytes verified by the
+/// install worker. A malformed dictionary cannot rule out an alias.
+pub fn bundle_names(bytes: &[u8]) -> Option<Vec<String>> {
+    use objc2_core_foundation::{CFData, CFPropertyListCreateWithData};
+    let data = CFData::from_bytes(bytes);
+    // SAFETY: the default allocator copies a live CFData into an immutable
+    // property list. Both optional output pointers are unused.
+    let plist = unsafe {
+        CFPropertyListCreateWithData(
+            None,
+            Some(&data),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    }?;
+    let dictionary = plist.downcast::<CFDictionary>().ok()?;
+    // SAFETY: the parsed property list contains only CF objects.
+    let fields = unsafe { record(dictionary) };
+    let mut names = Vec::new();
+    for key in ["CFBundleName", "CFBundleDisplayName"] {
+        if let Some(value) = value(&fields, key) {
+            let name = value.downcast_ref::<CFString>()?.to_string();
+            if name.len() > 1024 {
+                return None;
+            }
+            if !name.is_empty() && !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    Some(names)
+}
+
 /// The window server's record of this graphical session.
 pub fn session() -> Option<CFRetained<Record>> {
     // SAFETY: the session dictionary is a property list of CF values.

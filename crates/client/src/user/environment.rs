@@ -241,25 +241,33 @@ pub(crate) async fn install_states_in(
     client: &Client,
     login: &atlas_core::user::User,
     unique: &[String],
+    launch: Option<&str>,
 ) -> Result<Vec<InstallState>> {
     let helper = helper_name(login.uid)?;
     let mut listed = Vec::new();
     for batch in unique.chunks(crate::environment::installs::ASKED) {
         let request = Request::Installs {
             ids: batch.to_vec(),
+            launch: launch.map(str::to_owned),
         };
         let answer = crate::environment::one_off::read(
             send(client, &helper, None, request).await?,
             "installs",
             "The helper's word on its installs was malformed",
         )?;
-        listed.extend(
-            answer["installs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|install| serde_json::from_value(install.clone()).ok()),
-        );
+        for row in answer["installs"].as_array().into_iter().flatten() {
+            match serde_json::from_value(row.clone()) {
+                Ok(row) => listed.push(row),
+                Err(cause) if launch.is_some() => {
+                    return Err(Error::new(
+                        Code::Protocol,
+                        "The helper returned a malformed install",
+                    )
+                    .with_source(cause));
+                }
+                Err(_) => {}
+            }
+        }
     }
     Ok(listed)
 }

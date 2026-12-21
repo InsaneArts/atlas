@@ -66,6 +66,11 @@ pub(crate) struct Verified {
 }
 
 impl Verified {
+    /// The home directory reported by this verified helper.
+    pub(crate) fn helper_home(&self) -> Result<&std::path::Path> {
+        self.observation.helper_home()
+    }
+
     /// The session as it was verified.
     pub(crate) fn session(&self) -> &Session {
         &self.session

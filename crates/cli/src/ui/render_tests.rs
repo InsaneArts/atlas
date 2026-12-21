@@ -186,6 +186,13 @@ fn errors_say_what_happened_and_what_to_do() {
 
     let unsure = Error::new(Code::Transport, "The helper stopped answering").uncertain();
     assert!(error(&unsure).contains("don't repeat it"));
+    let copied = error(&unsure.with(
+        "copied",
+        json!([{"from":"/private/report","to":"/some/copy"}]),
+    ));
+    assert!(copied.contains("don't repeat it"));
+    assert!(copied.contains("copied first to"));
+    assert!(!copied.contains("/private/report"));
 }
 
 #[test]
@@ -1079,6 +1086,15 @@ fn an_open_names_its_copy_whether_or_not_it_launched() {
     );
     assert!(opened.out.starts_with("✓ Opened App.app"), "{}", opened.out);
     assert!(opened.out.contains("copied first to"), "{}", opened.out);
+
+    let installed = show(
+        View::Open("Probe".into()),
+        json!({"ok":true,"opened":true,"path":"/Users/helper/Applications/Probe.app"}),
+    );
+    assert_eq!(
+        installed.out,
+        "✓ Opened Probe from /Users/helper/Applications/Probe.app"
+    );
 
     let refused = show(
         View::Open("App.app".into()),

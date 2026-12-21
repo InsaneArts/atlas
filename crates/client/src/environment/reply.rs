@@ -158,6 +158,9 @@ pub(crate) enum InstallSeen {
 pub(crate) struct InstallState {
     pub(crate) install_id: String,
     pub(crate) phase: Lenient<InstallSeen>,
+    /// The bundle's own names, where known, in addition to its filename.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) aliases: Option<Vec<String>>,
     /// Whether its destination holds the exact folder Atlas placed; not
     /// said of an install with no record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -177,6 +180,7 @@ impl InstallState {
         Self {
             install_id: id.to_owned(),
             phase: phase.into(),
+            aliases: None,
             verified,
             recorded: None,
             placed: None,
@@ -202,6 +206,9 @@ pub(crate) struct InstalledApp {
 /// unchanged, and what runs from it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Placed {
+    /// Present when the install fingerprint includes its main program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) executable: Option<String>,
     pub(crate) path: PathBuf,
     pub(crate) root: Node,
     #[serde(default)]

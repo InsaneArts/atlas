@@ -312,6 +312,15 @@ impl Client {
         }
     }
 
+    /// Keep the final launch outcome even if an intermediate command
+    /// succeeded. A missing acknowledgement always stays uncertain.
+    pub(crate) async fn record_open_failure(&self, error: &Error, elapsed: Duration) {
+        if self.doing.is_some() {
+            let reply = json!({"ok": false, "code": recorded_code(error)});
+            let _ = self.record(&json!({"op": "run"}), &reply, elapsed).await;
+        }
+    }
+
     /// Record that a command began, so what it does shows while it runs;
     /// the row it ends with stands for it after.
     pub(super) async fn record_start(&self, request: &Value) -> Result<()> {

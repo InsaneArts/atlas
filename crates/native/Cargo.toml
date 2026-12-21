@@ -36,7 +36,7 @@ objc2-app-kit = { workspace = true, features = ["std", "NSImage", "NSRunningAppl
 objc2-application-services = { workspace = true, features = ["std", "HIServices", "AXError", "AXUIElement", "AXValue", "libc"] }
 objc2-core-audio = { workspace = true, features = ["std", "AudioHardware", "block2", "dispatch2", "objc2", "objc2-core-audio-types", "objc2-foundation"] }
 objc2-core-audio-types = { workspace = true, features = ["std", "CoreAudioBaseTypes"] }
-objc2-core-foundation = { workspace = true, features = ["std", "block2", "CFArray", "CFCGTypes", "CFData", "CFDictionary", "CFError", "CFNotificationCenter", "CFNumber", "CFRunLoop", "CFString", "CFURL"] }
+objc2-core-foundation = { workspace = true, features = ["std", "block2", "CFArray", "CFCGTypes", "CFData", "CFDictionary", "CFError", "CFNotificationCenter", "CFNumber", "CFPropertyList", "CFRunLoop", "CFString", "CFURL"] }
 objc2-core-graphics = { workspace = true, features = ["std", "CGBitmapContext", "CGColorSpace", "CGContext", "CGDataProvider", "CGDirectDisplay", "CGEvent", "CGEventSource", "CGEventTypes", "CGImage", "CGRemoteOperation", "CGSession", "CGWindow"] }
 objc2-core-media = { workspace = true, features = ["std", "CMFormatDescription", "CMSampleBuffer", "CMSync", "CMTime", "objc2-core-video"] }
 objc2-core-video = { workspace = true, features = ["std", "CVBase", "CVBuffer", "CVPixelBuffer", "CVImageBuffer", "CVReturn"] }

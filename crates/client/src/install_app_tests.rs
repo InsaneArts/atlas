@@ -1,7 +1,6 @@
 use super::*;
 use crate::{
     host_session::{Host, HostSession},
-    task::Task,
     test_support::Helper,
 };
 use atlas_core::test_support::UID;
@@ -113,6 +112,210 @@ fn claimed(client: &Client, task: &Task) -> Vec<(Owned, State)> {
         .collect()
 }
 
+fn probe_task(session: &str) -> Task {
+    let host = HostSession::new(Host::Codex, session).unwrap();
+    Task::of(host.key(), Some("probe")).unwrap()
+}
+
+#[test]
+fn only_a_complete_read_of_the_current_task_can_rule_out_an_install() {
+    let directory = tempfile::tempdir().unwrap();
+    let task = probe_task("current");
+    let other_task = probe_task("other");
+    let tasks = Tasks::at(directory.path());
+    let lookup = || install_named(&tasks, &task, "Probe");
+    let folder = directory.path().join("tasks");
+    let current = folder.join(format!("{}.json", task.key()));
+    let other_path = folder.join(format!("{}.json", other_task.key()));
+    let owned = Owned::Install {
+        id: Token::new(),
+        app: "Probe".into(),
+    };
+    assert_eq!(lookup().unwrap(), None);
+    Claims::in_store(Tasks::at(directory.path()), other_task)
+        .claim(&owned, State::Made)
+        .unwrap();
+    assert_eq!(lookup().unwrap(), None);
+
+    let mut record: Value = serde_json::from_slice(&fs::read(&other_path).unwrap()).unwrap();
+    fs::write(&other_path, "{broken").unwrap();
+    assert_eq!(lookup().unwrap(), None);
+    fs::write(&current, "{broken").unwrap();
+    assert_eq!(lookup().unwrap_err().code, Code::State);
+    record["key"] = json!(task.key());
+    fs::write(&current, record.to_string()).unwrap();
+    assert_eq!(lookup().unwrap_err().code, Code::State);
+    record["session"] = json!(task.session());
+    record["owned"][0]["state"] = json!("unknown");
+    fs::write(&current, record.to_string()).unwrap();
+    assert_eq!(lookup().unwrap_err().code, Code::State);
+}
+
+#[test]
+fn two_live_installs_with_the_same_label_cannot_select_a_launch_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let task = probe_task("current");
+    let claims = Claims::in_store(Tasks::at(directory.path()), task.clone());
+    for label in ["Probe", "probe"] {
+        claims
+            .claim(
+                &Owned::Install {
+                    id: Token::new(),
+                    app: label.into(),
+                },
+                State::Made,
+            )
+            .unwrap();
+    }
+    let error = install_named(&Tasks::at(directory.path()), &task, "Probe").unwrap_err();
+    assert_eq!(error.code, Code::State);
+}
+
+#[tokio::test]
+async fn an_install_is_selected_by_its_full_name_even_when_the_claim_is_shortened() {
+    let directory = tempfile::tempdir().unwrap();
+    let (client, helper, task) = tasked(directory.path());
+    let app = "Example Project Development Preview Application";
+    let label = bounded(app);
+    let other = format!("{app} Canary");
+    assert_eq!(label, bounded(&other));
+    let id = Token::new();
+    Claims::in_store(Tasks::at(client.output_dir().unwrap()), task)
+        .claim(
+            &Owned::Install {
+                id: id.clone(),
+                app: label,
+            },
+            State::Made,
+        )
+        .unwrap();
+    let path = format!("/Users/helper/Applications/{app}.app");
+    let worker = Some(json!({"ok": true, "installs": [{
+        "installId": id, "phase": "installed", "verified": true, "unchanged": true, "executable": "Runner",
+        "app": app, "path": path, "present": true, "bundleId":"dev.example.probe", "aliases":["Native Probe"], "root": {"device": 1, "inode": 2}
+    }]}));
+    helper
+        .serve(
+            async {
+                for name in [
+                    app.to_lowercase(),
+                    format!("{app}.app"),
+                    format!("{app}.APP"),
+                    "Native Probe".to_owned(),
+                    "DEV.EXAMPLE.PROBE".to_owned(),
+                ] {
+                    let found = installed_path(&client, &name, Path::new("/Users/helper"))
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        found.as_ref().map(|launch| launch.path.as_str()),
+                        Some(path.as_str())
+                    );
+                }
+                let error = installed_path(&client, &other, Path::new("/Users/helper"))
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.code, Code::Input);
+                assert_eq!(error.details["installId"], json!(id));
+            },
+            |request| answer(request, &worker),
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_claimed_install_requires_one_matching_verified_record_before_opening() {
+    let directory = tempfile::tempdir().unwrap();
+    let (client, helper, task) = tasked(directory.path());
+    let claims = Claims::in_store(Tasks::at(client.output_dir().unwrap()), task);
+    let id = Token::new();
+    let owned = Owned::Install {
+        id: id.clone(),
+        app: "Probe".into(),
+    };
+    claims.claim(&owned, State::Intent).unwrap();
+    assert_eq!(
+        installed_path(&client, "Probe", Path::new("/Users/helper"))
+            .await
+            .unwrap_err()
+            .code,
+        Code::Input
+    );
+    claims.claim(&owned, State::Made).unwrap();
+
+    let row = json!({
+        "installId": id, "phase": "installed", "verified": true, "unchanged": true, "executable": "Runner",
+        "app": "Probe", "aliases": [], "path": "/Users/helper/Applications/Probe.app",
+        "present": true, "root": {"device": 1, "inode": 2}
+    });
+    let changed = |field: &str, value: Value| {
+        let mut altered = row.clone();
+        altered[field] = value;
+        json!([altered])
+    };
+    let cases = [
+        json!([]),
+        json!([row, row]),
+        changed("installId", json!(Token::new())),
+        changed("phase", json!("holding")),
+        changed("verified", json!(false)),
+        changed("present", json!(false)),
+        changed("unchanged", json!(false)),
+        changed("unchanged", Value::Null),
+        changed("executable", json!("../Runner")),
+        changed("path", json!("/Users/other/Applications/Probe.app")),
+        changed("path", json!("/Users/helper/Applications/Other.app")),
+        changed("path", json!("/Users/helper/held/Probe.app")),
+        changed("path", json!("/Users/helper/../Applications/Probe.app")),
+        changed("path", json!("Applications/Probe.app")),
+    ];
+    let worker = Some(json!({"ok": true, "installs": [row]}));
+    let absent = helper
+        .serve(
+            installed_path(&client, "Other", Path::new("/Users/helper")),
+            |request| answer(request, &worker),
+        )
+        .await
+        .unwrap();
+    assert_eq!(absent, None);
+    let mut replies = cases.iter();
+    helper
+        .serve(
+            async {
+                for case in &cases {
+                    let error = installed_path(&client, "Probe", Path::new("/Users/helper"))
+                        .await
+                        .unwrap_err();
+                    assert_eq!(error.code, Code::Input, "{case}: {error}");
+                    assert_eq!(error.details["installId"], json!(id));
+                }
+            },
+            |request| {
+                assert_eq!(request["argv"][1], "environment-worker");
+                answer(
+                    request,
+                    &Some(json!({"ok": true, "installs": replies.next().unwrap()})),
+                )
+            },
+        )
+        .await;
+    assert!(replies.next().is_none());
+    let lost = helper
+        .serve(
+            installed_path(&client, "Probe", Path::new("/Users/helper")),
+            |request| answer(request, &None),
+        )
+        .await;
+    assert!(lost.is_err(), "a lost response cannot rule out an install");
+    claims.claim(&owned, State::Gone).unwrap();
+    assert_eq!(
+        installed_path(&client, "Probe", Path::new("/Users/helper"))
+            .await
+            .unwrap(),
+        None
+    );
+}
+
 #[tokio::test]
 async fn an_install_the_helper_made_is_claimed_made_for_its_task() {
     let directory = tempfile::tempdir().unwrap();
@@ -203,4 +406,40 @@ async fn a_refused_app_list_installs_and_claims_nothing() {
     assert_eq!((error.code, error.uncertain), (Code::Busy, false));
     let output = client.output_dir().unwrap();
     assert!(Tasks::at(output).load(task.key()).is_none());
+}
+
+#[tokio::test]
+async fn a_display_name_shared_with_another_install_cannot_select_either_of_them() {
+    let directory = tempfile::tempdir().unwrap();
+    let (client, helper, task) = tasked(directory.path());
+    let claims = Claims::in_store(Tasks::at(client.output_dir().unwrap()), task);
+    let mut rows = Vec::new();
+    for app in ["First", "Second"] {
+        let id = Token::new();
+        claims
+            .claim(
+                &Owned::Install {
+                    id: id.clone(),
+                    app: app.into(),
+                },
+                State::Made,
+            )
+            .unwrap();
+        rows.push(json!({
+            "installId": id, "phase":"installed", "verified":true, "unchanged":true,
+            "present":true, "executable":"Runner", "app":app, "aliases":["Shown"],
+            "path":format!("/Users/helper/Applications/{app}.app"),
+            "root":{"device":1,"inode":rows.len()+1}
+        }));
+    }
+    let worker = Some(json!({"ok":true,"installs":rows}));
+    let error = helper
+        .serve(
+            installed_path(&client, "Shown", Path::new("/Users/helper")),
+            |request| answer(request, &worker),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, Code::Input);
+    assert!(error.error.contains("More than one"));
 }

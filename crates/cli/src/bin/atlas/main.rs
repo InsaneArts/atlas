@@ -389,12 +389,22 @@ fn or_logged_out(error: Error, config: &std::path::Path) -> Error {
     match config.desktop().kind() {
         // This Mac can see whether the second login is logged out.
         Kind::User(login) => match atlas_core::user::logins::absence(login.uid) {
-            Some(atlas_core::session::Absence::LoggedOut(_)) => Error::new(
-                Code::LoggedOut,
-                "The helper is logged out (after a restart or a log-out)",
-            ),
+            Some(atlas_core::session::Absence::LoggedOut(_)) => logged_out_after(error),
             _ => error,
         },
+    }
+}
+
+/// The helper can log out after a file handoff but before Atlas can
+/// confirm a launch. Preserve those copies across the diagnosis.
+fn logged_out_after(mut error: Error) -> Error {
+    let logged_out = Error::new(
+        Code::LoggedOut,
+        "The helper is logged out (after a restart or a log-out)",
+    );
+    match error.details.remove("copied") {
+        Some(copied) => logged_out.with("copied", copied),
+        None => logged_out,
     }
 }
 

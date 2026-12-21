@@ -95,12 +95,16 @@ impl ReplyFacts {
     /// Copies are known by `copies`, those of the desktop the reply came from.
     pub fn new(kind: Kind, result: &Result<Value>, copies: &Copies) -> Self {
         let refused_code = |code: &str| matches!(code, "busy" | "stopped" | "uncertain");
+        let copied = |items: &Value| Left::Copied(tokens(items, "to", copies).collect());
         let reply = match result {
             Err(error) => {
                 return Self {
                     kind,
                     refusal: !error.uncertain && refused_code(error.code.as_str()),
-                    left: Left::None,
+                    left: match (kind, error.details.get("copied")) {
+                        (Kind::Open, Some(items)) => copied(items),
+                        _ => Left::None,
+                    },
                 };
             }
             Ok(reply) => reply,
@@ -110,7 +114,7 @@ impl ReplyFacts {
             Kind::Screenshot if success => {
                 capture_named(&reply["path"]).map_or(Left::None, Left::Capture)
             }
-            Kind::Open => Left::Copied(tokens(&reply["copied"], "to", copies).collect()),
+            Kind::Open => copied(&reply["copied"]),
             Kind::Close if success => {
                 Left::Removed(tokens(&reply["removed"], "", copies).collect())
             }

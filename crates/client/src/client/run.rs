@@ -240,19 +240,17 @@ impl Client {
         argv: Vec<String>,
         limit: usize,
     ) -> Result<Finished> {
-        self.run_finished_under(ownership, None, argv, limit).await
+        self.run_finished_under(Run::owned(ownership), argv, limit)
+            .await
     }
 
-    /// [`Client::run_finished`], sent only while `lease` still holds, when
-    /// it names the person's lease and its token.
+    /// Decode a completed command with the caller's verified session or lease.
     pub(crate) async fn run_finished_under(
         &self,
-        ownership: &Ownership,
-        lease: Option<(&SharedLease, &str)>,
+        run: Run<'_>,
         argv: Vec<String>,
         limit: usize,
     ) -> Result<Finished> {
-        let run = Run::owned(ownership).leased(lease);
         let reply = accepted(self.run(argv, run).await?)?;
         Ok(Finished::decode(&reply, limit))
     }

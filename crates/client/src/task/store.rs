@@ -63,6 +63,31 @@ impl Store {
         }
     }
 
+    /// A lookup that may choose a different app when the task has no
+    /// claim must prove absence. Never consult another task's record.
+    pub(crate) fn load_claims(&self, task: &Task) -> Result<Option<Record>> {
+        let missing = |path: &Path| {
+            std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        };
+        if missing(self.folder.directory())
+            || (self.folder.exists() && missing(&self.folder.path(task.key())))
+        {
+            return Ok(None);
+        }
+        let record = self.load(task.key()).filter(|record| {
+            record.session == *task.session()
+                && record.name.as_ref() == task.name()
+                && record.claims().count() == record.owned.len()
+        });
+        record.map(Some).ok_or_else(|| {
+            Error::new(
+                Code::State,
+                "Atlas could not read this task's claims completely to check its installs",
+            )
+        })
+    }
+
     /// The records of `session`'s tasks, of the newest [`LISTED`] records
     /// in the folder, oldest first; nothing they name is looked at.
     pub(crate) fn of_session(&self, session: &Key) -> Vec<Record> {

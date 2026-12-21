@@ -3,18 +3,18 @@
 //! there, and record it so `atlas cleanup --apply` moves it aside once the
 //! task is done, unless it changed meanwhile. The install is claimed for
 //! the task before the helper is asked, so a crash on the way leaves it
-//! findable by its ID; and it is the task's own install that `open --app
-//! NAME` falls back to when LaunchServices does not know the name yet.
+//! findable by its ID. For a live claim, `open --app NAME` requires the
+//! helper to verify that install before opening it by path.
 use crate::{
-    client::Client,
+    client::{AppList, AppRow, Client},
     environment,
     handoff::{self, Target},
-    task::{Claims, Owned, State, store::Store as Tasks},
+    task::{Claims, Owned, State, Task, store::Store as Tasks},
 };
 use atlas_core::{
     error::{Code, Error, Result},
     files::Token,
-    name::same_text,
+    name::{bounded, same_text},
 };
 use serde_json::Value;
 use std::{
@@ -46,10 +46,10 @@ pub async fn install(client: &Client, path: &Path) -> Result<Value> {
         std::slice::from_ref(&target),
         &handoff::Copies::of(&client.desktop()),
     )?;
-    let app = atlas_core::name::bounded(name.trim_end_matches(".app"));
+    let app = bounded(name.strip_suffix(".app").unwrap_or(&name));
     let output = client.output_dir()?;
     let claims = Claims::in_store(Tasks::at(output), task.clone());
-    if let Some(earlier) = earlier_install(&Tasks::at(output), task.key(), &app) {
+    if let Some((earlier, _)) = install_named(&Tasks::at(output), &task, &app)? {
         return Err(Error::new(
             Code::Input,
             format!(
@@ -134,48 +134,172 @@ fn bundle(path: &Path) -> Result<(PathBuf, String)> {
     }
 }
 
-/// The install of an app named `app` that task `task` made and has not
-/// cleaned up yet, by its ID.
-fn earlier_install(tasks: &Tasks, task: &crate::host_session::Key, app: &str) -> Option<Token> {
-    install_named(tasks, task, app, State::live)
+/// The live install claim for the bounded app name kept in the task record.
+fn install_named(tasks: &Tasks, task: &Task, app: &str) -> Result<Option<(Token, State)>> {
+    let Some(record) = tasks.load_claims(task)? else {
+        return Ok(None);
+    };
+    let mut matching = record.claims().filter_map(|(owned, state)| match owned {
+        Owned::Install { id, app: named } if state.live() && same_text(&named, app) => {
+            Some((id, state))
+        }
+        _ => None,
+    });
+    let first = matching.next();
+    if matching.next().is_some() {
+        return Err(Error::new(
+            Code::State,
+            "This task has more than one install with that name. Check them with atlas cleanup.",
+        ));
+    }
+    Ok(first)
 }
 
-/// The install of an app named `app` that task `task` claims in a state
-/// `wanted` takes, by its ID.
-fn install_named(
-    tasks: &Tasks,
-    task: &crate::host_session::Key,
-    app: &str,
-    wanted: impl Fn(State) -> bool,
-) -> Option<Token> {
-    tasks
-        .load(task)?
-        .claims()
-        .find_map(|(owned, state)| match owned {
-            Owned::Install { id, app: named } if same_text(&named, app) && wanted(state) => {
-                Some(id)
+/// The task install selected for a launch, including the executable
+/// and folder identity that must still agree on a retry.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Launch {
+    pub(crate) path: String,
+    id: Token,
+    root: environment::model::Node,
+    executable: PathBuf,
+    bundle_id: Option<String>,
+}
+
+impl Launch {
+    fn verified(id: &Token, found: &environment::InstallState, home: &Path) -> Result<Self> {
+        let path = found.launch_path(home).ok_or_else(|| unverified(id))?;
+        let placed = found.placed.as_ref().ok_or_else(|| unverified(id))?;
+        let program = placed.executable.as_deref().ok_or_else(|| unverified(id))?;
+        Ok(Self {
+            path: path.to_owned(),
+            executable: placed.path.join("Contents/MacOS").join(program),
+            root: placed.root.clone(),
+            bundle_id: found
+                .recorded
+                .as_ref()
+                .and_then(|app| app.bundle_id.clone()),
+            id: id.clone(),
+        })
+    }
+
+    /// Check only the previously selected ID after handing off files,
+    /// before retrying, and when confirming a successful launch.
+    pub(crate) async fn recheck(&self, client: &Client, home: &Path) -> Result<Vec<u64>> {
+        let name = Path::new(&self.path)
+            .file_name()
+            .and_then(|file| file.to_str())
+            .ok_or_else(|| unverified(&self.id))?;
+        let answer =
+            environment::install_states(client, std::slice::from_ref(&self.id), Some(name)).await?;
+        if let [found] = answer.as_slice()
+            && found.install_id == self.id.as_str()
+            && Self::verified(&self.id, found, home)? == *self
+            && let Some(placed) = found.placed.as_ref()
+        {
+            return Ok(placed
+                .processes
+                .iter()
+                .filter(|process| self.executable.as_os_str() == process.executable.as_str())
+                .map(|process| u64::from(process.pid))
+                .collect());
+        }
+        Err(unverified(&self.id))
+    }
+
+    /// A running copy with the same ID can absorb open even when we give
+    /// macOS an explicit bundle path. Never report that as our launch.
+    pub(crate) fn running<'a>(&self, apps: &'a AppList) -> Result<Vec<&'a AppRow>> {
+        let mut found = Vec::new();
+        for row in apps.rows() {
+            let here = row
+                .executable()
+                .is_some_and(|path| self.executable.as_os_str() == path);
+            if let Some(id) = &self.bundle_id {
+                let same = row
+                    .bundle_id()
+                    .is_some_and(|other| id.eq_ignore_ascii_case(other));
+                if here != same {
+                    return Err(Error::new(Code::Input,
+                        "Another copy of the installed app may be running. Check atlas apps before opening it.")
+                        .with("installId", serde_json::json!(self.id)));
+                }
             }
+            if here {
+                found.push(row);
+            }
+        }
+        Ok(found)
+    }
+}
+
+fn unverified(id: &Token) -> Error {
+    Error::new(
+        Code::Input,
+        "Atlas could not verify this task's installed app. Check it with atlas cleanup.",
+    )
+    .with("installId", serde_json::json!(id))
+}
+
+/// Only a complete inventory can rule out a task-owned filename, display
+/// name or bundle ID. Never fall back to Launch Services on a bad claim.
+pub(crate) async fn installed_path(
+    client: &Client,
+    app: &str,
+    home: &Path,
+) -> Result<Option<Launch>> {
+    let Some(task) = &client.task else {
+        return Ok(None);
+    };
+    let tasks = Tasks::at(client.output_dir()?);
+    let Some(record) = tasks.load_claims(task)? else {
+        return Ok(None);
+    };
+    let installs: Vec<_> = record
+        .claims()
+        .filter_map(|(owned, state)| match owned {
+            Owned::Install { id, app } if state.live() => Some((id, app, state)),
             _ => None,
         })
-}
-
-/// Where the current task's own install of the app named `app` is in the
-/// helper, while the helper says its folder there is still the one Atlas
-/// placed; none for any other app, or when that cannot be told.
-pub(crate) async fn installed_path(client: &Client, app: &str) -> Option<String> {
-    let task = client.task.as_ref()?;
-    let tasks = Tasks::at(client.output_dir().ok()?);
-    let id = install_named(&tasks, task.key(), app, |state| state == State::Made)?;
-    let answer = environment::install_states(client, std::slice::from_ref(&id))
-        .await
-        .ok()?;
-    let found = answer
-        .into_iter()
-        .find(|found| found.install_id == id.as_str())?;
-    if !found.verified() {
-        return None;
+        .collect();
+    let name = environment::installs::stem(app);
+    if let Some((id, _, _)) = installs.iter().find(|(_, _, state)| *state != State::Made) {
+        return Err(unverified(id));
     }
-    Some(found.placed?.path.to_string_lossy().into_owned())
+    let ids: Vec<_> = installs.iter().map(|(id, _, _)| id.clone()).collect();
+    let answer = environment::install_states(client, &ids, Some(app)).await?;
+    let mut selected = None;
+    for (id, label, _) in installs {
+        let Some(found) = answer.iter().find(|row| row.install_id == id.as_str()) else {
+            return Err(unverified(&id));
+        };
+        let Some(recorded) = &found.recorded else {
+            return Err(unverified(&id));
+        };
+        // Versions through 0.1.5 stripped repeated extensions for the
+        // task label. Only the complete worker filename can select it.
+        if answer.len() != ids.len()
+            || found.aliases.is_none()
+            || (bounded(&recorded.app) != label
+                && bounded(recorded.app.trim_end_matches(".app")) != label)
+        {
+            return Err(unverified(&id));
+        }
+        if !found.matches(app) {
+            if same_text(&bounded(name), &label) {
+                return Err(unverified(&id));
+            }
+            continue;
+        }
+        if selected.is_some() {
+            return Err(Error::new(
+                Code::Input,
+                "More than one task install matches this name. Choose a unique bundle filename.",
+            ));
+        }
+        selected = Some(Launch::verified(&id, found, home)?);
+    }
+    Ok(selected)
 }
 
 #[cfg(test)]

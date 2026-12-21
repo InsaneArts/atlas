@@ -288,6 +288,30 @@ fn open_folder(parent: &impl AsFd, name: &CStr) -> Printed<fs::File> {
 /// The SHA-256 of the plain file `name` in `folder`, opened without
 /// following a link; none when nothing plain is there.
 fn file_digest(folder: &fs::File, name: &CStr) -> Printed<Option<String>> {
+    let Some(file) = plain_file(folder, name)? else {
+        return Ok(None);
+    };
+    atlas_core::digest::read_sha256(&file)
+        .map(Some)
+        .map_err(Unprinted::read)
+}
+
+/// Names from the original Info.plist, including for old records. Read
+/// only its bounded bytes when ruling out unrelated installs by name.
+pub(super) fn aliases(root: &fs::File, print: &BundlePrint) -> Option<Vec<String>> {
+    use std::io::Read;
+    const MAX_INFO: u64 = 8 * 1024 * 1024;
+    let contents = open_folder(root, c"Contents").ok()?;
+    let info = plain_file(&contents, c"Info.plist").ok()??;
+    let mut bytes = Vec::new();
+    info.take(MAX_INFO + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_INFO || atlas_core::digest::bytes_sha256(&bytes) != print.info {
+        return None;
+    }
+    atlas_native::native::cf::bundle_names(&bytes)
+}
+
+fn plain_file(folder: &fs::File, name: &CStr) -> Printed<Option<fs::File>> {
     let opened = openat(
         folder.as_fd(),
         name,
@@ -302,9 +326,7 @@ fn file_digest(folder: &fs::File, name: &CStr) -> Printed<Option<String>> {
     if !file.metadata().map_err(Unprinted::read)?.is_file() {
         return Ok(None);
     }
-    atlas_core::digest::read_sha256(&file)
-        .map(Some)
-        .map_err(Unprinted::read)
+    Ok(Some(file))
 }
 
 #[cfg(test)]
