@@ -320,6 +320,7 @@ struct Page {
     /// The windows on screen once the app launched.
     shown: Vec<Value>,
     hidden: Vec<Value>,
+    settled_hidden: Vec<Value>,
     first_ordinary: Option<Vec<Value>>,
     forwarders: Vec<(Value, Option<Start>)>,
     peer_delay: usize,
@@ -352,6 +353,7 @@ impl Page {
             open: Some(open),
             shown,
             hidden: Vec::new(),
+            settled_hidden: Vec::new(),
             first_ordinary: None,
             forwarders: Vec::new(),
             peer_delay: 0,
@@ -475,6 +477,9 @@ async fn open_page(page: Page) -> Opened {
                                 windows.clone_from(first);
                             }
                             windows.extend(page.hidden.clone());
+                            if reads > 3 {
+                                windows.extend(page.settled_hidden.clone());
+                            }
                         }
                     }
                     return Some(
@@ -696,6 +701,76 @@ async fn only_hidden_untitled_backing_surfaces_can_accompany_a_new_browser_windo
             "unknown" => changed.hidden[1]["title"] = Value::Null,
             "other size" => changed.hidden[0]["bounds"]["height"] = json!(31),
             _ => changed.hidden[1]["bounds"]["x"] = json!(2),
+        }
+        assert!(no_window(&open_page(changed).await.claims), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn a_cold_page_waits_for_its_unidentified_surface_to_prove_it_is_backing() {
+    let chrome = |number| shown_window("Google Chrome", 812, number, 0);
+    let mut bar = shown_window("Window Server", 999, 1, 24);
+    bar["bounds"] = json!({"x":0,"y":0,"width":1512,"height":30});
+    let mut strip = chrome(3);
+    strip["bounds"] = bar["bounds"].clone();
+    strip["title"] = json!("");
+    let mut pending = chrome(3);
+    pending["bounds"] = json!({"x":0,"y":0,"width":0,"height":0});
+    let mut tab = chrome(2);
+    tab["bounds"] = pending["bounds"].clone();
+    tab["title"] = json!("New Tab");
+    let mut page = Page::new(
+        "Google Chrome",
+        "com.google.Chrome",
+        vec![],
+        vec![bar.clone()],
+    );
+    page.running = false;
+    page.first_ordinary = Some(vec![pending.clone(), tab.clone()]);
+    page.settled = Some(vec![bar, chrome(2)]);
+    page.settled_hidden.push(strip.clone());
+    assert_eq!(open_page(page.clone()).await.reply["window"], 2);
+    page.first_ordinary = Some(vec![tab, pending]);
+    assert_eq!(open_page(page.clone()).await.reply["window"], 2);
+
+    for case in [
+        "gone",
+        "different id",
+        "unknown",
+        "unsized",
+        "visible",
+        "real window",
+        "same id twice",
+        "wrong owner",
+        "wrong process",
+        "new page",
+        "warm",
+        "two unknown",
+        "two titled",
+        "old id",
+        "already visible",
+        "third window",
+    ] {
+        let mut changed = page.clone();
+        let first = changed.first_ordinary.as_mut().unwrap();
+        let later = changed.settled_hidden.first_mut().unwrap();
+        match case {
+            "gone" => changed.settled_hidden.clear(),
+            "different id" => later["number"] = json!(4),
+            "unknown" => later["title"] = Value::Null,
+            "unsized" => later["bounds"] = first[1]["bounds"].clone(),
+            "visible" => changed.settled.as_mut().unwrap().push(strip.clone()),
+            "real window" => later["bounds"] = chrome(3)["bounds"].clone(),
+            "same id twice" => changed.settled_hidden.push(strip.clone()),
+            "wrong owner" => later["owner"] = json!("Safari"),
+            "wrong process" => later["pid"] = json!(999),
+            "new page" => changed.settled.as_mut().unwrap()[1] = chrome(4),
+            "warm" => changed.running = true,
+            "two unknown" => first[0]["title"] = Value::Null,
+            "two titled" => first[1]["title"] = json!("Second"),
+            "old id" => changed.open = Some(vec![shown_window("Editor", 999, 3, 0)]),
+            "already visible" => changed.shown.push(first[1].clone()),
+            _ => first.push(chrome(4)),
         }
         assert!(no_window(&open_page(changed).await.claims), "{case}");
     }

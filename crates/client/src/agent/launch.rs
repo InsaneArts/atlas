@@ -642,6 +642,7 @@ fn backing_shape(window: &Window, shown: &Shown) -> bool {
 #[derive(Clone, Copy)]
 enum Sighting {
     Waiting,
+    Starting { page: i64, unresolved: i64 },
     Appearing(i64),
     Visible(i64),
 }
@@ -654,9 +655,63 @@ fn unsized_surface(window: &Window) -> bool {
 }
 
 impl OpenBefore {
+    /// A cold browser can allocate its titled page and a second, as yet
+    /// unidentified surface together. Track both until the next sample.
+    fn starting_pair(
+        &self,
+        pid: i64,
+        start: Start,
+        all: &Shown,
+        shown: &Shown,
+        pair: [&Window; 2],
+    ) -> Option<Sighting> {
+        if self.browser != Browser::Absent {
+            return None;
+        }
+        for window in pair {
+            if !unsized_surface(window)
+                || window.number <= self.highest
+                || !all.holds(pid, start, window.number)?
+                || window.owner.as_deref().and_then(browser_id) != Some(self.id)
+                || shown.windows.iter().any(|w| w.number == window.number)
+            {
+                return None;
+            }
+        }
+        let [a, b] = pair;
+        let (page, other) = if a.title.is_none() { (b, a) } else { (a, b) };
+        (other.title.is_none() && !page.title.as_deref()?.is_empty()).then_some(
+            Sighting::Starting {
+                page: page.number,
+                unresolved: other.number,
+            },
+        )
+    }
+
+    /// The unidentified ID must still exist in the same browser, now
+    /// positively identifiable as a hidden, untitled backing surface.
+    fn confirms_backing(
+        &self,
+        pid: i64,
+        start: Start,
+        all: &Shown,
+        shown: &Shown,
+        number: i64,
+    ) -> bool {
+        all.holds(pid, start, number) == Some(true)
+            && !shown.windows.iter().any(|w| w.number == number)
+            && all.windows.iter().any(|w| {
+                w.number == number
+                    && w.layer == 0
+                    && w.owner.as_deref().and_then(browser_id) == Some(self.id)
+                    && w.title.as_deref() == Some("")
+                    && backing_shape(w, shown)
+            })
+    }
+
     /// The inventories are taken in sequence. Remember an ID seen on
-    /// either side, even before both lists agree. Any ambiguity ends the
-    /// observation, including a second window seen on just one side.
+    /// either side, even before both lists agree. A second candidate
+    /// ends the observation unless both are still being allocated.
     fn sighting(&self, pid: i64, start: Start, all: &Shown, shown: &Shown) -> Option<Sighting> {
         let fresh =
             |w: &&Window| w.pid == pid && w.layer == 0 && !self.existing.contains(&w.number);
@@ -676,8 +731,14 @@ impl OpenBefore {
             return Some(Sighting::Waiting);
         };
         let number = window.number;
-        if number <= self.highest || ordinary.next().is_some() || on_screen.next().is_some() {
+        if number <= self.highest || on_screen.next().is_some() {
             return None;
+        }
+        if let Some(second) = ordinary.next() {
+            if screen.is_some() || ordinary.next().is_some() {
+                return None;
+            }
+            return self.starting_pair(pid, start, all, shown, [window, second]);
         }
         for (list, entry) in [(all, full), (shown, screen)] {
             if let Some(row) = entry {
@@ -771,6 +832,11 @@ async fn opened_window(
                 let current = before.sighting(pid, start, &all, &shown)?;
                 match (previous, current) {
                     (Sighting::Waiting, _) => {}
+                    (
+                        Sighting::Starting { page, unresolved },
+                        Sighting::Visible(id) | Sighting::Appearing(id),
+                    ) if page == id
+                        && before.confirms_backing(pid, start, &all, &shown, unresolved) => {}
                     (Sighting::Appearing(a), Sighting::Appearing(b) | Sighting::Visible(b))
                         if a == b => {}
                     (Sighting::Visible(a), Sighting::Visible(b)) if a == b => {
