@@ -45,7 +45,11 @@ pub(crate) struct CopyIdentity {
 /// For a running app, retain its identity through copy cleanup. Only
 /// a retry after the app exited has just a name to go by.
 pub(crate) enum ClosedApps {
-    Running(Vec<AppRow>),
+    Running {
+        apps: Vec<AppRow>,
+        /// Whether a path chose one build, so the app's others stay.
+        by_path: bool,
+    },
     Named(String),
 }
 
@@ -325,6 +329,11 @@ pub(crate) struct Removed {
     pub(crate) kept_others: usize,
     /// The copies that could not be removed.
     pub(crate) failed: Vec<Failed>,
+    /// The folders kept because an app still running may use them.
+    pub(crate) in_use: Vec<String>,
+    /// The copied apps kept because the name given means several different
+    /// ones, and none of them ran to say which.
+    pub(crate) unclear: Vec<String>,
 }
 
 /// A copy folder that could not be removed, and why.

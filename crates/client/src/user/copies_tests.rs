@@ -194,7 +194,10 @@ fn copies_in_use_are_kept() {
             apps(&["Finder", "Runner"]).rows(),
             None
         ),
-        Removed::default()
+        Removed {
+            in_use: vec![app.to_string_lossy().into_owned()],
+            ..Removed::default()
+        }
     );
     assert!(app.exists());
     let removed = remove_copies_in(
@@ -262,7 +265,10 @@ fn a_file_opened_by_any_app_alias_is_kept_until_the_app_quits() {
     label(&copy, &key("right")).unwrap();
     let kept = remove_copies_in(
         &root,
-        &ClosedApps::Running(apps.rows().to_vec()),
+        &ClosedApps::Running {
+            apps: apps.rows().to_vec(),
+            by_path: false,
+        },
         &[],
         Some(&key("left")),
     );
@@ -270,7 +276,10 @@ fn a_file_opened_by_any_app_alias_is_kept_until_the_app_quits() {
     assert!(copy.exists());
     let removed = remove_copies_in(
         &root,
-        &ClosedApps::Running(apps.rows().to_vec()),
+        &ClosedApps::Running {
+            apps: apps.rows().to_vec(),
+            by_path: false,
+        },
         &[],
         Some(&key("right")),
     );
@@ -333,7 +342,10 @@ fn a_copy_an_app_runs_from_is_in_use_even_without_its_name() {
     assert!(!in_use(&beside, running), "a folder whose name it begins");
     assert_eq!(
         remove_copies_in(&root, &ClosedApps::Named("runner".into()), running, None),
-        Removed::default()
+        Removed {
+            in_use: vec![app.to_string_lossy().into_owned()],
+            ..Removed::default()
+        }
     );
     age(&app, 8);
     prune_in(&root, running);
@@ -1132,28 +1144,136 @@ fn a_source_replaced_by_a_link_to_a_store_is_refused_as_it_is_copied_and_leaves_
     );
 }
 
+/// A copy folder under `root` holding Editor.app with bundle ID `id`.
+fn build(root: &Path, folder: &str, id: &str) -> PathBuf {
+    let folder = copy_folder(root, folder, "Editor.app");
+    fs::write(
+        folder.join("Editor.app/Contents/Info.plist"),
+        format!(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>"#),
+    )
+    .unwrap();
+    folder
+}
+
+#[test]
+fn builds_of_one_app_left_behind_all_go_and_another_sessions_never_blocks_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let own = [
+        build(&root, "first", "dev.editor"),
+        build(&root, "second", "DEV.editor"),
+    ];
+    let others = build(&root, "others", "dev.other");
+    label(&others, &key("other")).unwrap();
+
+    let removed = remove_copies_in(
+        &root,
+        &ClosedApps::Named("Editor".into()),
+        &[],
+        Some(&key("right")),
+    );
+    assert_eq!(removed.folders.len(), 2);
+    assert_eq!(removed.kept_others, 1);
+    assert!(removed.unclear.is_empty());
+    assert!(own.iter().all(|copy| !copy.exists()));
+    assert!(others.exists());
+}
+
+#[test]
+fn a_name_for_different_apps_keeps_them_but_not_the_documents_it_opened() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let first = build(&root, "first", "dev.first");
+    let other = build(&root, "other", "dev.other");
+    let note = copy_folder(&root, "note", "note.txt");
+    fs::write(note.join(OPENED_WITH), "Alpha\nAlpha.app\nEditor").unwrap();
+    let path = |folder: &Path| folder.join("Editor.app").to_string_lossy().into_owned();
+
+    let removed = remove_copies_in(&root, &ClosedApps::Named("Editor".into()), &[], None);
+    assert_eq!(removed.folders, [note.to_string_lossy()]);
+    let mut unclear = removed.unclear;
+    unclear.sort();
+    assert_eq!(unclear, [path(&first), path(&other)]);
+
+    // The path of one chooses it.
+    let named = ClosedApps::Named(path(&other));
+    let removed = remove_copies_in(&root, &named, &[], None);
+    assert_eq!(removed.folders, [other.to_string_lossy()]);
+    assert!(first.exists());
+}
+
+#[test]
+fn a_copy_goes_with_other_builds_of_its_app_only_when_closed_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let copy = build(&root, "copy", "dev.editor").join("Editor.app");
+    let goes = |id: &str, bundle: &str| {
+        let list = AppList::decode(serde_json::json!({"ok": true, "apps": [{"pid": 812,
+            "bundleId": id, "executable": format!("{bundle}/Contents/MacOS/Editor")}]}))
+        .unwrap();
+        [false, true].map(|by_path| goes_with(&list.rows()[0], &copy, by_path))
+    };
+    let own = copy.to_str().unwrap();
+    assert_eq!(goes("dev.editor", own), [true, true]);
+    let installed = "/Applications/Editor.app";
+    assert_eq!(goes("dev.editor", installed), [true, false]);
+    assert_eq!(goes("dev.other", installed), [false, false]);
+    let renamed = "/Applications/Other.app";
+    assert_eq!(goes("dev.editor", renamed), [false, false]);
+}
+
+#[test]
+fn a_path_still_finds_the_copies_once_its_app_has_quit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
+    let copy = build(&root, "copy", "dev.editor");
+    let note = copy_folder(&root, "note", "note.txt");
+    fs::write(note.join(OPENED_WITH), "Editor\nEditor.app\nShown").unwrap();
+    let app = copy.join("Editor.app");
+    let found = |path: &Path| {
+        let named = ClosedApps::Named(path.to_string_lossy().into_owned());
+        copies_of(&root, &named)
+    };
+
+    for path in [app.clone(), app.join("Contents/MacOS/Editor")] {
+        assert_eq!(found(&path), [note.clone(), copy.clone()]);
+    }
+    // Another build's path finds the documents, not this copy.
+    let elsewhere = Path::new("/Applications/Editor.app");
+    assert_eq!(found(elsewhere), std::slice::from_ref(&note));
+    for path in [app.join("Contents/Library/Inner.app"), root.join("Editor")] {
+        assert!(found(&path).is_empty(), "{path:?}");
+    }
+}
+
 #[test]
 fn closing_a_known_build_never_removes_another_copy_with_the_same_file_name() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("root");
     fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-    let first = copy_folder(&root, "first", "Editor.app");
-    let other = copy_folder(&root, "other", "Editor.app");
-    for (folder, id) in [(&first, "dev.first"), (&other, "dev.other")] {
-        fs::write(folder.join("Editor.app/Contents/Info.plist"),
-            format!(r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>"#)).unwrap();
-    }
+    let first = build(&root, "first", "dev.first");
+    let other = build(&root, "other", "dev.other");
     let rows = AppList::decode(serde_json::json!({"ok":true,"apps":[{
         "pid":812, "bundleId":"dev.first", "name":"Editor",
         "executable":first.join("Editor.app/Contents/MacOS/Editor")
     }]}))
     .unwrap();
-    assert!(copies_of(&root, &ClosedApps::Named("Editor".into())).is_empty());
+    let named = remove_copies_in(&root, &ClosedApps::Named("Editor".into()), &[], None);
+    assert!(named.folders.is_empty());
+    assert_eq!(named.unclear.len(), 2);
+    assert!(first.exists() && other.exists());
     assert_eq!(
         copies_of(&root, &ClosedApps::Named("dev.other".into())),
         std::slice::from_ref(&other)
     );
-    let closed = ClosedApps::Running(rows.rows().to_vec());
+    let closed = ClosedApps::Running {
+        apps: rows.rows().to_vec(),
+        by_path: false,
+    };
     let removed = remove_copies_in(&root, &closed, &[], None);
     assert_eq!(removed.folders, [first.to_string_lossy().into_owned()]);
     assert!(!first.exists());
@@ -1176,7 +1296,10 @@ fn a_nested_app_or_helper_keeps_its_outer_copy_in_use_but_cannot_remove_it() {
         }]}))
         .unwrap();
         assert!(in_use(&folder, apps.rows()), "{relative}");
-        let closed = ClosedApps::Running(apps.rows().to_vec());
+        let closed = ClosedApps::Running {
+            apps: apps.rows().to_vec(),
+            by_path: false,
+        };
         assert!(copies_of(&root, &closed).is_empty(), "{relative}");
         assert!(folder.exists());
     }
@@ -1189,7 +1312,10 @@ fn a_path_based_opener_identifies_the_documents_app_even_when_display_names_coll
         "executable":"/Applications/Alpha.app/Contents/MacOS/Editor"
     }]}))
     .unwrap();
-    let closed = ClosedApps::Running(apps.rows().to_vec());
+    let closed = ClosedApps::Running {
+        apps: apps.rows().to_vec(),
+        by_path: false,
+    };
     assert!(opened_by("Editor", &closed));
     assert!(opened_by("Alpha\nAlpha.app\nEditor", &closed));
     assert!(!opened_by("Beta\nBeta.app\nEditor", &closed));

@@ -38,7 +38,6 @@
   bytes with `run`. Do not rely on read-only copies in
   `/Users/Shared/Atlas/Open`. Never press panel OK through app scripting.
   File workarounds do not qualify the panel flow; report it as not checked.
-
 - The helper's Desktop, Documents and Downloads are protected by macOS: `run`
   gets "Operation not permitted" there. Keep files elsewhere in its home, such
   as `$HOME/atlas-work`.
@@ -135,13 +134,16 @@ Add `--help` to any command for its options.
   copies once the app has quit and nothing runs from them. In an agent
   session it removes only this session's copies and older ones no session
   named, and counts the rest in `keptOthers`; a copy it could not remove is
-  listed in `failed`. If it cannot read the helper's apps (`busy`, `apps`),
-  it removes nothing: run it again. `atlas close --app NAME` takes the
-  display name, bundle filename (with or without `.app`) or bundle ID.
-  A match across different apps or executable paths fails with `input`. If the app
-  already quit, only successful removal of leftover copies succeeds, with
-  `closed: false`. Prefer this to
-  `atlas run -- /usr/bin/open`.
+  listed in `failed`, and one a running app may still use in `inUse`. If it
+  cannot read the helper's apps (`busy`, `apps`), it removes nothing: run it
+  again. `atlas close --app NAME` takes the display name, bundle filename
+  (with or without `.app`), bundle ID or the full path it runs from in the
+  helper (for a copied app, the copy's path, not the original's). A name that
+  means different apps, or builds of one app at different paths, fails with
+  `input` and lists their `paths`: close the one you mean by its path. Once
+  different apps have quit, it lists their `copies` the same way. If the app already quit, only
+  successful removal of leftover copies succeeds, with `closed: false`.
+  Prefer this to `atlas run -- /usr/bin/open`.
 
 ### Typing, keys and scrolling
 

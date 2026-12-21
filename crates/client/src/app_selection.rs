@@ -1,4 +1,5 @@
-//! Shared application-selection policy for close-all and held logout.
+//! Which running apps a name, a path or close-all means: shared by close,
+//! open, held logout and the checks on copies in use.
 use crate::client::{AppList, AppRow};
 use atlas_core::desktop::{Desktop, Kind};
 use atlas_core::name::same_text;
@@ -47,11 +48,18 @@ fn app_program(executable: &str) -> bool {
         .any(|inside| bundle.contains(inside))
 }
 
+/// The bundle that `executable` is the main program of.
+pub(crate) fn bundle_of(executable: &str) -> Option<&Path> {
+    app_program(executable)
+        .then(|| Path::new(executable).ancestors().nth(3))
+        .flatten()
+}
+
 impl AppRow {
-    /// Only a bundle's own main program can go by that bundle's file name.
+    /// The path of the bundle this app is the main program of. A helper
+    /// program inside a bundle has none, so it never goes by its file name.
     pub(crate) fn bundle(&self) -> Option<&Path> {
-        let executable = self.executable().filter(|path| app_program(path))?;
-        Path::new(executable).ancestors().nth(3)
+        bundle_of(self.executable()?)
     }
 
     /// Names under which a copy can be opened, including the localized
@@ -74,6 +82,32 @@ impl AppRow {
                 .is_some_and(|id| !id.is_empty() && id.eq_ignore_ascii_case(name))
     }
 
+    /// Whether `close` means this app by `name`: anything it answers to, or
+    /// the full path of its bundle or program.
+    pub(crate) fn chosen_by(&self, name: &str) -> bool {
+        if name.starts_with('/') {
+            let path = Path::new(name);
+            return self.bundle() == Some(path) || self.executable().map(Path::new) == Some(path);
+        }
+        self.answers_to(name)
+    }
+
+    /// Whether `other` is a process of the same app as this one, for a
+    /// close that must quit only one app. Two builds can share a bundle ID,
+    /// so it also takes the same program or the same bundle.
+    pub(crate) fn closes_with(&self, other: &Self) -> bool {
+        let program = self.executable().filter(|path| path.starts_with('/'));
+        (program.is_some() && program == other.executable())
+            || (self.bundle().is_some() && self.bundle() == other.bundle() && self.same_app(other))
+    }
+
+    /// The path `close` takes for this app alone.
+    pub(crate) fn path(&self) -> Option<&str> {
+        self.bundle()
+            .and_then(Path::to_str)
+            .or_else(|| self.executable().filter(|path| path.starts_with('/')))
+    }
+
     /// Processes of one app share a bundle ID. Without an ID on either
     /// process, only the same executable path identifies them as one app.
     pub(crate) fn same_app(&self, other: &Self) -> bool {
@@ -87,6 +121,11 @@ impl AppRow {
             _ => false,
         }
     }
+}
+
+/// The command that closes the app `name` or path names, quoted for a shell.
+pub(crate) fn close_command(app: &str) -> String {
+    format!("atlas close --app '{}'", app.replace('\'', r"'\''"))
 }
 
 /// Atlas's own app bundle in `desktop`, whose processes `close` leaves
@@ -109,7 +148,7 @@ pub fn installed(desktop: &Desktop, name: &str) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub enum Closing<'a> {
     /// Every process of the app this name names: any name `open --app`
-    /// takes for it, or its bundle identifier.
+    /// takes for it, its bundle identifier or the full path it runs from.
     App(&'a str),
     /// Every app that is not part of macOS or of Atlas: what earlier
     /// sessions left open.
@@ -143,7 +182,7 @@ pub(crate) fn selected(apps: &AppList, closing: Closing, atlas: Option<&str>) ->
     apps.rows()
         .iter()
         .filter(|running| match closing {
-            Closing::App(app) => running.answers_to(app),
+            Closing::App(app) => running.chosen_by(app),
             // An app someone opened: the main program of an app bundle (not
             // a helper or service inside one), with a Dock icon, or a menu
             // bar app that is not part of macOS (its own, such as Siri,
