@@ -137,9 +137,10 @@ Add `--help` to any command for its options.
   named, and counts the rest in `keptOthers`; a copy it could not remove is
   listed in `failed`. If it cannot read the helper's apps (`busy`, `apps`),
   it removes nothing: run it again. `atlas close --app NAME` takes the
-  app's shown name, its bundle's file name or its bundle ID; it fails
-  (`input`) when no app of that name runs and nothing of it is left to
-  remove, or when the name fits two apps. Prefer this to
+  display name, bundle filename (with or without `.app`) or bundle ID.
+  A match across different apps or executable paths fails with `input`. If the app
+  already quit, only successful removal of leftover copies succeeds, with
+  `closed: false`. Prefer this to
   `atlas run -- /usr/bin/open`.
 
 ### Typing, keys and scrolling

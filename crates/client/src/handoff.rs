@@ -42,6 +42,13 @@ pub(crate) struct CopyIdentity {
     pub(crate) node: String,
 }
 
+/// For a running app, retain its identity through copy cleanup. Only
+/// a retry after the app exited has just a name to go by.
+pub(crate) enum ClosedApps {
+    Running(Vec<AppRow>),
+    Named(String),
+}
+
 impl Copies {
     /// The copies `desktop` opens.
     pub fn of(desktop: &Desktop) -> Self {
@@ -122,17 +129,17 @@ impl Copies {
         }
     }
 
-    /// Remove the copies of `app` for host `session`'s command or none,
+    /// Remove each copy matching `closed` once for this host session,
     /// unless an app in `running` may use them: see [`crate::user::copies::remove_copies_in`].
     pub(crate) fn remove_of_app(
         &self,
-        app: &str,
+        closed: &ClosedApps,
         running: &[AppRow],
         session: Option<&Key>,
     ) -> Removed {
         match &self.0 {
             Place::SharedFolder(root) => {
-                crate::user::copies::remove_copies_in(root, app, running, session)
+                crate::user::copies::remove_copies_in(root, closed, running, session)
             }
         }
     }

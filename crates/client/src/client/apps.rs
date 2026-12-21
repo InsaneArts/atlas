@@ -1,16 +1,14 @@
 //! The helper's running apps, decoded once so malformed observations never
 //! read as nothing running. Output payloads retain field presence and extensions.
 use super::{Client, Verified};
-use crate::app_selection::app_program;
 use atlas_core::{
     error::{Code, Error, Result},
-    name::same_text,
     process::Start,
     protocol::SessionPin,
     transport::refusal,
 };
 use serde_json::{Map, Value, json};
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 /// A complete helper observation, independent of public app filtering.
 #[derive(Clone, Debug)]
@@ -167,42 +165,6 @@ impl AppRow {
     /// Its launch, in milliseconds since 1970, when the helper says.
     pub fn launched_at(&self) -> Option<u64> {
         self.launched_at
-    }
-
-    /// The file name of the app bundle it is the main program of, without
-    /// `.app`; none for a helper, service or framework program inside an
-    /// app, which never borrows that app's name.
-    pub(crate) fn bundle_name(&self) -> Option<&str> {
-        let executable = self.executable().filter(|path| app_program(path))?;
-        Path::new(executable)
-            .ancestors()
-            .nth(3)?
-            .file_stem()?
-            .to_str()
-    }
-
-    /// The names it goes by, as `open --app` takes them: the name it
-    /// shows, which may be localized, and, for the main program of an app
-    /// bundle, the file names of that bundle and of the program.
-    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
-        let program = self
-            .bundle_name()
-            .and(self.executable())
-            .and_then(|path| Path::new(path).file_name()?.to_str());
-
-        self.name()
-            .into_iter()
-            .chain(self.bundle_name())
-            .chain(program)
-    }
-
-    /// Whether it is the app `name` names: by any of its [`names`](Self::names),
-    /// whatever their case, or by its bundle identifier.
-    pub(crate) fn answers_to(&self, name: &str) -> bool {
-        self.names().any(|own| same_text(own, name))
-            || self
-                .bundle_id()
-                .is_some_and(|id| id.eq_ignore_ascii_case(name))
     }
 }
 

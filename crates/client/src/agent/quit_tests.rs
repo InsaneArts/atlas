@@ -197,6 +197,52 @@ async fn closing_an_app_that_is_not_running_and_has_no_copies_is_refused() {
 }
 
 #[tokio::test]
+async fn another_sessions_copies_do_not_turn_a_missing_app_into_a_successful_close() {
+    use crate::{
+        host_session::{Host, HostSession},
+        test_support::Helper,
+    };
+    use atlas_core::test_support::UID;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (mut client, helper) = Helper::client(directory.path(), UID);
+    client.host_session = Some(HostSession::new(Host::Codex, "closing").unwrap());
+    let other = HostSession::new(Host::Codex, "other").unwrap();
+    let (root, copies) = two_copies(directory.path());
+    for copy in &copies {
+        std::fs::write(copy.join(".session"), format!("{}\n", other.key())).unwrap();
+    }
+
+    let error = helper
+        .serve(
+            close_in(&client, Closing::App("TextEdit"), &Copies::in_folder(&root)),
+            |_| Some(json!({"ok": true, "apps": []})),
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.code, Code::Input);
+    assert_eq!(error.details["keptOthers"], 2);
+    assert_eq!(error.details["closed"], false);
+    assert!(copies.iter().all(|copy| copy.exists()));
+}
+
+#[test]
+fn a_missing_app_with_failed_copy_removal_still_reports_which_copy_stayed() {
+    let removed = handoff::Removed {
+        failed: vec![handoff::Failed {
+            path: "/copies/left".into(),
+            error: "Could not remove this copy".into(),
+        }],
+        ..Default::default()
+    };
+    let error = not_running("TextEdit", &removed);
+    assert_eq!(error.code, Code::Input);
+    assert_eq!(error.details["failed"][0]["path"], "/copies/left");
+    assert_eq!(error.details["closed"], false);
+}
+
+#[tokio::test]
 async fn an_app_showing_a_localized_name_is_closed_by_its_file_name_and_its_copies_removed() {
     use crate::test_support::Helper;
     use atlas_core::test_support::UID;
@@ -254,8 +300,20 @@ async fn close_windock(name: &str, others: Vec<Value>) -> (Vec<Value>, Result<Va
             ),
             |request| {
                 Some(if quitting(request) {
-                    quit.push(request["argv"][4].clone());
-                    completed("812\n")
+                    let pids = request["argv"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .skip(4)
+                        .step_by(4);
+                    quit.extend(pids.cloned());
+                    completed(
+                        &quit
+                            .iter()
+                            .map(|pid| pid.as_str().unwrap())
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                    )
                 } else if !quit.is_empty() {
                     json!({"ok": true, "apps": []})
                 } else {
@@ -269,7 +327,12 @@ async fn close_windock(name: &str, others: Vec<Value>) -> (Vec<Value>, Result<Va
 
 #[tokio::test]
 async fn an_app_is_closed_by_the_bundle_file_name_it_was_opened_by_or_its_bundle_id() {
-    for name in ["WinDockShots", "WinDock", "dev.example.windock"] {
+    for name in [
+        "WinDockShots",
+        "WinDockShots.app",
+        "WinDock",
+        "dev.example.windock",
+    ] {
         let (quit, closed) = close_windock(name, Vec::new()).await;
 
         assert_eq!(quit, [json!("812")], "{name}");
@@ -288,6 +351,56 @@ async fn a_name_two_running_apps_answer_to_closes_neither() {
     let error = closed.unwrap_err();
     assert_eq!(error.code, Code::Input);
     assert!(quit.is_empty(), "nothing was signalled");
+}
+
+#[tokio::test]
+async fn the_same_bundle_id_at_another_path_or_an_unknown_path_never_quits_both_builds() {
+    for executable in [Some("/Applications/Other.app/Contents/MacOS/WinDock"), None] {
+        let other = json!({"pid": 900, "name": "WinDock", "bundleId": "dev.example.windock",
+            "executable": executable});
+        for name in ["WinDock", "dev.example.windock"] {
+            let (quit, closed) = close_windock(name, vec![other.clone()]).await;
+            assert_eq!(closed.unwrap_err().code, Code::Input);
+            assert!(quit.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn multiple_instances_of_one_known_executable_can_quit_together() {
+    let other = json!({"pid": 900, "name": "WinDock", "bundleId": "dev.example.windock",
+        "executable": "/Users/atlas/Applications/WinDockShots.app/Contents/MacOS/WinDock"});
+    let (quit, closed) = close_windock("WinDock", vec![other]).await;
+    assert_eq!(quit, [json!("812"), json!("900")]);
+    assert_eq!(closed.unwrap()["closed"], true);
+}
+
+#[tokio::test]
+async fn two_apps_with_no_bundle_ids_and_distinct_paths_are_never_quit_together() {
+    use crate::test_support::Helper;
+    use atlas_core::test_support::UID;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (client, helper) = Helper::client(directory.path(), UID);
+    let (root, copies) = two_copies(directory.path());
+    let mut apps = textedit_running();
+    apps["apps"].as_array_mut().unwrap().push(json!({
+        "pid": 813, "name": "Alternate Editor",
+        "executable": "/Applications/TextEdit.app/Contents/MacOS/Other"
+    }));
+    let error = helper
+        .serve(
+            close_in(&client, Closing::App("TextEdit"), &Copies::in_folder(&root)),
+            |request| {
+                assert!(!quitting(request));
+                Some(apps.clone())
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, Code::Input);
+    assert_eq!(error.details["bundleIds"], json!([]));
+    assert!(copies.iter().all(|copy| copy.exists()));
 }
 
 #[tokio::test]
@@ -414,4 +527,33 @@ async fn a_close_keeps_the_apps_identity_after_it_has_quit() {
     let log =
         std::fs::read_to_string(client.output_dir().unwrap().join(activity_log::FILE)).unwrap();
     assert!(!log.contains("PRIVATE DOCUMENT TITLE"));
+}
+
+#[tokio::test]
+async fn closing_all_removes_documents_by_alias_only_for_the_signalled_processes() {
+    use crate::test_support::Helper;
+    use atlas_core::test_support::UID;
+
+    let directory = tempfile::tempdir().unwrap();
+    let (client, helper) = Helper::client(directory.path(), UID);
+    let (root, [editor, skipped]) = two_copies(directory.path());
+    std::fs::write(skipped.join(".opened-with"), "Other.app").unwrap();
+    let mut signalled = false;
+    let reply = helper.serve(close_in(&client, Closing::All, &Copies::in_folder(&root)), |request| {
+        Some(if quitting(request) {
+            signalled = true;
+            completed("812\n")
+        } else if signalled {
+            json!({"ok":true, "apps":[]})
+        } else {
+            json!({"ok":true, "apps":[
+                {"pid":812, "name":"Éditeur", "policy":"regular", "executable":"/Applications/TextEdit.app/Contents/MacOS/TextEdit"},
+                {"pid":813, "name":"Skipped", "policy":"regular", "executable":"/Applications/Other.app/Contents/MacOS/Binary"}
+            ]})
+        })
+    }).await.unwrap();
+    assert_eq!(reply["apps"], json!(["Éditeur"]));
+    assert_eq!(reply["skipped"], json!(["Skipped"]));
+    assert!(!editor.exists());
+    assert!(skipped.exists());
 }

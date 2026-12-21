@@ -4,8 +4,8 @@
 //! grant to the helper, and nothing there is ever replaced: a new copy gets
 //! a new folder, so a running app's files never change under it.
 use crate::handoff::{
-    Copied, Copies, CopyRemoval, Failed, Handed, Removed, Target, folder_token, refuse_targets,
-    runs_from,
+    ClosedApps, Copied, Copies, CopyRemoval, Failed, Handed, Removed, Target, folder_token,
+    refuse_targets, runs_from,
 };
 use crate::{
     client::{AppRow, Client, RUN_TIMEOUT, Run},
@@ -299,7 +299,7 @@ impl Handing {
                 if self.targets.len() > 1
                     && path.extension().is_some_and(|extension| extension == "app") =>
             {
-                names(path)
+                app_names(path)
             }
             Some(Target::Name(_) | Target::Path(_)) | None => Vec::new(),
         };
@@ -620,36 +620,96 @@ pub(crate) fn copy_app(root: &Path, token: &Token) -> Option<String> {
         .map(|app| atlas_core::name::bounded(&app))
 }
 
-/// Every name a copy folder's app may run as: its copies' names, and the
-/// app its files were opened with.
+/// The recorded opener plus the names of each copy. For removal only
+/// an app bundle contributes names. A document stem may merely coincide
+/// with an unrelated application's name.
 fn folder_names(folder: &Path) -> Vec<String> {
     let with = fs::read_to_string(folder.join(OPENED_WITH)).unwrap_or_default();
     with.lines()
         .map(str::to_owned)
         .chain(entries(folder).iter().flat_map(|copy| names(copy)))
+        .filter(|name| !name.is_empty())
         .collect()
 }
 
 /// Whether a copy folder may be in use: an app of one of its names is among
 /// `running` (the helper's apps, from a list it gave), or one runs from an
 /// executable inside it, whatever it is called. Such a folder is never
-/// removed. A name or executable the list does not know is empty.
+/// removed. The name used to open a file may differ from the app's display
+/// name, so check every alias it answers to.
 fn in_use(folder: &Path, running: &[AppRow]) -> bool {
     let names = folder_names(folder);
     running.iter().any(|app| {
-        let name = app.name().unwrap_or("");
         runs_from(app.executable().unwrap_or(""), folder)
-            || names.iter().any(|own| same_text(name, own))
+            || names.iter().any(|own| app.answers_to(own))
     })
 }
 
-/// The copies of `app` under `root`: those named so, or whose bundle calls
-/// itself so, or whose files it opened.
-fn copies_of(root: &Path, app: &str) -> Vec<PathBuf> {
-    folders(root)
-        .into_iter()
-        .filter(|folder| folder_names(folder).iter().any(|name| same_text(name, app)))
-        .collect()
+/// A running app only owns its own bundle copy. Its documents may
+/// identify it by any recorded alias. On a retry without a running app,
+/// a bundle ID is compared literally apart from ASCII case.
+fn copies_of(root: &Path, closed: &ClosedApps) -> Vec<PathBuf> {
+    if matches!(closed, ClosedApps::Running(rows) if rows.is_empty()) {
+        return Vec::new();
+    }
+    let mut documents = Vec::new();
+    let mut bundles = Vec::new();
+    for folder in folders(root) {
+        let entries = entries(&folder);
+        if let [copy] = entries.as_slice()
+            && copy.extension().is_some_and(|ext| ext == "app")
+        {
+            let matches = match closed {
+                ClosedApps::Running(rows) => {
+                    rows.iter().any(|row| row.bundle() == Some(copy.as_path()))
+                }
+                ClosedApps::Named(name) => {
+                    app_names(copy).iter().any(|own| same_text(own, name))
+                        || bundle_value(copy, "CFBundleIdentifier")
+                            .is_some_and(|id| id.eq_ignore_ascii_case(name))
+                }
+            };
+            if matches {
+                bundles.push(folder);
+            }
+        } else if let Ok(with) = fs::read_to_string(folder.join(OPENED_WITH))
+            && opened_by(&with, closed)
+        {
+            documents.push(folder);
+        }
+    }
+    // An ambiguous retry gives no authority to choose either copy.
+    if matches!(closed, ClosedApps::Named(_)) && bundles.len() > 1 {
+        return Vec::new();
+    }
+    documents.extend(bundles);
+    documents
+}
+
+/// A named opener records one line. A bundle opened by path records its
+/// file stem first, then possible display names for conservative in-use
+/// checks. A shared display name cannot override a different bundle stem.
+fn opened_by(with: &str, closed: &ClosedApps) -> bool {
+    let mut lines = with.lines();
+    let Some(first) = lines.next().filter(|name| !name.is_empty()) else {
+        return false;
+    };
+    let by_path = lines.next().is_some();
+    match closed {
+        ClosedApps::Named(name) => {
+            same_text(first, name) || (by_path && same_text(&format!("{first}.app"), name))
+        }
+        ClosedApps::Running(rows) => rows.iter().any(|row| {
+            if by_path {
+                row.bundle()
+                    .and_then(Path::file_stem)
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(|stem| same_text(stem, first))
+            } else {
+                row.answers_to(first)
+            }
+        }),
+    }
 }
 
 /// The copy folders under `root`, when it is Atlas's own private folder.
@@ -677,23 +737,36 @@ fn entries(folder: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// What a copy may be called while it runs: its file name, and for an app
-/// the names its bundle gives itself.
-fn names(copy: &Path) -> Vec<String> {
-    let mut names: Vec<String> = copy
-        .file_stem()
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .into_iter()
-        .collect();
-
-    if copy.extension().is_some_and(|extension| extension == "app") {
-        names.extend(
-            ["CFBundleDisplayName", "CFBundleName", "CFBundleExecutable"]
-                .iter()
-                .filter_map(|key| bundle_value(copy, key)),
-        );
+/// The file and bundle aliases of an app. An executable alone cannot
+/// authorize removing a copy of another app that uses the same program.
+fn app_names(copy: &Path) -> Vec<String> {
+    if copy.extension().is_none_or(|extension| extension != "app") || !copy.is_dir() {
+        return Vec::new();
     }
+    [copy.file_stem(), copy.file_name()]
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.to_str().map(str::to_owned))
+        .chain(
+            ["CFBundleDisplayName", "CFBundleName"]
+                .into_iter()
+                .filter_map(|key| bundle_value(copy, key)),
+        )
+        .collect()
+}
 
+/// Keep the broader set for deciding when a copy might still be in use.
+fn names(copy: &Path) -> Vec<String> {
+    let mut names = app_names(copy);
+    if names.is_empty() {
+        names.extend(
+            copy.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned()),
+        );
+    } else {
+        names.extend(bundle_value(copy, "CFBundleExecutable"));
+        names.extend(bundle_value(copy, "CFBundleIdentifier"));
+    }
     names
 }
 
@@ -714,20 +787,20 @@ fn bundle_value(bundle: &Path, key: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
-/// Remove the copies of `app` under `root` (ROOT, but in tests), which has
-/// quit, by the rule every removal of a copy follows ([`remove_copy`]):
+/// Remove the copies of `closed` under `root` (ROOT, but in
+/// tests), by the rule every removal of a copy follows ([`remove_copy`]):
 /// except any in use by an app in `running` (from a list the helper gave
-/// once `app` was gone) and, for a command of host `session`, any another
+/// once the apps were gone) and, for a command of host `session`, any another
 /// session made or whose label cannot be read. Without a session, every
 /// copy not in use goes: a session only ever keeps more.
 pub(crate) fn remove_copies_in(
     root: &Path,
-    app: &str,
+    closed: &ClosedApps,
     running: &[AppRow],
     session: Option<&Key>,
 ) -> Removed {
     let mut removed = Removed::default();
-    for folder in copies_of(root, app) {
+    for folder in copies_of(root, closed) {
         let Some(name) = folder.file_name().and_then(|name| name.to_str()) else {
             continue;
         };

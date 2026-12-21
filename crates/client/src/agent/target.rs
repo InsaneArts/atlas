@@ -27,14 +27,12 @@ pub(super) fn snapshot_expect(pid: i64, starts: &BTreeMap<i64, Start>) -> Result
     Expect::from_instance(Instance::new(pid as i32, start))
 }
 
-/// An app's identity from the helper's app list, when every process `name`
-/// names agrees on its bundle. Ambiguous names never borrow an ID.
+/// Resolve a launch by any app alias only when the matching processes
+/// agree on their identity. Input keeps its own target selection below.
 pub(super) fn named_app<'a>(apps: &'a AppList, name: &str) -> Option<&'a AppRow> {
     let mut named = apps.rows().iter().filter(|app| app.answers_to(name));
     let first = named.next()?;
-    named
-        .all(|app| app.bundle_id() == first.bundle_id())
-        .then_some(first)
+    named.all(|app| first.same_app(app)).then_some(first)
 }
 
 /// The app an element command is about: a PID, or a name that must resolve
@@ -140,7 +138,7 @@ pub(super) async fn target_among(
         }
         Target::Name(name) => name,
     };
-    let mut named = rows.iter().filter(|app| app.answers_to(name)).peekable();
+    let mut named = rows.iter().filter(|app| app_named(app, name)).peekable();
     let absent = named.peek().is_none();
     if let Some(app) = named.find(|app| app.active()) {
         return snapshot_expect(app.pid() as i64, starts);
@@ -179,6 +177,25 @@ impl Absent {
             .as_deref()
             .is_some_and(|source| source.is::<Self>())
     }
+}
+
+/// Whether an `apps` row is the app called `name`: by the name it shows,
+/// which may be localized, or by the file name of its executable or of its
+/// own (innermost) bundle.
+pub(super) fn app_named(app: &AppRow, name: &str) -> bool {
+    let shown = app.name().is_some_and(|own| same_text(own, name));
+    let executable = app.executable().map(std::path::Path::new);
+    let bundle = executable.and_then(|path| {
+        path.ancestors()
+            .find(|ancestor| ancestor.extension().is_some_and(|ext| ext == "app"))
+    });
+
+    shown
+        || [executable, bundle]
+            .into_iter()
+            .flatten()
+            .filter_map(|path| path.file_stem()?.to_str())
+            .any(|own| same_text(own, name))
 }
 
 #[cfg(test)]

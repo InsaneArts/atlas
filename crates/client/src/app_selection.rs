@@ -1,7 +1,9 @@
 //! Shared application-selection policy for close-all and held logout.
 use crate::client::{AppList, AppRow};
 use atlas_core::desktop::{Desktop, Kind};
+use atlas_core::name::same_text;
 use serde_json::{Value, json};
+use std::path::Path;
 
 /// Whether a running app (as `apps` lists it) belongs to macOS or to Atlas
 /// itself; neither is ever closed. Atlas is known by its bundle identifier
@@ -25,7 +27,7 @@ fn protected(running: &AppRow, atlas: Option<&str>) -> bool {
 /// `/Applications/Notes.app/Contents/MacOS/Notes`, or an app shipped inside
 /// another (Simulator in Xcode), but not a helper app, framework program or
 /// XPC service inside an app.
-pub(crate) fn app_program(executable: &str) -> bool {
+fn app_program(executable: &str) -> bool {
     let Some((bundle, program)) = executable.rsplit_once(".app/Contents/MacOS/") else {
         return false;
     };
@@ -43,6 +45,48 @@ pub(crate) fn app_program(executable: &str) -> bool {
         ]
         .iter()
         .any(|inside| bundle.contains(inside))
+}
+
+impl AppRow {
+    /// Only a bundle's own main program can go by that bundle's file name.
+    pub(crate) fn bundle(&self) -> Option<&Path> {
+        let executable = self.executable().filter(|path| app_program(path))?;
+        Path::new(executable).ancestors().nth(3)
+    }
+
+    /// Names under which a copy can be opened, including the localized
+    /// display name and the bundle's file name with or without `.app`.
+    /// An executable's name alone can be shared by unrelated apps.
+    fn names(&self) -> impl Iterator<Item = &str> {
+        let bundle = self.bundle();
+        self.name()
+            .into_iter()
+            .chain(bundle.and_then(|path| path.file_stem()?.to_str()))
+            .chain(bundle.and_then(|path| path.file_name()?.to_str()))
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Match a complete name or bundle identifier, whatever its case.
+    pub(crate) fn answers_to(&self, name: &str) -> bool {
+        self.names().any(|own| same_text(own, name))
+            || self
+                .bundle_id()
+                .is_some_and(|id| !id.is_empty() && id.eq_ignore_ascii_case(name))
+    }
+
+    /// Processes of one app share a bundle ID. Without an ID on either
+    /// process, only the same executable path identifies them as one app.
+    pub(crate) fn same_app(&self, other: &Self) -> bool {
+        let a = self.bundle_id().filter(|id| !id.is_empty());
+        let b = other.bundle_id().filter(|id| !id.is_empty());
+        match (a, b) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            (None, None) => self
+                .executable()
+                .is_some_and(|path| !path.is_empty() && other.executable() == Some(path)),
+            _ => false,
+        }
+    }
 }
 
 /// Atlas's own app bundle in `desktop`, whose processes `close` leaves

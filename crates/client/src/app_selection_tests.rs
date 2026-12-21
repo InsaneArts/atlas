@@ -190,3 +190,79 @@ fn closing_everything_spares_macos_and_atlas() {
         "bundleId": "com.insanearts.atlasish"});
     assert!(!protected(&app_row(other), None));
 }
+
+#[test]
+fn an_app_answers_to_its_shown_name_its_file_names_and_its_bundle_id() {
+    let row = app_row(json!({
+        "name": "Éditeur de texte",
+        "bundleId": "com.apple.TextEdit",
+        "executable": "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit",
+    }));
+    assert!(row.answers_to("éditeur de texte"));
+    assert!(row.answers_to("TextEdit"));
+    assert!(row.answers_to("com.apple.textedit"));
+    assert!(!row.answers_to("com.apple.\u{200e}textedit"));
+    assert!(!row.answers_to("TextEdit.app.backup"));
+    assert!(
+        !row.answers_to("Contents"),
+        "a folder on the way is not a name"
+    );
+    assert!(!row.answers_to("com.apple"), "nor is part of its bundle id");
+}
+
+#[test]
+fn an_app_answers_to_its_bundle_file_name_where_it_shows_another() {
+    let row = app_row(json!({
+        "name": "WinDock",
+        "executable": "/Users/atlas/Applications/WinDockShots.app/Contents/MacOS/WinDock",
+    }));
+
+    assert!(row.answers_to("WinDockShots"));
+    assert!(row.answers_to("WinDockShots.app"));
+    assert!(row.answers_to("WinDock"));
+    assert!(!row.answers_to("Finder"));
+}
+
+#[test]
+fn matching_processes_without_bundle_ids_need_the_same_known_program() {
+    let app = app_row(json!({"executable": "/Applications/Foo.app/Contents/MacOS/Foo"}));
+    let peer = app_row(json!({"executable": app.executable(), "bundleId": null}));
+    let missing = app_row(json!({}));
+    let known = app_row(json!({"executable": app.executable(), "bundleId": "dev.example.foo"}));
+    assert!(app.same_app(&peer));
+    assert!(!app.same_app(&known));
+    assert!(!app.same_app(&missing));
+    assert!(!missing.same_app(&missing));
+}
+
+#[test]
+fn an_app_inside_another_does_not_answer_to_the_outer_one() {
+    let nested = app_row(json!({
+        "name": "Simulator",
+        "executable": "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator",
+    }));
+
+    assert!(
+        !nested.answers_to("Xcode"),
+        "the bundle it lives in is not its name"
+    );
+}
+
+#[test]
+fn a_helper_or_service_inside_an_app_never_answers_to_that_apps_name() {
+    let inside = [
+        "/Applications/Foo.app/Contents/XPCServices/Fetch.xpc/Contents/MacOS/Fetch",
+        "/Applications/Foo.app/Contents/Frameworks/Sparkle.framework/Versions/B/Autoupdate",
+        "/Applications/Foo.app/Contents/Frameworks/Sparkle.framework/Versions/B/Updater.app/Contents/MacOS/Updater",
+        "/Applications/Foo.app/Contents/Frameworks/Foo Helper.app/Contents/MacOS/Foo Helper",
+    ];
+
+    for executable in inside {
+        let helper = app_row(json!({"name": "Helper", "executable": executable}));
+        assert!(!helper.answers_to("Foo"), "{executable}");
+        assert_eq!(helper.bundle(), None, "{executable}");
+    }
+    let main = app_row(json!({"executable": "/Applications/Foo.app/Contents/MacOS/Launcher"}));
+    assert!(main.answers_to("Foo"));
+    assert!(!main.answers_to("Launcher"));
+}
