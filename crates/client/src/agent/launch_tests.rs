@@ -329,6 +329,7 @@ struct Page {
     /// Whether the helper lists windows off screen too.
     off_screen: bool,
     supervised_jobs: bool,
+    stop_on_confirmation: bool,
     /// Whether the open is a task's, whose claims are written.
     task: bool,
     /// What the task claimed before the open.
@@ -356,6 +357,7 @@ impl Page {
             lag: 0,
             off_screen: true,
             supervised_jobs: true,
+            stop_on_confirmation: false,
             task: true,
             claimed: Vec::new(),
             jobs: json!([]),
@@ -444,6 +446,10 @@ async fn open_page(page: Page) -> Opened {
                 }
                 if request["op"] == "windows" {
                     reads += 1;
+                    if page.stop_on_confirmation && reads == 5 {
+                        assert_ne!(request["offScreen"], true);
+                        client.controller.note_stop(true).unwrap();
+                    }
                     let mut windows = if argv.is_empty() {
                         assert_eq!(request["offScreen"], true);
                         let Some(open) = &page.open else {
@@ -509,6 +515,25 @@ fn no_window(claims: &[(task::Owned, task::State)]) -> bool {
     claims
         .iter()
         .all(|(owned, _)| !matches!(owned, task::Owned::Window { .. }))
+}
+
+#[tokio::test]
+async fn stopping_during_the_last_window_read_preserves_the_launch_without_a_window_claim() {
+    let mut page = Page::new(
+        "google chrome",
+        "com.google.Chrome",
+        vec![],
+        vec![shown_window("Google Chrome", 812, 4821, 0)],
+    );
+    page.stop_on_confirmation = true;
+    let opened = open_page(page).await;
+    assert_eq!(opened.reads, 5);
+    assert_eq!(opened.reply["opened"], true);
+    assert!(opened.reply.get("window").is_none());
+    assert!(matches!(
+        &opened.claims[..],
+        [(task::Owned::Launch { .. }, task::State::Made)]
+    ));
 }
 
 /// The one new window a Chromium browser opened for a task's page is said

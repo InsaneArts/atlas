@@ -575,6 +575,7 @@ async fn opened_window(
     verified: &Verified,
     before: &OpenBefore,
 ) -> Option<(i64, Start, i64)> {
+    let stopped = || client.controller.interrupt().asked().is_some() || client.stop_marked();
     let observe = async {
         let mut previous = Sighting::Waiting;
         let mut confirming = false;
@@ -582,7 +583,7 @@ async fn opened_window(
         let mut peer_pid = None;
         let mut peer_start = None;
         loop {
-            if client.controller.interrupt().asked().is_some() || client.stop_marked() {
+            if stopped() {
                 return None;
             }
             let apps = client.apps_in(verified).await.ok()?;
@@ -632,7 +633,8 @@ async fn opened_window(
                         if a == b => {}
                     (Sighting::Visible(a), Sighting::Visible(b)) if a == b => {
                         if confirming && peer.is_none() {
-                            return Some((pid, start, a));
+                            // Stop may have arrived during either window read.
+                            return (!stopped()).then_some((pid, start, a));
                         }
                     }
                     _ => return None,
