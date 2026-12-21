@@ -6,7 +6,12 @@ use crate::{
     handoff, install_app, task,
 };
 use atlas_control::{Ownership, SharedLease};
-use atlas_core::error::{Code, Error, Result};
+use atlas_core::{
+    error::{Code, Error, Result},
+    name::same_text,
+    process::Start,
+    screen::windows::{Shown, Window},
+};
 use serde_json::{Value, json};
 use std::{
     path::Path,
@@ -14,21 +19,47 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Browsers that open the URLs given after `--new-window` in a window of
-/// their own when they are already running, by bundle ID: two agents' pages
-/// then never share a window.
-const OWN_WINDOW_BROWSERS: [&str; 5] = [
-    "com.google.Chrome",
-    "com.google.Chrome.canary",
-    "org.chromium.Chromium",
-    "com.brave.Browser",
-    "com.microsoft.edgemac",
+/// Chromium browsers, by bundle ID and the name they are opened by, that
+/// open the URLs given after `--new-window` in a window of their own,
+/// whether they start anew or already run: two agents' pages then never
+/// share a window, and no window a starting browser restores takes them.
+/// Other browsers put later pages into a window already open, as tabs, so
+/// none of their windows is ever a task's own.
+const OWN_WINDOW_BROWSERS: [(&str, &str); 5] = [
+    ("com.google.Chrome", "Google Chrome"),
+    ("com.google.Chrome.canary", "Google Chrome Canary"),
+    ("org.chromium.Chromium", "Chromium"),
+    ("com.brave.Browser", "Brave Browser"),
+    ("com.microsoft.edgemac", "Microsoft Edge"),
 ];
+
+/// Whether `bundle` is the bundle ID of one of [`OWN_WINDOW_BROWSERS`].
+fn own_window_bundle(bundle: &str) -> bool {
+    OWN_WINDOW_BROWSERS.iter().any(|(id, _)| *id == bundle)
+}
+
+/// Whether `app` is the name of one of [`OWN_WINDOW_BROWSERS`].
+pub(crate) fn browser_id(app: &str) -> Option<&'static str> {
+    let app = match app.rsplit_once('.') {
+        Some((name, extension)) if extension.eq_ignore_ascii_case("app") => name,
+        _ => app,
+    };
+    OWN_WINDOW_BROWSERS.iter().find_map(|(id, name)| {
+        (same_text(name, app) || id.eq_ignore_ascii_case(app)).then_some(*id)
+    })
+}
+
+/// A browser may appear by name on a window and by bundle ID in activity.
+pub(crate) fn same_browser(first: &str, second: &str) -> bool {
+    same_text(first, second) || browser_id(first).is_some_and(|id| Some(id) == browser_id(second))
+}
 
 /// How much of what `open` and its cleanup print is read.
 const OUTPUT: usize = 4096;
 
 /// `open` inside the helper session: an app by name, files or URLs, or both.
+/// The one new window a Chromium browser opened by name shows for web pages
+/// is said and claimed for the task, so its cleanup closes it.
 ///
 /// # Errors
 ///
@@ -76,6 +107,9 @@ pub async fn open_for_person(
     url: &str,
     new_window: bool,
 ) -> Result<Value> {
+    task::WindowUse::Open(Some(app.to_owned()))
+        .protect(client)
+        .await?;
     let open_url = [
         "-a".to_owned(),
         app.to_owned(),
@@ -105,8 +139,16 @@ pub async fn open_for_person(
 /// it opens wherever the browser puts it.
 const NEW_WINDOW_WAIT: Duration = Duration::from_secs(5);
 
+/// On the first launch of a newly installed browser, macOS can confirm the
+/// executable several seconds before the browser draws its first page.
+const COLD_INSTALL_WINDOW_WAIT: Duration = Duration::from_secs(10);
+
 /// How often the helper's windows are read while it waits.
 const NEW_WINDOW_POLL: Duration = Duration::from_millis(100);
+
+/// How long a window opened for web pages is given to settle before the
+/// helper's windows are read again, so a second window shows too.
+const NEW_WINDOW_SETTLE: Duration = Duration::from_millis(300);
 
 /// How many windows `app`, by its name, shows in the helper `verified`;
 /// none when they can't be read.
@@ -179,30 +221,54 @@ pub(super) async fn open_in(
 
     // Verify claimed installs before copying targets. A stale claim
     // cannot authorize a launch by name or by a different path.
-    let named = app.filter(|name| !name.contains('/'));
-    let installed = match named {
+    let requested = app.filter(|name| !name.contains('/'));
+    let (installed, initial_processes) = match requested {
         Some(name) if client.task.is_some() => {
             install_app::installed_path(client, name, verified.helper_home()?).await?
         }
         _ => None,
-    };
+    }
+    .unzip();
     if let Some(install) = &installed {
         install.running(&listed)?;
     }
+    let web = !targets.is_empty() && targets.iter().all(|target| web_page(target));
+    // Protect a possible tab reuse before copying anything. An unknown
+    // handler or a path can refer to any browser, including via a symlink.
+    let named = requested.filter(|_| installed.is_none());
+    let bundle = match &installed {
+        Some(install) => install.bundle_id(),
+        None => named
+            .and_then(|name| running_app(&listed, name))
+            .and_then(AppRow::bundle_id),
+    };
+    let separate =
+        web && bundle.map_or_else(|| named.and_then(browser_id).is_some(), own_window_bundle);
+    if !separate {
+        let handler = match (named.and_then(browser_id), bundle) {
+            // A name and a conflicting bundle cannot identify the handler.
+            (Some(browser), Some(id)) if !browser.eq_ignore_ascii_case(id) => None,
+            (Some(browser), _) => Some(browser),
+            _ => bundle.or(named.filter(|_| targets.is_empty())),
+        };
+        task::WindowUse::Open(handler.map(str::to_owned))
+            .protect(client)
+            .await?;
+    }
+
     let handed = handoff::hand_over(client, &ownership, wanted, running).await?;
+    // Decide how to launch from the path the helper will actually receive.
+    let own_window = if installed.is_some() {
+        separate
+    } else {
+        web && app.is_some()
+            && handed.paths.first().is_some_and(|given| {
+                running_app(&listed, given)
+                    .and_then(AppRow::bundle_id)
+                    .map_or_else(|| browser_id(given).is_some(), own_window_bundle)
+            })
+    };
     let copied = handed.copied;
-    // Web pages for a browser already running get a window of their own:
-    // the app as the helper opens it, by its name or the path handed over.
-    let own_window = app.is_some()
-        && !targets.is_empty()
-        && targets.iter().all(|target| web_page(target))
-        && installed
-            .as_ref()
-            .map(|install| &install.path)
-            .or_else(|| handed.paths.first())
-            .and_then(|app| running_app(&listed, app))
-            .and_then(AppRow::bundle_id)
-            .is_some_and(|bundle| OWN_WINDOW_BROWSERS.contains(&bundle));
     let mut given = handed.paths.into_iter();
 
     if own_window {
@@ -226,18 +292,42 @@ pub(super) async fn open_in(
         argv.extend(given);
     }
 
+    // A concurrent command may itself open a window. Never take credit
+    // for one while another launch could be in progress.
+    let claims = task::Claims::of(client);
+    // A verified install can own one window without a broad launch claim.
+    // Its bundle and the requested name must identify the same browser.
+    let browser = requested.and_then(browser_id).filter(|id| {
+        installed
+            .as_ref()
+            .is_none_or(|install| install.bundle_id() == Some(*id))
+    });
+    let before = match browser {
+        Some(id)
+            if own_window && claims.recording() && client.controller.require_known().is_ok() =>
+        {
+            open_before(client, &verified, &claims, &listed, id, installed.as_ref()).await
+        }
+        _ => None,
+    }
+    .filter(|before| {
+        initial_processes
+            .as_ref()
+            .is_none_or(|processes| before.browser.matches_processes(processes))
+    });
+
     let result = launch_for_task(
         client,
         &verified,
         Run::owned(&ownership).pinned(&verified),
-        installed.as_ref(),
+        (installed.as_ref(), before.as_ref().map(|open| open.browser)),
         &argv,
         !targets.is_empty(),
         started,
     )
     .await;
-    match result {
-        Ok(finished) if !finished.succeeded => {
+    let confirmed = match result {
+        Ok((finished, _)) if !finished.succeeded => {
             let error = not_opened(&finished, &copied);
             client.record_open_failure(&error, started.elapsed()).await;
             return Ok(json!(error));
@@ -246,12 +336,11 @@ pub(super) async fn open_in(
             client.record_open_failure(&error, started.elapsed()).await;
             return Err(with_copies(error, &copied));
         }
-        Ok(_) => {}
-    }
-    // An app opened by name is only listed for its task: which of its
-    // processes the launch started, nothing can tell. One opened from the
-    // task's own install is quit by its cleanup, as the install's.
-    if let Some(app) = named.filter(|_| installed.is_none() && copied.is_empty()) {
+        Ok((_, confirmed)) => confirmed,
+    };
+    // A named launch is only listed for its task. An installed app
+    // already has its own install claim.
+    if let Some(app) = named.filter(|_| copied.is_empty()) {
         let launch = task::Owned::Launch {
             app: atlas_core::name::bounded(app),
         };
@@ -259,7 +348,7 @@ pub(super) async fn open_in(
     }
 
     let mut value = json!({ "ok": true, "opened": true });
-    if let Some(install) = installed {
+    if let Some(install) = &installed {
         value["path"] = json!(install.path);
     } else if let Some(name) = client
         .doing
@@ -281,6 +370,25 @@ pub(super) async fn open_in(
         value["copied"] = json!(copied);
     }
 
+    if let (Some(app), Some(before), Some(confirmed)) = (app, before, confirmed)
+        && let Some((pid, start, number)) =
+            opened_window(client, &verified, &before, installed.as_ref(), confirmed).await
+    {
+        let owned = task::Owned::Window {
+            app: atlas_core::name::bounded(app),
+            pid,
+            start,
+            number,
+        };
+        // A record that cannot be written leaves the window unclaimed, as
+        // any window the task did not make: the open went ahead and is not
+        // failed for it, and the reply names no window that its cleanup
+        // would not close.
+        if claims.claim(&owned, task::State::Made).is_ok() {
+            value["window"] = json!(number);
+        }
+    }
+
     Ok(value)
 }
 
@@ -290,17 +398,26 @@ async fn launch_for_task(
     client: &Client,
     verified: &Verified,
     run: Run<'_>,
-    installed: Option<&install_app::Launch>,
+    (installed, mut baseline): (Option<&install_app::Launch>, Option<Browser>),
     argv: &[String],
     handed_off: bool,
     started: Instant,
-) -> Result<Finished> {
-    let launch = async |recheck: bool| {
+) -> Result<(Finished, Option<Browser>)> {
+    let mut launch = async |recheck: bool| {
         if let Some(install) = installed {
             if recheck {
-                install.recheck(client, verified.helper_home()?).await?;
+                let processes = install.recheck(client, verified.helper_home()?).await?;
+                baseline = baseline.filter(|owner| owner.matches_processes(&processes));
             }
-            install.running(&client.apps_in(verified).await?)?;
+            let apps = client.apps_in(verified).await?;
+            let rows = install.running(&apps)?;
+            baseline = baseline.filter(|owner| {
+                let listed = install.bundle_id().and_then(|id| browser_process(&apps, id));
+                listed == Some(*owner) && match owner {
+                    Browser::Absent => rows.is_empty(),
+                    Browser::Running(..) => matches!(rows.as_slice(), [row] if installed_browser(&apps, row) == listed),
+                }
+            });
         }
         client.run_finished_under(run, argv.to_vec(), OUTPUT).await
     };
@@ -309,18 +426,377 @@ async fn launch_for_task(
     let selected = installed.map(|install| (install, verified));
     if !finished.succeeded && cleared_stale_launch(client, run, selected, &finished).await? {
         finished = launch(true).await?;
+        // The original window inventory cannot establish ownership after a retry.
+        baseline = None;
     }
+    let mut confirmed = baseline;
     if let Some(install) = installed
         && finished.succeeded
     {
-        let row = confirm_install(client, verified, install).await?;
+        let (row, browser) = confirm_install(client, verified, install, baseline).await?;
+        confirmed = browser;
         let mut completion = client.clone();
         completion.doing = completion.doing.map(|doing| doing.app(row.name()));
         completion
             .record_app_completion(row.name(), row.bundle_id(), started.elapsed())
             .await;
     }
-    Ok(finished)
+    Ok((finished, confirmed))
+}
+
+/// A missing app is a possible cold launch. Ambiguity, a missing start
+/// time or an app using another browser's name is never such evidence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Browser {
+    Absent,
+    Running(i64, Start),
+}
+
+impl Browser {
+    /// The install worker reports executable PIDs. A changed or missing
+    /// process invalidates attribution, even if the app list later agrees.
+    fn matches_processes(self, processes: &install_app::LaunchProcesses) -> bool {
+        if !processes.complete {
+            return false;
+        }
+        let pids = processes.pids.as_slice();
+        match self {
+            Self::Absent => pids.is_empty(),
+            Self::Running(pid, _) => matches!(pids, [only] if i64::try_from(*only) == Ok(pid)),
+        }
+    }
+}
+
+fn browser_rows<'a>(apps: &'a AppList, id: &'a str) -> impl Iterator<Item = &'a AppRow> {
+    apps.rows().iter().filter(move |row| {
+        row.name().and_then(browser_id) == Some(id)
+            || row
+                .bundle_id()
+                .is_some_and(|bundle| bundle.eq_ignore_ascii_case(id))
+    })
+}
+
+fn browser_process(apps: &AppList, id: &str) -> Option<Browser> {
+    let mut matching = browser_rows(apps, id);
+    let Some(row) = matching.next() else {
+        return Some(Browser::Absent);
+    };
+    if matching.next().is_some() || row.bundle_id()? != id {
+        return None;
+    }
+    running_browser(apps, row)
+}
+
+fn running_browser(apps: &AppList, row: &AppRow) -> Option<Browser> {
+    let pid = i64::try_from(row.pid()).ok()?;
+    let start = *apps.starts().ok()?.get(&pid)?;
+    (pid > 0 && start[0] > 0 && start[1] < 1_000_000).then_some(Browser::Running(pid, start))
+}
+
+/// A task-owned browser needs both the advertised name and the bundle
+/// ID at the installed path before its window can be claimed.
+fn installed_browser(apps: &AppList, row: &AppRow) -> Option<Browser> {
+    if browser_id(row.name()?)? != row.bundle_id()? {
+        return None;
+    }
+    running_browser(apps, row)
+}
+
+fn runs_from_install(apps: &AppList, install: &install_app::Launch, browser: Browser) -> bool {
+    install.running(apps).is_ok_and(|rows| {
+        rows.into_iter()
+            .any(|row| installed_browser(apps, row) == Some(browser))
+    })
+}
+
+/// Chromium can briefly list a second process under the same name:
+/// a copy forwarding the URL to an existing browser, or the browser's
+/// embedded notification service starting up. Neither can own a window,
+/// and both confirming samples must see the browser alone.
+fn launch_peer(apps: &AppList, id: &str, original: Browser) -> Option<(Browser, i64)> {
+    let mut rows = browser_rows(apps, id);
+    let (one, two) = (rows.next()?, rows.next()?);
+    if rows.next().is_some() || one.pid() == two.pid() {
+        return None;
+    }
+    let (host, peer) = if one.bundle_id()? != id
+        || matches!(original,Browser::Running(pid,_) if i64::try_from(two.pid()).ok()==Some(pid))
+    {
+        (two, one)
+    } else {
+        (one, two)
+    };
+    let executable = Path::new(host.executable()?);
+    if host.bundle_id()? != id || !executable.is_absolute() {
+        return None;
+    }
+    let browser = running_browser(apps, host)?;
+    let other = Path::new(peer.executable()?);
+    if peer.bundle_id()? == id {
+        if browser != original || other != executable {
+            return None;
+        }
+    } else {
+        let macos = executable.parent()?;
+        let contents = macos.parent()?;
+        if peer.bundle_id()?.strip_prefix(id)? != ".framework.AlertNotificationService"
+            || !macos.ends_with("Contents/MacOS")
+            || !other.starts_with(contents.join("Frameworks"))
+            || other
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return None;
+        }
+    }
+    Some((browser, i64::try_from(peer.pid()).ok()?))
+}
+
+/// Recheck the browser identity of a window claim just before cleanup.
+pub(crate) fn browser_owns(apps: &AppList, app: &str, pid: i64, start: Start) -> bool {
+    browser_id(app).and_then(|id| browser_process(apps, id)) == Some(Browser::Running(pid, start))
+}
+
+struct OpenBefore {
+    id: &'static str,
+    browser: Browser,
+    highest: i64,
+    existing: std::collections::BTreeSet<i64>,
+}
+
+/// Include hidden and minimized windows in the baseline. Do not treat
+/// an app starting or restarting between these observations as absent.
+async fn open_before(
+    client: &Client,
+    verified: &Verified,
+    claims: &task::Claims,
+    listed: &AppList,
+    id: &'static str,
+    installed: Option<&install_app::Launch>,
+) -> Option<OpenBefore> {
+    client.controller.require_no_run_left().ok()?;
+    tokio::time::timeout(
+        WINDOW_LOOKUP,
+        crate::jobs::require_quiet(client, verified.session().epoch.uid),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    let browser = browser_process(listed, id)?;
+    let open = client
+        .ordinary_windows_in(verified, WINDOW_LOOKUP)
+        .await
+        .ok()?;
+    let current = client.apps_in(verified).await.ok()?;
+    if browser_process(&current, id)? != browser {
+        return None;
+    }
+    if let Some(install) = installed
+        && browser != Browser::Absent
+        && (!runs_from_install(listed, install, browser)
+            || !runs_from_install(&current, install, browser))
+    {
+        return None;
+    }
+    for window in &open.windows {
+        if window.owner.as_deref().and_then(browser_id) == Some(id) {
+            let Browser::Running(pid, start) = browser else {
+                return None;
+            };
+            if window.pid != pid || open.starts.get(&pid) != Some(&start) {
+                return None;
+            }
+        }
+    }
+    claims.settle_closed_windows(&open);
+    Some(OpenBefore {
+        id,
+        browser,
+        existing: open
+            .windows
+            .iter()
+            .filter(|window| matches!(browser, Browser::Running(pid, _) if window.pid == pid))
+            .map(|window| window.number)
+            .collect(),
+        highest: open
+            .windows
+            .iter()
+            .map(|window| window.number)
+            .max()
+            .unwrap_or(0),
+    })
+}
+
+/// Chromium creates off-screen backing windows for the menu bar and
+/// one-point surfaces at the origin alongside each new browser window.
+/// Neither shape is a page, even if it appears on screen.
+fn backing_shape(window: &Window, shown: &Shown) -> bool {
+    let bounds = &window.bounds;
+    (bounds.x == 0.0 && bounds.y == 0.0 && bounds.width == 1.0 && bounds.height == 1.0)
+        || shown
+            .windows
+            .iter()
+            .any(|other| other.is_menu_bar() && other.bounds == *bounds)
+}
+
+#[derive(Clone, Copy)]
+enum Sighting {
+    Waiting,
+    Appearing(i64),
+    Visible(i64),
+}
+
+/// Chromium allocates the page and its backing windows at the origin
+/// before sizing them. Nothing can be confirmed while they are unsized.
+fn unsized_surface(window: &Window) -> bool {
+    let b = &window.bounds;
+    b.x == 0.0 && b.y == 0.0 && b.width == 0.0 && b.height == 0.0
+}
+
+impl OpenBefore {
+    /// The inventories are taken in sequence. Remember an ID seen on
+    /// either side, even before both lists agree. Any ambiguity ends the
+    /// observation, including a second window seen on just one side.
+    fn sighting(&self, pid: i64, start: Start, all: &Shown, shown: &Shown) -> Option<Sighting> {
+        let fresh =
+            |w: &&Window| w.pid == pid && w.layer == 0 && !self.existing.contains(&w.number);
+        let mut sizing = false;
+        let mut ordinary = all.windows.iter().filter(fresh).filter(|w| {
+            // Only a hidden, explicitly untitled backing surface can
+            // accompany the new window without making it ambiguous.
+            sizing |= unsized_surface(w);
+            !(w.title.as_deref() == Some("")
+                && (backing_shape(w, shown) || unsized_surface(w))
+                && !shown.windows.iter().any(|other| other.number == w.number))
+        });
+        let mut on_screen = shown.windows.iter().filter(fresh);
+        let full = ordinary.next();
+        let screen = on_screen.next();
+        let Some(window) = full.or(screen) else {
+            return Some(Sighting::Waiting);
+        };
+        let number = window.number;
+        if number <= self.highest || ordinary.next().is_some() || on_screen.next().is_some() {
+            return None;
+        }
+        for (list, entry) in [(all, full), (shown, screen)] {
+            if let Some(row) = entry {
+                if row.number != number
+                    || !list.holds(pid, start, number)?
+                    || row.owner.as_deref().and_then(browser_id) != Some(self.id)
+                    || backing_shape(row, shown)
+                {
+                    return None;
+                }
+            } else if list.windows.iter().any(|w| w.number == number) {
+                return None;
+            }
+        }
+        if !sizing && full.is_some() && shown.visible(pid, start, number)? {
+            Some(Sighting::Visible(number))
+        } else {
+            Some(Sighting::Appearing(number))
+        }
+    }
+}
+
+/// A claim needs the same single new ordinary window twice, visible
+/// and in the same browser instance, without a second hidden candidate.
+async fn opened_window(
+    client: &Client,
+    verified: &Verified,
+    before: &OpenBefore,
+    installed: Option<&install_app::Launch>,
+    confirmed: Browser,
+) -> Option<(i64, Start, i64)> {
+    let installed = installed.map(|install| (install, confirmed));
+    let stopped = || client.controller.interrupt().asked().is_some() || client.stop_marked();
+    let observe = async {
+        let mut previous = Sighting::Waiting;
+        let mut confirming = false;
+        let mut expected = before.browser;
+        let mut peer_pid = None;
+        let mut peer_start = None;
+        loop {
+            if stopped() {
+                return None;
+            }
+            let apps = client.apps_in(verified).await.ok()?;
+            let (browser, peer) = match browser_process(&apps, before.id) {
+                Some(browser) => (browser, None),
+                None => {
+                    let (browser, peer) = launch_peer(&apps, before.id, before.browser)?;
+                    (browser, Some(peer))
+                }
+            };
+            // On a cold start the baseline has no PID. The window still
+            // has to belong to the exact process whose install we proved.
+            if let Some((install, owner)) = installed
+                && (browser != owner || !runs_from_install(&apps, install, browser))
+            {
+                return None;
+            }
+            if let Some(other) = peer {
+                if peer_pid.replace(other).is_some_and(|seen| seen != other) {
+                    return None;
+                }
+                if let Some(&start) = apps.starts().ok()?.get(&other)
+                    && (start[0] == 0
+                        || start[1] >= 1_000_000
+                        || peer_start.replace(start).is_some_and(|seen| seen != start))
+                {
+                    return None;
+                }
+            }
+            if expected != Browser::Absent && browser != expected {
+                return None;
+            }
+            if let Browser::Running(pid, start) = browser {
+                expected = browser;
+                let all = client
+                    .ordinary_windows_in(verified, WINDOW_LOOKUP)
+                    .await
+                    .ok()?;
+                let shown = client
+                    .windows_in(Some(verified), false, WINDOW_LOOKUP)
+                    .await
+                    .ok()?;
+                if all.windows.iter().chain(&shown.windows).any(|w| {
+                    Some(w.pid) == peer_pid
+                        || (w.pid != pid
+                            && w.owner.as_deref().and_then(browser_id) == Some(before.id))
+                }) {
+                    return None;
+                }
+                let current = before.sighting(pid, start, &all, &shown)?;
+                match (previous, current) {
+                    (Sighting::Waiting, _) => {}
+                    (Sighting::Appearing(a), Sighting::Appearing(b) | Sighting::Visible(b))
+                        if a == b => {}
+                    (Sighting::Visible(a), Sighting::Visible(b)) if a == b => {
+                        if confirming && peer.is_none() {
+                            // Stop may have arrived during either window read.
+                            return (!stopped()).then_some((pid, start, a));
+                        }
+                    }
+                    _ => return None,
+                }
+                previous = current;
+                confirming = peer.is_none() && matches!(current, Sighting::Visible(_));
+                if confirming {
+                    tokio::time::sleep(NEW_WINDOW_SETTLE).await;
+                    continue;
+                }
+            }
+            tokio::time::sleep(NEW_WINDOW_POLL).await;
+        }
+    };
+    let wait = if installed.is_some() && before.browser == Browser::Absent {
+        COLD_INSTALL_WINDOW_WAIT
+    } else {
+        NEW_WINDOW_WAIT
+    };
+    tokio::time::timeout(wait, observe).await.ok()?
 }
 
 /// The start of `open`'s command line: each of `environment`, which must be
@@ -417,7 +893,8 @@ async fn confirm_install(
     client: &Client,
     verified: &Verified,
     install: &install_app::Launch,
-) -> Result<AppRow> {
+    baseline: Option<Browser>,
+) -> Result<(AppRow, Option<Browser>)> {
     let check_stop = || {
         if client.controller.interrupt().asked().is_some() || client.stop_marked() {
             return Err(Error::new(
@@ -440,7 +917,7 @@ async fn confirm_install(
             let pids: Vec<_> = install
                 .running(&apps)?
                 .into_iter()
-                .map(AppRow::pid)
+                .map(|row| (row.pid(), installed_browser(&apps, row)))
                 .collect();
             if !pids.is_empty() {
                 return Ok::<_, Error>(pids);
@@ -457,12 +934,28 @@ async fn confirm_install(
     check_stop()?;
     // A short-lived forwarding instance may have exited. Require at
     // least one exact process common to all three observations.
-    install
-        .running(&apps)?
-        .into_iter()
-        .find(|row| before.contains(&row.pid()) && processes.contains(&row.pid()))
-        .cloned()
-        .ok_or_else(missing)
+    let rows = install.running(&apps)?;
+    let unique = before.len() == 1 && processes.pids.len() == 1 && rows.len() == 1;
+    let mut launched = None;
+    for row in rows {
+        if !before.iter().any(|(pid, _)| *pid == row.pid()) || !processes.pids.contains(&row.pid())
+        {
+            continue;
+        }
+        launched.get_or_insert(row);
+        // A forwarder can be listed first. Only the original browser can
+        // own a warm launch's window. A cold launch needs a single process
+        // throughout confirmation, including the worker's path check.
+        if processes.complete
+            && let Some(browser) = installed_browser(&apps, row)
+            && before.contains(&(row.pid(), Some(browser)))
+            && (baseline == Some(browser) || (baseline == Some(Browser::Absent) && unique))
+        {
+            return Ok((row.clone(), Some(browser)));
+        }
+    }
+    // Uncertain window ownership does not invalidate a verified launch.
+    Ok((launched.ok_or_else(missing)?.clone(), None))
 }
 
 /// How `open`'s message ends for an app that runs in one account at a time

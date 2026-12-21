@@ -5,9 +5,10 @@
 //! kept in the receipt itself. Nothing here lists the copy root or the
 //! helper's stores.
 use super::{
-    plan::{Bundle, Collection, Job, Step},
+    plan::{self, Bundle, Collection, Job, Step},
     receipt::{CameTo, NotKept, Reason, Receipt, StepState},
-    targets::{install_in, installs_of, targets},
+    targets::{Targets, install_in, installs_of, targets},
+    windows::Protection,
 };
 use crate::{
     app_selection::Process,
@@ -20,6 +21,7 @@ use crate::{
 use atlas_core::{
     error::{Code, Error, Result},
     files::Token,
+    process::Start,
     protocol::{JobId, JobRefusal, JobState, Left, Shown},
 };
 use serde_json::Value;
@@ -32,10 +34,37 @@ pub(super) enum Quitted {
     TimedOut(String),
 }
 
+/// How closing a window came out.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Closed {
+    /// The process that showed it no longer has it, on screen or off, so
+    /// nothing was pressed.
+    AlreadyGone,
+    /// Its close button was pressed and it went.
+    Gone,
+    /// Its close button was pressed and it was still listed when the wait
+    /// ran out, as said.
+    StillOpen(String),
+    /// It is open but not on screen (minimized, hidden or on another
+    /// Space), so nothing was pressed, as said.
+    NotShown(String),
+}
+
+/// Where a task's window is in the helper.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Where {
+    /// On screen.
+    Shown,
+    /// Open but not on screen: minimized, hidden or on another Space.
+    OffScreen,
+    /// Not open in the process that showed it, which may have ended.
+    Gone,
+}
+
 /// How stopping a job came out.
 pub(super) struct JobEnd {
     ended: bool,
-    /// What left its group and still ran.
+    /// Processes and groups observed outside the job or after its leader was gone.
     left: Vec<Left>,
 }
 
@@ -87,6 +116,15 @@ pub(super) trait Hands {
         folders: &[String],
         installs: &[Token],
     ) -> Result<Quitted>;
+    /// Where window `window` of process `pid` that started at `start` is,
+    /// only read.
+    async fn whereabouts(&self, app: &str, pid: i64, start: Start, window: i64) -> Result<Where>;
+    /// Close window `window` of `app`'s process `pid` that started at
+    /// `start` by pressing its close button, under the control the cleanup
+    /// holds, and wait until the helper no longer lists it, on screen or
+    /// off. A window that process no longer has is gone. Never a key, a quit
+    /// or the window of another process.
+    async fn close_window(&self, app: &str, pid: i64, start: Start, window: i64) -> Result<Closed>;
     /// Undo one copy into the helper, under the control the cleanup holds.
     async fn undo_plan(&self, plan: &Token) -> Result<Undone>;
     /// Remove one install, when it is unchanged and nothing runs from it,
@@ -96,12 +134,16 @@ pub(super) trait Hands {
     fn intact(&self, collection: &Collection) -> Intact;
     /// Background job `id` as the helper shows it now, read without
     /// control.
-    async fn job(&self, id: &JobId) -> Result<Shown>;
+    async fn job(&self, task: &Key, id: &JobId) -> Result<Shown>;
     /// The jobs the helper's own records give to `session`'s work (to
     /// `task` only, when there is one) that may still run, so a job its
     /// task's record never noted is stopped too. None when the helper
     /// cannot say.
-    async fn jobs_of(&self, session: &Key, task: Option<&Key>) -> Result<Vec<Job>>;
+    async fn jobs_of(
+        &self,
+        session: &Key,
+        task: Option<&Key>,
+    ) -> Result<crate::jobs::Inventory<Job>>;
     /// Stop job `id` of `task` by its identity, under the control the
     /// cleanup holds, and wait for it to end: the helper's word on it then.
     async fn stop_job(&self, task: &Key, id: &JobId) -> Result<JobEnd>;
@@ -124,9 +166,18 @@ pub(super) async fn run(
     hands: &impl Hands,
     receipt: &mut Receipt,
     session: &Key,
+    protected: &Protection,
     mut save: impl FnMut(&mut Receipt) -> Result<()>,
     mut settled: impl FnMut(&Step, StepState) -> bool,
 ) -> Result<()> {
+    let recheck = plan::recheck(&receipt.steps);
+    let reopened = !recheck.is_empty()
+        && !hands.interrupted()
+        && !hands.stopped()
+        && !hands.unknown()
+        && current_targets(hands, &recheck, session, protected)
+            .await?
+            .browser;
     for place in 0..receipt.steps.len() {
         if receipt.steps[place].state.finished() {
             continue;
@@ -164,6 +215,11 @@ pub(super) async fn run(
             continue;
         }
 
+        if reopened && !hands.unknown() && !receipt.steps[place].after.is_empty() {
+            receipt.steps[place].set(StepState::Failed, Some(Reason::BrowserInUse));
+            save(receipt)?;
+            continue;
+        }
         let step = receipt.steps[place].step.clone();
         let not_kept = not_kept(receipt);
         if !not_kept.is_empty() && removes_any(hands, &step, &not_kept).await {
@@ -174,7 +230,24 @@ pub(super) async fn run(
 
         receipt.steps[place].set(StepState::Started, None);
         save(receipt)?;
-        let outcome = act(hands, &step, receipt, session).await;
+        let outcome = match protected.kept.get(&receipt.steps[place].n) {
+            Some(&reason) => match &step {
+                Step::CloseWindow {
+                    app,
+                    pid,
+                    start,
+                    window,
+                } if matches!(
+                    hands.whereabouts(app, *pid, *start, *window).await,
+                    Ok(Where::Gone)
+                ) =>
+                {
+                    Outcome::gone()
+                }
+                _ => Outcome::kept(reason),
+            },
+            None => act(hands, &step, receipt, session, protected).await,
+        };
         let entry = &mut receipt.steps[place];
         entry.set(outcome.state, outcome.reason);
         entry.already_gone = outcome.already_gone;
@@ -299,6 +372,7 @@ async fn removes_any(hands: &impl Hands, step: &Step, not_kept: &[NotKept]) -> b
         }
         Step::CheckOutputs { .. }
         | Step::Quit { .. }
+        | Step::CloseWindow { .. }
         | Step::StopJob { .. }
         | Step::FindJobs
         | Step::RemoveCopy { .. } => false,
@@ -316,14 +390,41 @@ fn within(path: &str, folder: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-async fn act(hands: &impl Hands, step: &Step, receipt: &Receipt, session: &Key) -> Outcome {
+async fn act(
+    hands: &impl Hands,
+    step: &Step,
+    receipt: &Receipt,
+    session: &Key,
+    protected: &Protection,
+) -> Outcome {
     match step {
         Step::CheckOutputs { outputs } => check_outputs(hands, outputs),
         Step::FindJobs => find_jobs(hands, receipt, session).await,
         Step::StopJob { job, task, .. } => stop_job(hands, task, job).await,
-        Step::Quit { bundles } => quit(hands, bundles, session)
+        Step::Quit { bundles } => quit(hands, bundles, session, protected)
             .await
             .unwrap_or_else(helper_erred),
+        Step::CloseWindow {
+            app,
+            pid,
+            start,
+            window,
+        } => match hands.close_window(app, *pid, *start, *window).await {
+            Ok(Closed::AlreadyGone) => Outcome::gone(),
+            Ok(Closed::Gone) => Outcome::done(),
+            Ok(Closed::StillOpen(said)) => {
+                Outcome::failed(Reason::StillOpen).with(CameTo::failed(&said))
+            }
+            Ok(Closed::NotShown(said)) => {
+                Outcome::failed(Reason::NotShown).with(CameTo::failed(&said))
+            }
+            Err(error) if error.code == Code::Stopped && !error.uncertain => Outcome {
+                state: StepState::Blocked,
+                reason: Some(Reason::Stopped),
+                ..Outcome::done()
+            },
+            Err(error) => helper_erred(error),
+        },
         Step::UndoPlan { plan } => match hands.undo_plan(plan).await {
             Ok(Undone::AlreadyGone) => Outcome::gone(),
             Ok(Undone::Discarded | Undone::RolledBack) => Outcome::done(),
@@ -359,8 +460,12 @@ fn helper_erred(error: Error) -> Outcome {
 /// saying why, while it cannot be read or names a job no step stops yet,
 /// which the next cleanup plans.
 async fn find_jobs(hands: &impl Hands, receipt: &Receipt, session: &Key) -> Outcome {
-    let listed = match hands.jobs_of(session, receipt.task.as_ref()).await {
-        Ok(listed) => listed,
+    let listed = match hands
+        .jobs_of(session, receipt.task.as_ref())
+        .await
+        .and_then(crate::jobs::Inventory::complete)
+    {
+        Ok(jobs) => jobs,
         Err(error) => {
             return Outcome::failed(Reason::Daemon).with(CameTo::failed(&format!(
                 "The helper's list of this task's background jobs could not be read ({}), so \
@@ -372,9 +477,10 @@ async fn find_jobs(hands: &impl Hands, receipt: &Receipt, session: &Key) -> Outc
     let unstopped: Vec<&Job> = listed
         .iter()
         .filter(|job| {
-            !receipt.steps.iter().any(
-                |entry| matches!(&entry.step, Step::StopJob { job: known, .. } if *known == job.id),
-            )
+            !receipt.steps.iter().any(|entry| {
+                !entry.state.finished()
+                    && matches!(&entry.step, Step::StopJob { job: known, .. } if *known == job.id)
+            })
         })
         .collect();
     if unstopped.is_empty() {
@@ -534,7 +640,7 @@ fn collected_at(collection: &Collection) -> u64 {
 /// already ended it, and stopped by its identity otherwise. A job the
 /// helper has no record of is gone.
 async fn stop_job(hands: &impl Hands, task: &Key, id: &JobId) -> Outcome {
-    let shown = match hands.job(id).await {
+    let shown = match hands.job(task, id).await {
         Ok(shown) => shown,
         Err(error)
             if error.code == Code::Job
@@ -606,14 +712,33 @@ pub(super) async fn installs_answer(
     hands.installs(&ids).await
 }
 
-async fn quit(hands: &impl Hands, bundles: &[Bundle], session: &Key) -> Result<Outcome> {
+async fn current_targets(
+    hands: &impl Hands,
+    bundles: &[Bundle],
+    session: &Key,
+    protected: &Protection,
+) -> Result<Targets> {
     let installs = installs_answer(hands, bundles).await?;
     let apps = hands.apps().await?;
-    let targets = targets(hands, session, bundles, &installs, &apps);
+    Ok(targets(
+        hands, session, bundles, &installs, &apps, protected,
+    ))
+}
+
+async fn quit(
+    hands: &impl Hands,
+    bundles: &[Bundle],
+    session: &Key,
+    protected: &Protection,
+) -> Result<Outcome> {
+    let targets = current_targets(hands, bundles, session, protected).await?;
     let left = CameTo {
         untraced: targets.untraced.clone(),
         ..CameTo::default()
     };
+    if targets.browser {
+        return Ok(Outcome::failed(Reason::BrowserInUse).with(left));
+    }
     if targets.processes.is_empty() {
         return Ok(Outcome::done().with(left));
     }

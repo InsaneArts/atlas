@@ -34,6 +34,11 @@ pub(super) fn described(copies: &Copies, entry: &Entry, copied_app: Option<Strin
         }
         Step::FindJobs => value["do"] = json!("find-jobs"),
         Step::Quit { .. } => value["do"] = json!("quit"),
+        Step::CloseWindow { app, window, .. } => {
+            value["do"] = json!("close-window");
+            value["app"] = json!(app);
+            value["window"] = json!(window);
+        }
         Step::UndoPlan { plan } => {
             value["do"] = json!("undo-plan");
             value["planId"] = json!(plan);

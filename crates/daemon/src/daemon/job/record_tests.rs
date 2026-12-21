@@ -17,6 +17,8 @@ fn running() -> Record {
         ends_at: u64::MAX,
         adopted: false,
         seen: Vec::new(),
+        pending_left: Vec::new(),
+        history_incomplete: false,
         stopping: None,
         ended: None,
         log_resets: 0,

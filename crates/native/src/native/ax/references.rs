@@ -19,8 +19,8 @@ use atlas_core::{
     process::Instance,
     screen::{
         elements::{
-            Element, INCARNATIONS, LOOK_AGAIN, Limits, Look, Reference, Snapshot, click_point,
-            drawn, element_check, stale,
+            Element, INCARNATIONS, LOOK_AGAIN, Limits, Look, Reference, Scope, Snapshot,
+            click_point, drawn, element_check, stale,
         },
         geometry::Bounds,
         select::shown_name,
@@ -399,11 +399,11 @@ impl Looks {
 /// # Errors
 ///
 /// Returns the read's own failures as [`super::elements`] does.
-pub(in crate::native) fn read(expect: &Expect) -> Result<Read> {
+pub(in crate::native) fn read(expect: &Expect, scope: Scope) -> Result<Read> {
     let instance = target_application(expect).map_err(|cause| {
         Error::new(Code::Elements, "No app is running with that process ID").with_source(cause)
     })?;
-    let Observed { snapshot, objects } = observe(instance.pid, Limits::default())?;
+    let Observed { snapshot, objects } = observe(instance.pid, Limits::default(), scope)?;
     check_application(Some(instance)).map_err(|cause| {
         Error::new(
             Code::Elements,

@@ -163,13 +163,10 @@ pub(crate) async fn recover_from_app(client: Client) -> Value {
     outcome
 }
 
-#[tokio::test]
-async fn the_cleanup_routes_preview_and_apply_as_the_person() {
+fn cleanup_session(viewer: &Viewer) -> atlas_core::host::Key {
     use atlas_client::task::{Owned, State, Task, store::Store as Tasks};
     use atlas_core::host::{Host, Key};
 
-    let dir = tempfile::tempdir().unwrap();
-    let viewer = unreachable(dir.path()).await;
     let output = viewer.client().output_dir().unwrap().to_owned();
     let session = Key::of(Host::Codex, "left");
     atlas_client::test_support::claim_in(
@@ -182,7 +179,44 @@ async fn the_cleanup_routes_preview_and_apply_as_the_person() {
     )
     .unwrap();
 
+    session
+}
+
+#[tokio::test]
+async fn the_viewer_keeps_cleanup_pending_when_the_helper_cannot_account_for_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let viewer = unreachable(dir.path()).await;
+    let session = cleanup_session(&viewer);
     let (status, preview) = read_json(&viewer, &format!("cleanup.json?session={session}")).await;
+    assert_eq!(status, 200);
+    assert_eq!(preview["steps"], json!([{"n":1,"do":"find-jobs"}]));
+    assert_eq!(preview["left"][0]["app"], "TextEdit");
+    let (_, applied) = posted(&viewer, "cleanup", &json!({"session":session})).await;
+    assert_eq!(applied["ok"], false, "{applied}");
+    assert_eq!(applied["state"], "incomplete", "{applied}");
+    assert_eq!(applied["steps"][0]["reason"], "daemon");
+    assert_eq!(applied["steps"][0]["retry"], true);
+}
+
+#[tokio::test]
+async fn the_cleanup_routes_preview_and_apply_as_the_person() {
+    use atlas_core::host::{Host, Key};
+    let dir = tempfile::tempdir().unwrap();
+    let (client, helper) =
+        atlas_client::test_support::Helper::client(dir.path(), atlas_core::test_support::UID);
+    let viewer = bind(client, 0, None).await.unwrap().1;
+    let session = cleanup_session(&viewer);
+    let empty_jobs = |request: &serde_json::Value| {
+        (request["op"] == "job" && request["action"] == "show").then(
+            || json!({"ok":true,"op":"job","action":"show","jobs":[],"checkedSupervision":true}),
+        )
+    };
+    let (status, preview) = helper
+        .serve(
+            read_json(&viewer, &format!("cleanup.json?session={session}")),
+            empty_jobs,
+        )
+        .await;
     assert_eq!(status, 200, "{preview}");
     assert_eq!(preview["preview"], true);
     assert_eq!(
@@ -192,7 +226,12 @@ async fn the_cleanup_routes_preview_and_apply_as_the_person() {
     assert_eq!(preview["steps"], json!([]));
     assert_eq!(preview["left"][0]["app"], "TextEdit");
 
-    let (status, applied) = posted(&viewer, "cleanup", &json!({"session": session})).await;
+    let (status, applied) = helper
+        .serve(
+            posted(&viewer, "cleanup", &json!({"session": session})),
+            empty_jobs,
+        )
+        .await;
     assert_eq!((status, &applied["ok"]), (200, &json!(true)), "{applied}");
     assert_eq!(applied["preview"], false);
 

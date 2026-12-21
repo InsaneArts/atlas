@@ -14,8 +14,16 @@ extension CleanupStep {
     case keptTargets = "kept-targets"
     /// An app did not quit in time.
     case timeout
+    /// A window it closed is still open, such as behind a question the page asks.
+    case stillOpen = "still-open"
+    /// A window it would close is open but not on screen: minimized, hidden or on another Space.
+    case notShown = "not-shown"
+    /// Someone else may have used the window since this task opened it.
+    case sharedWindow = "shared-window"
     /// It is still in use.
     case inUse = "in-use"
+    /// Quitting the browser could close another task’s windows.
+    case browserInUse = "browser-in-use"
     /// The file system refused.
     case io
     /// The helper could not do it.

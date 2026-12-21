@@ -420,6 +420,7 @@ impl HistorySource<'_> {
                     "copies": copies.iter().map(|app| json!({"app": app})).collect::<Vec<_>>(),
                     "plans": plans,
                     "installs": crate::task::record::installs_of(self.tasks, &record.key),
+                    "windows": crate::task::record::windows_of(self.tasks, &record.key),
                     "cleanup": crate::task::record::unfinished_cleanup_of(self.tasks, &record.key),
                     "screenshots": screenshots,
                 })

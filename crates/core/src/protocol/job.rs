@@ -153,9 +153,9 @@ pub enum How {
     Gone,
     /// It started in another boot.
     Restarted,
-    /// Its leader is gone while processes of its group remain: they are
-    /// listed in `left` and never signalled, since without its leader
-    /// nothing proves the group is still the job's.
+    /// Atlas observed members of the group after its leader was gone.
+    /// Without the leader to verify ownership, Atlas sends no further
+    /// signals to that group.
     LeaderGone,
 }
 
@@ -169,8 +169,9 @@ impl From<StopReason> for How {
     }
 }
 
-/// A process that left a job's group, or that was in it when its leader
-/// went, and still runs: reported, never signalled.
+/// One observation of a process outside the job's group or in the group
+/// after its leader was gone. A PID can appear in several groups over time.
+/// The process may have received an earlier signal and may since have exited.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Left {
@@ -178,42 +179,67 @@ pub struct Left {
     pub name: String,
     /// The process group it was in when it was noted: what it starts stays
     /// in that group unless it moves.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "survivor_group",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub pgid: Option<i32>,
+}
+
+/// Old records omitted the group. An explicit null is malformed.
+fn survivor_group<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i32>, D::Error> {
+    i32::deserialize(input).map(Some)
 }
 
 /// Whether anything an ended job left may still run as account `uid`: a
 /// process it listed in `left`, or any process in the job's own group
 /// `group` or in a group a listed process was in, so work a survivor handed
-/// to a child before it exited is still counted. Descendants are followed
-/// through their groups only: one that moved to a new group, and lost its
-/// parent before Atlas looked, isn't seen. Processes that can't be read or
-/// listed may run.
+/// to a child before it exited is still counted. Older records omit the
+/// survivor's group. Its PID is a possible group if it was a group leader,
+/// so check it too without treating it as a recorded identity.
+/// Descendants are followed only through groups. One that moved to a new
+/// group and lost its parent before Atlas looked isn't seen. Processes
+/// with invalid identities or that can't be read or listed may run.
 pub fn left_may_run(left: &[Left], group: Option<i32>, uid: u32) -> bool {
+    use crate::process::user_pid;
+    if group.is_some_and(|id| !user_pid(id))
+        || left
+            .iter()
+            .any(|p| !user_pid(p.pid) || p.pgid.is_some_and(|id| !user_pid(id)))
+    {
+        return true;
+    }
     let listed_runs = left
         .iter()
         .any(|left| match crate::process::info(left.pid) {
-            Ok(Some(info)) => !info.zombie && (info.uid == uid || info.ruid == uid),
+            Ok(Some(info)) => info.may_run_as(uid),
             Ok(None) => false,
             Err(_) => true,
         });
     if listed_runs {
         return true;
     }
-    let groups: Vec<i32> = group
+    let groups = group
         .into_iter()
-        .chain(left.iter().filter_map(|left| left.pgid))
-        .filter(|group| *group > 0)
-        .collect();
-    if groups.is_empty() {
-        return false;
-    }
-    match crate::process::of_user(uid) {
-        Ok(processes) => processes
-            .iter()
-            .any(|process| !process.zombie && groups.contains(&process.pgid)),
-        Err(_) => true,
-    }
+        .chain(left.iter().map(|left| left.pgid.unwrap_or(left.pid)));
+    groups_may_run(groups, uid, crate::process::group)
+}
+
+/// A set-user-ID child can keep the helper's real or saved UID after
+/// its parent exits. An effective-UID census alone would miss it.
+pub(super) fn groups_may_run(
+    groups: impl Iterator<Item = i32>,
+    uid: u32,
+    mut read: impl FnMut(i32) -> crate::error::Result<Vec<crate::process::Info>>,
+) -> bool {
+    let mut checked = std::collections::HashSet::new();
+    groups
+        .filter(|group| checked.insert(*group))
+        .any(|group| match read(group) {
+            Ok(members) => members.iter().any(|process| process.may_run_as(uid)),
+            Err(_) => true,
+        })
 }
 
 /// Why a job request was refused, or why nothing could be sent to a job.
@@ -268,6 +294,56 @@ pub struct JobView {
 }
 
 impl JobView {
+    /// A stop is still in progress only with no contradictory end.
+    pub fn stopping(&self) -> bool {
+        self.state == JobState::Stopping && self.ended().is_none()
+    }
+
+    /// Stop and cleanup require a consistent report of how the job ended.
+    /// A state label alone can also occur in a partial or newer reply.
+    pub fn confirmed_end(&self) -> bool {
+        self.state == JobState::Ended
+            && self.ended().is_some_and(|end| {
+                (end.how != How::LeaderGone || !end.left.is_empty())
+                    && end.remaining.is_none_or(|n| n == end.left.len())
+            })
+    }
+
+    /// Whether the caller can account for this ended job in the chosen login.
+    /// The caller must still check its listed processes and groups for liveness.
+    pub fn ended_in(&self, uid: u32) -> bool {
+        use crate::process::user_pid as valid;
+        let leader = match (self.pid, self.start, self.pgid) {
+            (Some(pid), Some(start), Some(group)) => {
+                valid(pid)
+                    && pid == group
+                    && start[0] > 0
+                    && start[1] < 1_000_000
+                    && crate::process::canonical_boot(&self.boot)
+            }
+            _ => false,
+        };
+        self.uid == uid
+            && self.confirmed_end()
+            && leader
+            && self.ended().is_some_and(|end| {
+                end.left
+                    .iter()
+                    .all(|p| valid(p.pid) && p.pgid.is_some_and(valid))
+            })
+    }
+
+    /// Complete job evidence from the verified account can only refer to
+    /// current processes on the same boot. Reused numeric IDs are unrelated.
+    pub fn idle_on(&self, uid: u32, boot: &str) -> bool {
+        self.ended_in(uid)
+            && crate::process::canonical_boot(boot)
+            && (self.boot != boot
+                || self
+                    .ended()
+                    .is_some_and(|end| !left_may_run(&end.left, self.pgid, uid)))
+    }
+
     /// What the job is, when it has a process: what a stop is checked
     /// against.
     pub fn expected(&self) -> Option<Expected> {
@@ -312,8 +388,8 @@ pub struct EndedView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exit_signal: Option<String>,
     pub left: Vec<Left>,
-    /// How many processes its leader left behind, for a job whose leader
-    /// went while its group still ran.
+    /// For `leader-gone`, the number of observations in `left`. Multiple
+    /// groups for a PID each count, even after that process has exited.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remaining: Option<usize>,
 }
@@ -534,8 +610,16 @@ pub struct NamedJob {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Showing {
-    Every { jobs: Vec<Shown> },
-    One { job: Option<Shown> },
+    Every {
+        jobs: Vec<Shown>,
+        /// The daemon reconciled the directory with its supervised jobs.
+        /// Older helpers list jobs but cannot prove a complete inventory.
+        #[serde(default, rename = "checkedSupervision")]
+        checked_supervision: bool,
+    },
+    One {
+        job: Option<Shown>,
+    },
 }
 
 /// The end of a job's output.

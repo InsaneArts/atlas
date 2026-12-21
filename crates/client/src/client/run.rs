@@ -184,6 +184,11 @@ impl Client {
                 None
             }
         };
+        // A free-form command can reuse a browser window without sending
+        // Atlas input. Internal probes and policy-checked opens are separate.
+        if matches!(run.mode, Mode::Beside) {
+            crate::task::WindowUse::Open(None).protect(self).await?;
+        }
         let mutation = Mutation::Run {
             argv,
             timeout: run.timeout,

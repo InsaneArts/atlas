@@ -13,7 +13,7 @@ use crate::native;
 use atlas_core::{
     error::{Code, Error, Result},
     screen::{
-        elements::{Element, Limits, Snapshot, Stop},
+        elements::{Element, Limits, Scope, Snapshot, Stop},
         geometry::Bounds,
         windows::{self, MENU_LAYER},
     },
@@ -89,11 +89,11 @@ pub(super) struct Observed {
 /// Rejects an invalid process and returns accessibility-observation failures. Incomplete
 /// scans retain their truncation reasons instead of claiming complete coverage.
 pub fn elements(pid: i32, limits: Limits) -> Result<Snapshot> {
-    observe(pid, limits).map(|observed| observed.snapshot)
+    observe(pid, limits, Scope::Full).map(|observed| observed.snapshot)
 }
 
 /// [`elements`], with the object each element is.
-pub(super) fn observe(pid: i32, limits: Limits) -> Result<Observed> {
+pub(super) fn observe(pid: i32, limits: Limits, scope: Scope) -> Result<Observed> {
     let app = application(pid)?;
     let mut scan = Scan::new(Instant::now() + limits.time);
     // Some browsers build their page tree when the application's role is read.
@@ -127,10 +127,11 @@ pub(super) fn observe(pid: i32, limits: Limits) -> Result<Observed> {
             Vec::new()
         }
     };
-    let (roots, mut unvisited) = starts(&mut scan, &app, pid, windows, &listed);
+    let (roots, mut unvisited) = starts(&mut scan, &app, pid, windows, &listed, scope);
     let (found, objects) = walk(
         &mut scan,
         roots,
+        scope,
         limits,
         &mut unvisited,
         &listed,
@@ -171,6 +172,7 @@ fn starts(
     pid: i32,
     windows: Vec<CFRetained<AXUIElement>>,
     listed: &[windows::Window],
+    scope: Scope,
 ) -> (Vec<Visit>, Vec<CFRetained<AXUIElement>>) {
     let mut roots: Vec<Visit> = windows
         .into_iter()
@@ -180,8 +182,10 @@ fn starts(
         })
         .collect();
     let mut unvisited = Vec::new();
-    menu_bar(scan, app, &mut roots);
-    open_menus(scan, app, pid, &mut roots, &mut unvisited, listed);
+    if scope == Scope::Full {
+        menu_bar(scan, app, &mut roots);
+        open_menus(scan, app, pid, &mut roots, &mut unvisited, listed);
+    }
     (roots, unvisited)
 }
 
@@ -213,7 +217,7 @@ pub(super) fn retrace(
     let listed = native::windows::windows()?;
     let windows = scan.children(&app, "AXWindows", Limits::default().count);
     let windows = scan.shown(&app, windows);
-    let (roots, _) = starts(&mut scan, &app, pid, windows, &listed);
+    let (roots, _) = starts(&mut scan, &app, pid, windows, &listed, Scope::Full);
     let open_menus = menu_frames(&roots);
     let Some((first, rest)) = path.split_first() else {
         return Ok(None);
@@ -348,6 +352,7 @@ fn open_menus(
 fn walk(
     scan: &mut Scan,
     roots: Vec<Visit>,
+    scope: Scope,
     limits: Limits,
     unvisited: &mut Vec<CFRetained<AXUIElement>>,
     listed: &[windows::Window],
@@ -408,7 +413,9 @@ fn walk(
 
         // The menu under a menu bar title is closed, or read as a window of
         // its own above: nothing in it is on screen here.
-        if bar_title {
+        // A window-controls look ends at direct children. Nested page
+        // content cannot contain a window's own close button.
+        if bar_title || (scope == Scope::WindowControls && visit.depth == 1) {
             continue;
         }
 

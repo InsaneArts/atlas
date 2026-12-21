@@ -6,6 +6,7 @@ use super::{
     target::{Absent, Target, target_expect},
 };
 use crate::client::{Client, WINDOW_LOOKUP, require_looks};
+use atlas_core::screen::elements::Scope;
 use atlas_core::{
     error::{Code, Error, Result},
     name::same_text,
@@ -276,7 +277,7 @@ async fn observe(
     require_looks(&verified)?;
     let kept = client
         .look(&verified, async {
-            Scanned::from_reply(client.look_at(&verified, &expect).await?)
+            Scanned::from_reply(client.look_at(&verified, &expect, Scope::Full).await?)
         })
         .await?;
     let Some(look) = kept.look else {

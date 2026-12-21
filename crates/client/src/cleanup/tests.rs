@@ -9,8 +9,11 @@ use crate::{
     host_session::{Host, HostSession},
     task::{Claims, store::Store as Tasks},
 };
-use atlas_core::error::{Code, Error};
-use run::{Hands, Quitted};
+use atlas_core::{
+    error::{Code, Error},
+    process::Start,
+};
+use run::{Closed, Hands, Quitted};
 use scope::Adopter;
 use std::{
     cell::{Cell, RefCell},
@@ -29,6 +32,7 @@ mod order;
 mod quit;
 mod sessions;
 mod settlement;
+mod windows;
 
 /// A stand-in for the helper that logs every call. It has no way to list a
 /// folder: a cleanup is given none.
@@ -49,8 +53,14 @@ struct Fake {
     removals: RefCell<BTreeMap<Token, Value>>,
     /// A plan whose undo never answers, as a run killed while it waits.
     hangs: Option<Token>,
+    undo_started: tokio::sync::Notify,
     /// Whether quitting runs out of time.
     slow: bool,
+    /// The windows it lists, each `(pid, number)`.
+    windows: RefCell<Vec<(i64, i64)>>,
+    /// What closing each listed window answers, by its number; one not here
+    /// closes.
+    closes: RefCell<BTreeMap<i64, Result<Closed>>>,
     /// Whether the person stops agents once a plan is undone.
     stop_after_undo: bool,
     /// How each collection's copies stand, by receipt; one not here is
@@ -64,6 +74,7 @@ struct Fake {
     daemon_jobs: RefCell<Vec<plan::Job>>,
     /// Whether the helper's list of its jobs cannot be read.
     unlisted: Cell<bool>,
+    partial: Cell<bool>,
     /// Whether the helper's records of its copies cannot be read.
     unread_plans: Cell<bool>,
     /// Whether an earlier outcome is unknown.
@@ -172,9 +183,35 @@ impl Hands for Fake {
         Ok(Quitted::Gone)
     }
 
+    async fn whereabouts(&self, _: &str, pid: i64, _: Start, window: i64) -> Result<Where> {
+        Ok(if self.windows.borrow().contains(&(pid, window)) {
+            Where::Shown
+        } else {
+            Where::Gone
+        })
+    }
+
+    async fn close_window(&self, _: &str, pid: i64, _: Start, window: i64) -> Result<Closed> {
+        let listed = (pid, window);
+        if !self.windows.borrow().contains(&listed) {
+            return Ok(Closed::AlreadyGone);
+        }
+        self.log.borrow_mut().push(format!("close window {window}"));
+        let closed = self
+            .closes
+            .borrow_mut()
+            .remove(&window)
+            .unwrap_or(Ok(Closed::Gone));
+        if matches!(closed, Ok(Closed::Gone)) {
+            self.windows.borrow_mut().retain(|shown| *shown != listed);
+        }
+        closed
+    }
+
     async fn undo_plan(&self, plan: &Token) -> Result<Undone> {
         self.log.borrow_mut().push(format!("undo {plan}"));
         if self.hangs.as_ref() == Some(plan) {
+            self.undo_started.notify_one();
             std::future::pending::<()>().await;
         }
         if self.stop_after_undo {
@@ -197,7 +234,11 @@ impl Hands for Fake {
             .unwrap_or_default()
     }
 
-    async fn job(&self, id: &atlas_core::protocol::JobId) -> Result<atlas_core::protocol::Shown> {
+    async fn job(
+        &self,
+        _: &Key,
+        id: &atlas_core::protocol::JobId,
+    ) -> Result<atlas_core::protocol::Shown> {
         self.job_reads.set(self.job_reads.get() + 1);
         let shown = self
             .jobs
@@ -208,17 +249,24 @@ impl Hands for Fake {
         Ok(serde_json::from_value(shown).unwrap())
     }
 
-    async fn jobs_of(&self, _: &Key, task: Option<&Key>) -> Result<Vec<plan::Job>> {
+    async fn jobs_of(
+        &self,
+        _: &Key,
+        task: Option<&Key>,
+    ) -> Result<crate::jobs::Inventory<plan::Job>> {
         if self.unlisted.get() {
             return Err(Error::new(Code::Transport, "The helper did not answer"));
         }
-        Ok(self
-            .daemon_jobs
-            .borrow()
-            .iter()
-            .filter(|job| task.is_none_or(|task| job.task == *task))
-            .cloned()
-            .collect())
+        Ok(crate::jobs::Inventory {
+            incomplete: self.partial.get().then_some("partial list"),
+            jobs: self
+                .daemon_jobs
+                .borrow()
+                .iter()
+                .filter(|job| task.is_none_or(|task| job.task == *task))
+                .cloned()
+                .collect(),
+        })
     }
 
     async fn stop_job(&self, _: &Key, id: &atlas_core::protocol::JobId) -> Result<run::JobEnd> {

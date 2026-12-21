@@ -221,7 +221,7 @@ impl InstallState {
             || !self.verified()
             || !placed.present
             || placed.unchanged != Some(true)
-            || !placed.unproven.is_empty()
+            || !placed.unproven().is_empty()
             || !bundle_name(&file)
             || !home.is_absolute()
             || placed.path.as_os_str() != home.join(APPLICATIONS).join(file).as_os_str()
@@ -1137,8 +1137,8 @@ fn state_of(
         root: print.root.clone(),
         present: true,
         unchanged,
-        processes,
-        unproven,
+        processes: Some(processes),
+        unproven: Some(unproven),
     });
     said
 }

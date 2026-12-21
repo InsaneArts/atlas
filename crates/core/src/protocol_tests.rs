@@ -135,7 +135,11 @@ fn a_read_may_name_the_session_it_is_for() {
     );
     assert_eq!(
         parse(br#"{"op":"windows","dock":true,"session":{"securitySessionId":42,"displayId":7}}"#),
-        Ok(Request::Windows { dock: true, pin })
+        Ok(Request::Windows {
+            dock: true,
+            off_screen: false,
+            pin
+        })
     );
     let Ok(Request::Run { pin: run, .. }) =
         parse(br#"{"op":"run","argv":["true"],"session":{"securitySessionId":42,"displayId":7}}"#)
@@ -165,6 +169,7 @@ fn a_window_read_asks_for_the_dock_only_when_needed() {
             parse(line.as_bytes()),
             Ok(Request::Windows {
                 dock: false,
+                off_screen: false,
                 pin: None
             })
         );
@@ -173,6 +178,26 @@ fn a_window_read_asks_for_the_dock_only_when_needed() {
         let line = format!(r#"{{"op":"windows","dock":{dock}}}"#);
         assert_eq!(refused(&line)["error"], "\"dock\" must be true or false");
     }
+}
+
+#[test]
+fn a_window_read_off_screen_lists_every_ordinary_window_and_no_dock() {
+    assert_eq!(
+        parse(br#"{"op":"windows","offScreen":true}"#),
+        Ok(Request::Windows {
+            dock: false,
+            off_screen: true,
+            pin: None
+        })
+    );
+    assert_eq!(
+        refused(r#"{"op":"windows","offScreen":true,"dock":true}"#)["code"],
+        "bad-request"
+    );
+    assert_eq!(
+        refused(r#"{"op":"windows","offScreen":"yes"}"#)["error"],
+        "\"offScreen\" must be true or false"
+    );
 }
 
 /// The wording clients match on.
@@ -566,6 +591,36 @@ fn a_job_expectation_has_exactly_its_fields() {
             format!(r#"{{"op":"job","action":"stop","id":"7c2e91a04b3f","expect":{expect}}}"#);
         assert_eq!(refused(&line)["code"], "bad-request", "{expect}");
     }
+}
+
+#[test]
+fn a_group_still_matters_when_a_child_keeps_only_the_real_or_saved_helper_uid() {
+    let mut child = crate::process::info(std::process::id() as i32)
+        .unwrap()
+        .unwrap();
+    child.uid = 0;
+    child.pgid = 100;
+    for (real, saved) in [(503, 0), (0, 503), (503, 503), (0, 0)] {
+        child.ruid = real;
+        child.svuid = saved;
+        let mut checked = Vec::new();
+        let live = job::groups_may_run([99, 99, 100].into_iter(), 503, |group| {
+            checked.push(group);
+            Ok(if group == 100 {
+                vec![child.clone()]
+            } else {
+                Vec::new()
+            })
+        });
+        assert_eq!(checked, [99, 100]);
+        assert_eq!(live, real == 503 || saved == 503);
+    }
+    assert!(job::groups_may_run([100].into_iter(), 503, |_| {
+        Err(crate::error::Error::new(
+            crate::error::Code::State,
+            "lookup failed",
+        ))
+    }));
 }
 
 #[test]

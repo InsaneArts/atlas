@@ -5,8 +5,9 @@
 //! destination still holds the exact folder Atlas placed. Each carries the
 //! node its bundle was proven to have, which the helper checks again
 //! before it signals.
-use super::{plan::Bundle, run::Hands};
+use super::{plan::Bundle, run::Hands, windows::Protection};
 use crate::{
+    agent::browser_id,
     app_selection::{Process, Within},
     client::AppList,
     environment::{InstallState, RunningFrom},
@@ -19,6 +20,9 @@ use std::path::Path;
 /// What the quit step signals and waits for, and what it leaves.
 #[derive(Debug, Default)]
 pub(super) struct Targets {
+    /// Owning the bundle cannot establish exclusive use of its windows.
+    /// A browser vetoes the entire quit batch, including helper processes.
+    pub(super) browser: bool,
     pub(super) processes: Vec<Process>,
     /// The proven bundles' folders, which nothing must run from once done.
     pub(super) folders: Vec<String>,
@@ -57,8 +61,9 @@ pub(super) fn targets(
     bundles: &[Bundle],
     installs: &[InstallState],
     apps: &AppList,
+    protection: &Protection,
 ) -> Targets {
-    let mut proven: Vec<Within> = Vec::new();
+    let mut proven = Vec::new();
     let mut targets = Targets::default();
     for bundle in bundles {
         let within = match bundle {
@@ -72,11 +77,17 @@ pub(super) fn targets(
             continue;
         };
 
+        let mut browser = false;
         if let Bundle::Install(id) = bundle
             && let Some(install) = install_in(installs, id)
             && let Some(placed) = &install.placed
         {
-            for process in &placed.processes {
+            browser = install.recorded.as_ref().is_some_and(|recorded| {
+                browser_id(recorded.bundle_id.as_deref().unwrap_or(&recorded.app)).is_some()
+            });
+            targets.browser |=
+                browser && (!placed.processes().is_empty() || !placed.unproven().is_empty());
+            for process in placed.processes() {
                 if let Some(process) = helper_process(process, &within) {
                     targets.processes.push(process);
                 }
@@ -85,23 +96,24 @@ pub(super) fn targets(
                 .recorded
                 .as_ref()
                 .map_or("an app", |recorded| recorded.app.as_str());
-            if !placed.unproven.is_empty() && !targets.untraced.iter().any(|known| known == app) {
+            if !placed.unproven().is_empty() && !targets.untraced.iter().any(|known| known == app) {
                 targets.untraced.push(app.to_owned());
             }
         }
-        proven.push(within);
+        proven.push((within, browser));
     }
 
     for app in apps.rows() {
         let Some(executable) = app.executable() else {
             continue;
         };
-        let Some(within) = proven
+        let Some((within, browser)) = proven
             .iter()
-            .find(|within| handoff::runs_from(executable, Path::new(&within.folder)))
+            .find(|(within, _)| handoff::runs_from(executable, Path::new(&within.folder)))
         else {
             continue;
         };
+        targets.browser |= *browser;
         let pid = app.pid();
         if !targets.processes.iter().any(|known| known.pid == pid) {
             targets.processes.push(Process {
@@ -113,8 +125,37 @@ pub(super) fn targets(
             });
         }
     }
-    targets.folders = proven.into_iter().map(|within| within.folder).collect();
+    targets.browser |= targets
+        .processes
+        .iter()
+        .any(|process| protection.owns_window(process.pid, apps) || browser_process(process, apps));
+    targets.folders = proven
+        .into_iter()
+        .map(|(within, _)| within.folder)
+        .collect();
     targets
+}
+
+/// A worker and the app list can both describe this process. Check the
+/// app's bundle even when the worker supplied the signal target first.
+/// Names and paths can veto a quit when no identifier was available.
+fn browser_process(process: &Process, apps: &AppList) -> bool {
+    let mut identified = false;
+    for app in apps.rows().iter().filter(|app| app.pid() == process.pid) {
+        if let Some(id) = app.bundle_id().filter(|id| !id.is_empty()) {
+            if browser_id(id).is_some() {
+                return true;
+            }
+            identified = true;
+        } else if app.name().and_then(browser_id).is_some() {
+            return true;
+        }
+    }
+    !identified
+        && Path::new(&process.executable)
+            .ancestors()
+            .filter_map(|part| part.file_name()?.to_str())
+            .any(|part| browser_id(part).is_some())
 }
 
 /// An install's folder and node, when the helper verified that its
@@ -171,6 +212,6 @@ pub(super) fn still_in_installs(installs: &[InstallState]) -> usize {
         .iter()
         .filter(|install| install.verified())
         .filter_map(|install| install.placed.as_ref())
-        .map(|placed| placed.processes.len())
+        .map(|placed| placed.processes().len())
         .sum()
 }

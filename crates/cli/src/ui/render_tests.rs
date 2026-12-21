@@ -1047,16 +1047,16 @@ fn activity_names_each_task_and_what_it_left() {
         json!({"ok": true,
             "session": {"key": "3f9a1c07b2e4", "name": "Claude Code · left", "this": true},
             "counts": {"open": 2}, "recent": [], "screenshots": [], "copies": [], "plans": [],
-            "uncertain": 0,
+            "uncertain": 0, "windows": 2,
             "tasks": [
                 {"key": "5be0d1a2c3f4", "name": "settings-sheet",
-                    "leftovers": {"copies": 1, "plans": 2}},
+                    "leftovers": {"copies": 1, "plans": 2, "windows": 1}},
                 {"key": "6cf1e2b3d4a5", "name": "review", "leftovers": {"copies": 0, "plans": 0}}]}),
     );
     assert_eq!(
         one.out,
-        "Claude Code · left — this session\n  2 opens\n  \
-         Task settings-sheet: left 1 open copy and 2 environment plans\n  \
+        "Claude Code · left — this session\n  2 opens\n  Left 2 browser windows in this session\n  \
+         Task settings-sheet: left 1 open copy, 2 environment plans and 1 browser window\n  \
          Task review: nothing left"
     );
     assert!(!one.out.contains("5be0d1a2c3f4"), "no keys in words");
@@ -1086,6 +1086,22 @@ fn an_open_names_its_copy_whether_or_not_it_launched() {
     );
     assert!(opened.out.starts_with("✓ Opened App.app"), "{}", opened.out);
     assert!(opened.out.contains("copied first to"), "{}", opened.out);
+    assert!(!opened.out.contains("window"), "{}", opened.out);
+
+    let browser = show(
+        View::Open("Google Chrome".into()),
+        json!({"ok": true, "opened": true, "window": 4821}),
+    );
+    assert_eq!(browser.out, "✓ Opened Google Chrome in window 4821");
+
+    let installed_browser = show(
+        View::Open("Google Chrome".into()),
+        json!({"ok":true,"opened":true,"path":"/Users/helper/Applications/Google Chrome.app","window":4821}),
+    );
+    assert_eq!(
+        installed_browser.out,
+        "✓ Opened Google Chrome from /Users/helper/Applications/Google Chrome.app in window 4821"
+    );
 
     let installed = show(
         View::Open("Probe".into()),
@@ -1232,12 +1248,13 @@ fn activity_reads_as_words_for_one_session_or_each() {
             {"key": "c71d0e5a9b28", "name": "Codex · right", "holdsHelper": true,
                 "leftovers": {"copies": 0, "plans": 0, "uncertain": 0}},
             {"key": "3f9a1c07b2e4", "name": "Claude Code · left",
-                "leftovers": {"copies": 1, "plans": 1, "uncertain": 0}},
+                "leftovers": {"copies": 1, "plans": 1, "windows": 2, "uncertain": 0}},
         ]}),
     );
     assert_eq!(
         everyone.out,
-        "Codex · right, has control now\nClaude Code · left — left 1 open copy and 1 environment plan"
+        "Codex · right, has control now\nClaude Code · left — left 1 open copy, 1 environment plan \
+         and 2 browser windows"
     );
     assert!(
         show(View::Activity, json!({"ok": true, "sessions": []}))
@@ -1336,6 +1353,99 @@ fn a_cleanup_reads_kept_apart_from_failed_and_names_what_it_leaves() {
 }
 
 #[test]
+fn cleanup_defers_a_running_browsers_removal_without_promising_to_quit_it() {
+    let preview = show(
+        View::Cleanup,
+        json!({"ok":true, "preview":true, "left":[{"app":"Google Chrome"}], "steps":[
+            {"do":"quit","n":1,"apps":[],"keep":"browser-in-use"},
+            {"do":"remove-install","n":2,"app":"Probe","keep":"needs-step"},
+            {"do":"close-window","n":3,"app":"Google Chrome","window":4,"shown":true,"present":true}
+        ]}),
+    );
+    assert!(preview.out.contains("1. Wait for the browser to quit"));
+    assert!(!preview.out.contains("atlas close --app"));
+    assert!(
+        preview
+            .out
+            .contains("2. Wait for the earlier step to finish")
+    );
+    assert!(preview.out.contains("3. Close window 4 of Google Chrome"));
+    assert!(!preview.out.contains("Move Probe"));
+    let applied = show(
+        View::Cleanup,
+        json!({"ok":false,"code":"cleanup","state":"incomplete",
+            "error":"Cleanup is not finished.", "steps":[
+            {"do":"quit","n":1,"state":"failed","reason":"browser-in-use","retry":true},
+            {"do":"undo-plan","n":2,"state":"failed","reason":"browser-in-use","retry":true}
+        ],"left":[{"app":"Google Chrome"}]}),
+    );
+    assert_eq!(
+        applied
+            .out
+            .matches("a browser may have windows in use")
+            .count(),
+        2
+    );
+    assert!(!applied.out.contains("atlas close --app"));
+}
+
+#[test]
+fn a_cleanup_names_the_window_it_closes_and_ones_it_could_not() {
+    let preview = show(
+        View::Cleanup,
+        json!({"ok":true,"preview":true,"steps":[
+            {"do":"close-window","n":1,"window":7,"present":false,"shown":false},
+            {"do":"close-window","n":2,"window":8,"present":true,"shown":false},
+            {"do":"close-window","n":3,"window":9,"shown":true,"keep":"shared-window"},
+            {"do":"close-window","n":4,"window":10}
+        ]}),
+    );
+    assert!(preview.out.contains("Already closed · window 7"));
+    assert!(preview.out.contains("Leave window 8"));
+    assert!(preview.out.contains("Keep window 9"));
+    assert!(preview.out.contains("Check window 10"));
+    assert!(!preview.out.contains("Close window"));
+    let run = show(
+        View::Cleanup,
+        json!({"ok": false, "code": "cleanup", "uncertain": false, "state": "incomplete",
+            "error": "Cleanup is not finished: 2 steps failed.", "steps": [
+            {"n": 1, "do": "close-window", "app": "Google Chrome", "window": 4821,
+             "state": "done"},
+            {"n": 2, "do": "close-window", "app": "Google Chrome", "window": 4822,
+             "state": "failed", "reason": "still-open", "retry": true},
+            {"n": 3, "do": "close-window", "app": "Google Chrome", "window": 4823,
+             "state": "failed", "reason": "not-shown", "retry": true},
+            {"n": 4, "do": "close-window", "app": "Google Chrome", "state": "done"}], "left": []}),
+    );
+    assert!(
+        run.out.contains(
+            "3. Close window 4823 of Google Chrome · couldn't: the window is minimized, hidden or on \
+             another Space; try again"
+        ),
+        "{}",
+        run.out
+    );
+    assert!(
+        run.out.contains("4. Close a window of Google Chrome"),
+        "{}",
+        run.out
+    );
+    assert!(!run.out.contains("null"), "{}", run.out);
+    assert!(
+        run.out.contains("1. Close window 4821 of Google Chrome"),
+        "{}",
+        run.out
+    );
+    assert!(
+        run.out.contains(
+            "2. Close window 4822 of Google Chrome · couldn't: the window is still open; try again"
+        ),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
 fn a_cleanup_says_where_an_install_is_held_and_when_one_was_already_gone() {
     let held = "/Users/atlas/.config/atlas/installs/held/9c1e/Probe.app";
     let run = show(
@@ -1396,38 +1506,41 @@ fn an_install_says_where_it_went_and_only_when_macos_has_not_registered_it() {
 }
 
 #[test]
-fn a_stopped_job_says_what_it_left_running() {
+fn a_stopped_job_shows_recorded_groups_without_claiming_the_processes_still_run() {
     let shown = show(
         View::Job,
         json!({"ok": true, "id": "7c2e91a04b3f", "state": "ended", "how": "stopped",
-            "left": [{"pid": 4377, "name": "sleep"}]}),
+        "left": [
+            {"pid": 4377, "name": "sleep", "pgid": 4314},
+            {"pid": 4377, "name": "sleep", "pgid": 4316}
+        ]}),
     );
-    assert!(
-        shown.out.contains("Job 7c2e91a04b3f ended: stopped"),
-        "{}",
-        shown.out
-    );
-    assert!(
-        shown.out.contains("never signalled: sleep (4377)"),
-        "{}",
-        shown.out
+    assert_eq!(
+        shown.out,
+        "✓ Job 7c2e91a04b3f ended: stopped\n  process history · sleep (4377, group 4314), sleep (4377, group 4316) · current status unknown"
     );
 
     let shown = show(
         View::Jobs,
         json!({"ok": true, "jobs": [
-            {"id": "7c2e91a04b3f", "name": "web", "state": "ended", "how": "leader-gone",
+            {"id": "7c2e91a04b3f", "name": "web", "state": "ended", "how": "leader-gone", "signal": "SIGTERM",
                 "left": [{"pid": 9, "name": "node"}]},
             {"id": "000000000000", "name": "db", "state": "stopping", "refused": "identity",
                 "mismatch": true},
         ]}),
     );
     assert!(
-        shown.out.contains("Atlas signalled nothing"),
+        shown
+            .out
+            .contains("its first process was gone, so Atlas sent no further signals to the group"),
         "{}",
         shown.out
     );
-    assert!(shown.out.contains("node (9)"));
+    assert!(
+        shown
+            .out
+            .contains("process history · node (9) · current status unknown")
+    );
     assert!(shown.out.contains("not signalled: identity"));
     assert!(shown.out.contains("another process than the task's"));
 }
@@ -1452,6 +1565,31 @@ fn a_collection_lists_its_copies_and_what_it_did_not_keep() {
 }
 
 #[test]
+fn incomplete_job_discovery_names_the_check_and_the_helper_version() {
+    let preview = show(
+        View::Cleanup,
+        json!({"ok":true,"preview":true,"steps":[{"n":1,"do":"find-jobs"}],"left":[]}),
+    );
+    assert!(
+        preview.out.contains("Check for background jobs"),
+        "{}",
+        preview.out
+    );
+    let failed = show(
+        View::Cleanup,
+        json!({"ok":false,"code":"cleanup","preview":false,"state":"incomplete","error":"Cleanup is not finished","uncertain":false,"left":[],"steps":[{"n":1,"do":"find-jobs","state":"failed","reason":"daemon","retry":true}]}),
+    );
+    assert!(
+        failed.out.contains("couldn't verify every background job"),
+        "{}",
+        failed.out
+    );
+    assert!(failed.out.contains("helper's Atlas version and try again"));
+    assert!(!failed.out.contains("could not be reached"));
+    assert!(!failed.out.contains("find-jobs"));
+}
+
+#[test]
 fn a_blocked_cleanup_step_says_why_and_what_it_kept() {
     let shown = show(
         View::Cleanup,
@@ -1472,7 +1610,11 @@ fn a_blocked_cleanup_step_says_why_and_what_it_kept() {
         "{}",
         shown.out
     );
-    assert!(shown.out.contains("never signalled: sleep (77)"));
+    assert!(
+        shown
+            .out
+            .contains("process history · sleep (77) · current status unknown")
+    );
     assert!(
         shown
             .out

@@ -110,6 +110,8 @@ impl Jobs {
             ends_at: now.saturating_add(lifetime),
             adopted: false,
             seen: Vec::new(),
+            pending_left: Vec::new(),
+            history_incomplete: false,
             stopping: None,
             ended: None,
             log_resets: 0,
@@ -121,7 +123,9 @@ impl Jobs {
         if scan.found.len() > RECORDS_MAX {
             // Admission established complete coverage under this same lock.
             // Protected records may keep the history above its retention target.
-            state.store.prune_scanned(now, scan);
+            state
+                .store
+                .prune_scanned(now, scan, self.uid, &self.boot, &*self.kernel);
         }
         while state.store.holds(&record.id) {
             record.id = JobId::new();

@@ -131,21 +131,78 @@ fn left(copies: usize, plans: usize, uncertain: usize) -> Leftovers {
 
 #[test]
 fn what_was_left_is_said_in_plain_counts() {
-    assert_eq!(said(&left(1, 0, 0), 0), "1 open copy");
+    let none = Made::default();
+    let installed = |installs| Made {
+        installs,
+        windows: 0,
+    };
+    assert_eq!(said(&left(1, 0, 0), &none), "1 open copy");
     assert_eq!(
-        said(&left(2, 1, 0), 0),
+        said(&left(2, 1, 0), &none),
         "2 open copies and 1 applied environment plan"
     );
     assert_eq!(
-        said(&left(1, 2, 1), 0),
+        said(&left(1, 2, 1), &none),
         "1 open copy, 2 applied environment plans and 1 unknown action"
     );
-    assert_eq!(them(&left(1, 0, 0), 0), "it");
-    assert_eq!(them(&left(1, 1, 0), 0), "them");
+    assert_eq!(them(&left(1, 0, 0), &none), "it");
+    assert_eq!(them(&left(1, 1, 0), &none), "them");
     assert_eq!(
-        said(&left(0, 1, 0), 1),
+        said(&left(0, 1, 0), &installed(1)),
         "1 applied environment plan and 1 installed app"
     );
-    assert_eq!(said(&left(0, 0, 0), 2), "2 installed apps");
-    assert_eq!(them(&left(0, 0, 0), 1), "it");
+    assert_eq!(said(&left(0, 0, 0), &installed(2)), "2 installed apps");
+    assert_eq!(them(&left(0, 0, 0), &installed(1)), "it");
+    let windows = Made {
+        installs: 1,
+        windows: 2,
+    };
+    assert_eq!(
+        said(&left(0, 0, 0), &windows),
+        "1 installed app and 2 browser windows"
+    );
+    assert_eq!(
+        them(
+            &left(0, 0, 0),
+            &Made {
+                installs: 0,
+                windows: 1
+            }
+        ),
+        "it"
+    );
+}
+
+#[test]
+fn a_previous_sessions_windows_and_installs_are_visible_after_clear() {
+    use crate::task::{Claims, Owned, State, Task, store::Store as Tasks};
+    let directory = tempfile::tempdir().unwrap();
+    let client = crate::test_support::client(directory.path());
+    let (before, after) = (session("before"), session("after"));
+    clicked(&client, &before);
+    let task = Task::of(before.key(), Some("browse")).unwrap();
+    let claims = Claims::in_store(Tasks::at(client.output_dir().unwrap()), task);
+    claims
+        .claim_all(
+            &[
+                Owned::Window {
+                    app: "Google Chrome".into(),
+                    pid: 812,
+                    start: [123, 456],
+                    number: 42,
+                },
+                Owned::Install {
+                    id: atlas_core::files::Token::new(),
+                    app: "Probe".into(),
+                },
+            ],
+            State::Made,
+        )
+        .unwrap();
+    let said = leftovers(&client, &after).unwrap();
+    assert!(
+        said.contains("1 installed app and 1 browser window"),
+        "{said}"
+    );
+    assert!(said.contains(before.key().as_str()));
 }

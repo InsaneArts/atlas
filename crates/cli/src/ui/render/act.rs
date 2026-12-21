@@ -155,8 +155,12 @@ pub(super) fn opened(what: &str, value: &Value) -> Rendered {
                 .as_str()
                 .map(|path| format!(" from {}", text::printable(path)))
                 .unwrap_or_default();
+            let window = value["window"]
+                .as_i64()
+                .map(|window| format!(" in window {window}"))
+                .unwrap_or_default();
             Rendered::out(format!(
-                "{} Opened {}{path}{copied}",
+                "{} Opened {}{path}{window}{copied}",
                 style::ok(),
                 text::printable(what)
             ))

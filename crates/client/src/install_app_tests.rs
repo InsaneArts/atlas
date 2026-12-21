@@ -208,7 +208,7 @@ async fn an_install_is_selected_by_its_full_name_even_when_the_claim_is_shortene
                         .await
                         .unwrap();
                     assert_eq!(
-                        found.as_ref().map(|launch| launch.path.as_str()),
+                        found.as_ref().map(|(launch, _)| launch.path.as_str()),
                         Some(path.as_str())
                     );
                 }
@@ -262,6 +262,8 @@ async fn a_claimed_install_requires_one_matching_verified_record_before_opening(
         changed("present", json!(false)),
         changed("unchanged", json!(false)),
         changed("unchanged", Value::Null),
+        changed("processes", Value::Null),
+        changed("unproven", Value::Null),
         changed("executable", json!("../Runner")),
         changed("path", json!("/Users/other/Applications/Probe.app")),
         changed("path", json!("/Users/helper/Applications/Other.app")),

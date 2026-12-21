@@ -18,6 +18,20 @@ fn this_process_reads_as_the_kernel_reports_it() {
 }
 
 #[test]
+fn any_live_user_identity_can_prevent_an_idle_verdict() {
+    let mut process = info(std::process::id() as i32).unwrap().unwrap();
+    (process.uid, process.ruid, process.svuid) = (501, 502, 503);
+    for uid in [501, 502, 503] {
+        assert!(process.may_run_as(uid));
+    }
+    assert!(!process.may_run_as(504));
+    process.zombie = true;
+    for uid in [501, 502, 503, 504] {
+        assert!(!process.may_run_as(uid));
+    }
+}
+
+#[test]
 fn a_process_is_known_by_its_start_time_not_its_pid_alone() {
     let mut child = crate::spawn::spawn(std::process::Command::new("/bin/sleep").arg("5")).unwrap();
     let pid = child.id() as i32;

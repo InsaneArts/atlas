@@ -3,9 +3,9 @@ import AtlasUI
 
 extension ViewerPresenter {
   /// Clean Up This Session's Work… in a session's menu and the Session menu, while the session left something to clean
-  /// up (a copy, a plan, an installed app, or a cleanup that did not finish) or a cleanup from this window has
-  /// something to say: it waits while one is read, runs or may still run, as one whose reply never came may, and keeps
-  /// what the last one did once it ran.
+  /// up (a copy, a plan, an installed app, a browser window, or a cleanup that did not finish) or a cleanup from this
+  /// window has something to say: it waits while one is read, runs or may still run, as one whose reply never came may,
+  /// and keeps what the last one did once it ran.
   ///
   /// - Parameters:
   ///   - record: The session, as the list has it.
@@ -54,15 +54,25 @@ extension ViewerPresenter {
   static func cleanupSteps(_ preview: CleanupReply) -> [String] {
     let open = preview.openSteps
     guard !open.isEmpty else { return preview.isEmpty ? [] : [ViewerWords.finishLastCleanup] }
-    let kinds = { (kind: CleanupStepKind) in open.filter { $0.kind == kind } }
+    let available = open.filter { $0.kind == .closeWindow || $0.keep == nil }
+    let kinds = { (kind: CleanupStepKind) in available.filter { $0.kind == kind } }
     var lines: [String] = []
     if !kinds(.checkOutputs).isEmpty { lines.append(ViewerWords.checksOutputs) }
+    if open.contains(where: { $0.keep == .browserInUse }) { lines.append(ViewerWords.waitsForBrowser) }
     let quits = kinds(.quit)
     if !quits.isEmpty {
       var apps: [String] = []
       for app in quits.flatMap(\.apps) where !apps.contains(app) { apps.append(app) }
       lines.append(ViewerWords.quits(apps))
     }
+    let windows = kinds(.closeWindow)
+    let closing = windows.filter { !$0.alreadyGone && $0.keep == nil }.count
+    if closing > 0 { lines.append(ViewerWords.closesWindows(closing)) }
+    for window in windows where !window.alreadyGone {
+      if let reason = window.keep { lines.append(ViewerWords.keepsWindow(window.window, reason: reason)) }
+    }
+    if windows.contains(where: \.alreadyGone) { lines.append(ViewerWords.windowsAlreadyClosed) }
+    if !kinds(.findJobs).isEmpty { lines.append(ViewerWords.checksJobs) }
     let jobs = kinds(.stopJob)
     if !jobs.isEmpty { lines.append(ViewerWords.stopsJobs(jobs.map(\.name))) }
     let plans = kinds(.undoPlan).count
@@ -87,9 +97,8 @@ extension ViewerPresenter {
     preview.active ? ViewerWords.mayStillBeWorking : nil
   }
 
-  /// What each step of a cleanup that ran did: its name what the step did, its value how it went, so a step kept on
-  /// purpose reads apart from one that failed; after a job's step, what left the job and still runs, and after a
-  /// check of the collected files, how many of them are no longer kept here.
+  /// Each step and its outcome, including any process history recorded for a job and the number of collected
+  /// files no longer kept here.
   ///
   /// - Parameter reply: The apply's reply.
   /// - Returns: A fact a step, and one more for each of those, in order.
@@ -98,7 +107,7 @@ extension ViewerPresenter {
       var facts = [Fact(name: cleanupStepName(step), value: cleanupOutcome(step))]
       if !step.left.isEmpty {
         let names = step.left.map { $0.name.isEmpty ? ViewerWords.unnamedProcess : $0.name }
-        facts.append(Fact(name: ViewerWords.stillRunning, value: ViewerWords.leftRunning(names)))
+        facts.append(Fact(name: ViewerWords.processHistory, value: ViewerWords.recordedProcesses(names)))
       }
       if step.notKept > 0 {
         facts.append(Fact(name: ViewerWords.notKept, value: ViewerWords.notKeptFiles(step.notKept)))
@@ -115,6 +124,8 @@ extension ViewerPresenter {
     switch step.kind {
     case .checkOutputs: ViewerWords.checkOutputs
     case .quit: ViewerWords.quit(step.apps)
+    case .closeWindow: ViewerWords.closeWindow(step.window, of: step.app)
+    case .findJobs: ViewerWords.checkJobs
     case .stopJob: ViewerWords.stopJob(step.name)
     case .undoPlan: ViewerWords.undoChange
     case .removeInstall: ViewerWords.removeInstall(step.app)
@@ -135,6 +146,8 @@ extension ViewerPresenter {
       ViewerWords.stepHeld
     case .done: ViewerWords.stepDone
     case .kept: ViewerWords.stepKept(step.reason)
+    case .failed where step.reason == .browserInUse: ViewerWords.waitsForBrowser
+    case .failed where step.kind == .findJobs && step.reason == .daemon: ViewerWords.incompleteJobs
     case .failed: ViewerWords.stepFailed(step.reason, retry: step.retry)
     case .blocked: ViewerWords.stepBlocked(step.reason)
     case .pending, nil: ViewerWords.stepNotRun

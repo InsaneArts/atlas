@@ -53,6 +53,45 @@ struct CleanupReplyTests {
     #expect(preview.left == ["TextEdit"])
   }
 
+  @Test("a window's step names its app and window, and why it is still open or not on screen")
+  func aWindowsStepNamesItsAppAndWindow() throws {
+    let applied = try decoded(
+      """
+      {"ok": false, "preview": false, "state": "incomplete",
+       "steps": [
+         {"n": 1, "do": "close-window", "app": "Google Chrome", "window": 7, "state": "failed",
+          "reason": "still-open", "retry": true},
+         {"n": 2, "do": "close-window", "app": "Google Chrome", "window": "seven"},
+         {"n": 3, "do": "close-window", "app": "Google Chrome", "window": 8, "state": "failed",
+          "reason": "not-shown", "retry": true}
+       ]}
+      """
+    )
+    #expect(applied.steps.map(\.kind) == [.closeWindow, .closeWindow, .closeWindow])
+    #expect(applied.steps[0].app == "Google Chrome")
+    #expect(applied.steps[0].window == 7)
+    #expect(applied.steps[0].reason == .stillOpen)
+    #expect(applied.steps[1].window == nil, "a window number of the wrong type reads as none")
+    #expect(applied.steps[2].reason == .notShown)
+  }
+
+  @Test("a preview distinguishes a closed window from a hidden or shared one")
+  func aPreviewDistinguishesAClosedWindowFromAHiddenOrSharedOne() throws {
+    let preview = try decoded(
+      """
+      {"ok": true, "preview": true, "steps": [
+        {"do":"close-window","present":false,"shown":false},
+        {"do":"close-window","present":true,"shown":false},
+        {"do":"close-window","present":true,"shown":true,"keep":"shared-window"},
+        {"do":"close-window"},
+        {"do":"remove-copy","present":false}
+      ]}
+      """
+    )
+    #expect(preview.steps.map(\.alreadyGone) == [true, false, false, false, false])
+    #expect(preview.steps.map(\.keep) == [nil, .notShown, .sharedWindow, .unknown, nil])
+  }
+
   @Test("an apply's steps read how far each got, and why")
   func anApplysStepsReadHowFarEachGot() throws {
     let applied = try decoded(

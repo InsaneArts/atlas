@@ -166,12 +166,28 @@ pub(crate) struct Launch {
     bundle_id: Option<String>,
 }
 
+/// A verified path can still lack the process inventory needed to
+/// attribute a window. In particular, an omitted list is not an empty list.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct LaunchProcesses {
+    pub(crate) pids: Vec<u64>,
+    pub(crate) complete: bool,
+}
+
 impl Launch {
-    fn verified(id: &Token, found: &environment::InstallState, home: &Path) -> Result<Self> {
+    pub(crate) fn bundle_id(&self) -> Option<&str> {
+        self.bundle_id.as_deref()
+    }
+
+    fn verified(
+        id: &Token,
+        found: &environment::InstallState,
+        home: &Path,
+    ) -> Result<(Self, LaunchProcesses)> {
         let path = found.launch_path(home).ok_or_else(|| unverified(id))?;
         let placed = found.placed.as_ref().ok_or_else(|| unverified(id))?;
         let program = placed.executable.as_deref().ok_or_else(|| unverified(id))?;
-        Ok(Self {
+        let launch = Self {
             path: path.to_owned(),
             executable: placed.path.join("Contents/MacOS").join(program),
             root: placed.root.clone(),
@@ -180,12 +196,20 @@ impl Launch {
                 .as_ref()
                 .and_then(|app| app.bundle_id.clone()),
             id: id.clone(),
-        })
+        };
+        let pids = placed
+            .processes()
+            .iter()
+            .filter(|process| launch.executable.as_os_str() == process.executable.as_str())
+            .map(|process| u64::from(process.pid))
+            .collect();
+        let complete = placed.processes.is_some() && placed.unproven.is_some();
+        Ok((launch, LaunchProcesses { pids, complete }))
     }
 
     /// Check only the previously selected ID after handing off files,
     /// before retrying, and when confirming a successful launch.
-    pub(crate) async fn recheck(&self, client: &Client, home: &Path) -> Result<Vec<u64>> {
+    pub(crate) async fn recheck(&self, client: &Client, home: &Path) -> Result<LaunchProcesses> {
         let name = Path::new(&self.path)
             .file_name()
             .and_then(|file| file.to_str())
@@ -194,15 +218,10 @@ impl Launch {
             environment::install_states(client, std::slice::from_ref(&self.id), Some(name)).await?;
         if let [found] = answer.as_slice()
             && found.install_id == self.id.as_str()
-            && Self::verified(&self.id, found, home)? == *self
-            && let Some(placed) = found.placed.as_ref()
+            && let (launch, processes) = Self::verified(&self.id, found, home)?
+            && launch == *self
         {
-            return Ok(placed
-                .processes
-                .iter()
-                .filter(|process| self.executable.as_os_str() == process.executable.as_str())
-                .map(|process| u64::from(process.pid))
-                .collect());
+            return Ok(processes);
         }
         Err(unverified(&self.id))
     }
@@ -241,13 +260,14 @@ fn unverified(id: &Token) -> Error {
     .with("installId", serde_json::json!(id))
 }
 
+/// Return the install and the PIDs seen at selection, before any handoff.
 /// Only a complete inventory can rule out a task-owned filename, display
 /// name or bundle ID. Never fall back to Launch Services on a bad claim.
 pub(crate) async fn installed_path(
     client: &Client,
     app: &str,
     home: &Path,
-) -> Result<Option<Launch>> {
+) -> Result<Option<(Launch, LaunchProcesses)>> {
     let Some(task) = &client.task else {
         return Ok(None);
     };

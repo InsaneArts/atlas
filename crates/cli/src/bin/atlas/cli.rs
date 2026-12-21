@@ -357,12 +357,14 @@ pub(super) enum Command {
     /// See what this task left in the helper, and clean it up with --apply.
     ///
     /// Lists the copies into the helper this task applied, the apps it
-    /// installed, the copies it opened and the apps running from them. With
-    /// --apply it quits those apps, rolls the copies into the helper back
-    /// newest first, moves the installs aside in the helper (held, and removed
-    /// after 7 days), removes the copies, and reports what it kept and why.
-    /// Run it again to finish what is left. Apps opened by name that still run
-    /// are listed, not quit.
+    /// installed, the copies it opened and the apps running from them, and the
+    /// browser windows atlas open claimed for this task. With --apply it
+    /// quits those apps, closes verified windows still exclusive to the
+    /// task, rolls the copies into the
+    /// helper back newest first, moves the installs aside in the helper (held,
+    /// and removed after 7 days), removes the copies, and reports what it kept
+    /// and why. Run it again to finish what is left. Apps opened by name that
+    /// still run are listed, not quit.
     Cleanup(Cleanup),
     /// Wait for a window to appear (or, with --gone, to close).
     Wait(Wait),
@@ -382,11 +384,12 @@ pub(super) enum Command {
     /// A job starts in the helper's home like run, in a session and process
     /// group of its own, and keeps running after this command returns, for
     /// up to --timeout seconds. Atlas also ends it when the person stops
-    /// agents and when the helper comes on screen. Stopping checks that it
-    /// is still the same process, then ends its group and says what is left.
-    /// A process the job starts that calls setsid leaves the job's group and
-    /// session. Atlas never stops it. If Atlas did not see it before its
-    /// parent exited, it may also be missing from reports.
+    /// agents and when the helper comes on screen. Atlas verifies the job's
+    /// leader before each signal to its process group. A descendant that
+    /// calls setsid leaves that group and session. Atlas can miss it if
+    /// its parent exits first. The left list records processes seen outside
+    /// the group or in it after the leader was gone. The same PID can appear
+    /// in several groups, and a recorded process may have exited since.
     Job {
         #[command(subcommand)]
         command: JobCommand,

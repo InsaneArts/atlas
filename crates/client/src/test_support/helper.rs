@@ -76,6 +76,8 @@ pub struct Helper {
     pins: bool,
     /// Whether it crops one window or an app's part of a region.
     parts: bool,
+    /// Whether it lists windows off screen too.
+    off_screen: bool,
     /// How it answers a picture's frame request; none hands it to the test.
     pictures: Option<Pictures>,
     /// Each request's op as it came, and `frame` once a frame was sent.
@@ -104,6 +106,7 @@ impl Helper {
             unavailable_after: None,
             pins: true,
             parts: true,
+            off_screen: true,
             pictures: None,
             log: Arc::default(),
         };
@@ -300,6 +303,12 @@ impl Helper {
         self
     }
 
+    /// This helper as a daemon that lists only the windows on screen.
+    pub fn without_off_screen(mut self) -> Self {
+        self.off_screen = false;
+        self
+    }
+
     /// This helper with an input service on `client`'s input socket, which
     /// says hello with `capabilities` and hands every other request to the
     /// test as the daemon's are.
@@ -389,14 +398,15 @@ impl Helper {
     }
 
     fn hello(&self) -> Value {
-        let capabilities: &[&str] = match (self.pins, self.parts) {
-            (true, true) => &[
-                atlas_core::protocol::SESSION_PIN,
-                atlas_core::protocol::APP_PARTS,
-            ],
-            (true, false) => &[atlas_core::protocol::SESSION_PIN],
-            (false, _) => &[],
-        };
+        use atlas_core::protocol::{APP_PARTS, OFF_SCREEN_WINDOWS, SESSION_PIN};
+        let capabilities: Vec<&str> = [
+            (self.pins, SESSION_PIN),
+            (self.pins && self.parts, APP_PARTS),
+            (self.pins && self.off_screen, OFF_SCREEN_WINDOWS),
+        ]
+        .into_iter()
+        .filter_map(|(offered, capability)| offered.then_some(capability))
+        .collect();
         json!({"ok": true, "user": {"uid": self.uid, "home": HOME},
             "daemon": {"pid": self.daemon_pid(), "capabilities": capabilities},
             "session": {"managerName": "Aqua", "onConsole": false},

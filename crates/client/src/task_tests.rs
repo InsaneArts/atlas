@@ -252,6 +252,128 @@ fn settling_an_app_settles_every_open_that_the_task_recorded() {
 }
 
 #[test]
+fn a_window_claim_is_written_with_its_process_and_number_and_read_back() {
+    let mut record = Record::new(&task("one", None), 1);
+    let window = Owned::Window {
+        app: "Google Chrome".into(),
+        pid: 812,
+        start: [123, 456],
+        number: 4821,
+    };
+    let known = copy();
+    record.claim(&window, State::Made, 2).unwrap();
+    record.claim(&known, State::Made, 3).unwrap();
+
+    let written = serde_json::to_value(&record).unwrap();
+    assert_eq!(
+        written["owned"][0],
+        json!({"kind": "window", "app": "Google Chrome", "pid": 812, "start": [123, 456],
+            "window": 4821, "at": 2, "state": "made"})
+    );
+    let copied = written["owned"][1].as_object().unwrap();
+    assert!(
+        ["pid", "start", "window"]
+            .iter()
+            .all(|field| !copied.contains_key(*field))
+    );
+
+    let read: Record = serde_json::from_value(written).unwrap();
+    assert_eq!(
+        read.claims().collect::<Vec<_>>(),
+        [(window, State::Made), (known, State::Made)]
+    );
+}
+
+#[test]
+fn a_window_is_the_same_by_its_process_and_number_alone() {
+    let mut record = Record::new(&task("one", None), 1);
+    let window = |pid, start, number| Owned::Window {
+        app: "Google Chrome".into(),
+        pid,
+        start,
+        number,
+    };
+    record
+        .claim(&window(812, [123, 456], 4821), State::Made, 2)
+        .unwrap();
+    record
+        .claim(&window(812, [123, 456], 4822), State::Made, 3)
+        .unwrap();
+    record
+        .claim(&window(813, [123, 456], 4821), State::Made, 4)
+        .unwrap();
+    record
+        .claim(&window(812, [124, 0], 4821), State::Made, 5)
+        .unwrap();
+
+    let renamed = Owned::Window {
+        app: "Chrome".into(),
+        pid: 812,
+        start: [123, 456],
+        number: 4821,
+    };
+    assert!(record.settle(&renamed, State::Gone, 6));
+    assert_eq!(
+        record.claims().collect::<Vec<_>>(),
+        [
+            (window(812, [123, 456], 4821), State::Gone),
+            (window(812, [123, 456], 4822), State::Made),
+            (window(813, [123, 456], 4821), State::Made),
+            (window(812, [124, 0], 4821), State::Made),
+        ]
+    );
+}
+
+#[test]
+fn a_missing_process_start_never_settles_a_window_that_may_still_be_open() {
+    let directory = tempfile::tempdir().unwrap();
+    let task = task("one", None);
+    let store = Store::at(directory.path());
+    let claims = Claims::in_store(Store::at(directory.path()), task.clone());
+    let window = |number| Owned::Window {
+        app: "Google Chrome".into(),
+        pid: 812,
+        start: [123, 456],
+        number,
+    };
+    claims
+        .claim_all(&[window(1), window(2)], State::Made)
+        .unwrap();
+    let open = atlas_core::screen::windows::from_reply(&json!({
+        "ok": true, "starts": {},
+        "windows": [{"number": 1, "pid": 812, "owner": "Google Chrome", "title": null,
+          "layer": 0, "alpha": 1.0, "bounds": {"x": 0, "y": 0, "width": 100, "height": 100}}]
+    }))
+    .unwrap();
+    claims.settle_closed_windows(&open);
+    assert_eq!(
+        claimed(&store, &task),
+        [(window(1), State::Made), (window(2), State::Gone)]
+    );
+}
+
+#[test]
+fn a_window_claim_missing_its_number_or_process_start_is_kept_and_never_taken_for_finished() {
+    let task = task("one", None);
+    for claim in [
+        json!({"kind": "window", "app": "Google Chrome", "pid": 812, "start": [123, 456],
+            "at": 2, "state": "gone"}),
+        json!({"kind": "window", "app": "Google Chrome", "pid": 812, "window": 4821,
+            "at": 2, "state": "gone"}),
+    ] {
+        let written = json!({
+            "version": VERSION, "key": task.key(), "session": task.session(), "name": null,
+            "started": 1, "updated": 2, "owned": [claim],
+        });
+
+        let record: Record = serde_json::from_value(written).unwrap();
+        assert_eq!(record.claims().count(), 0);
+        assert!(record.holds_anything());
+        assert_eq!(serde_json::to_value(&record).unwrap()["owned"][0], claim);
+    }
+}
+
+#[test]
 fn a_record_a_later_build_wrote_keeps_what_this_one_does_not_know() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::at(directory.path());
@@ -720,4 +842,73 @@ fn a_job_state_a_later_build_wrote_is_kept_and_never_taken_for_ended() {
     let mut record = Record::new(&task("later", None), 1);
     record.noted_job(read);
     assert!(record.holds_anything());
+}
+
+#[tokio::test]
+async fn another_tasks_input_protects_only_the_targeted_window_before_activity_is_logged() {
+    use atlas_core::actions::Expect;
+    let directory = tempfile::tempdir().unwrap();
+    let mut client = crate::test_support::client(directory.path());
+    let owner = task("one", Some("browse"));
+    let output = client.output_dir().unwrap().to_owned();
+    let claims = Claims::in_store(Store::at(&output), owner.clone());
+    let window = |number| Owned::Window {
+        app: "Google Chrome".into(),
+        pid: 812,
+        start: [123, 456],
+        number,
+    };
+    claims
+        .claim_all(&[window(1), window(2)], State::Made)
+        .unwrap();
+    let shared = |number| {
+        Store::at(&output)
+            .window_claims()
+            .unwrap()
+            .into_iter()
+            .find(|claim| claim.work.owned == window(number))
+            .map(|claim| claim.shared)
+    };
+    client.task = Some(owner.clone());
+    WindowUse::Input(None).protect(&client).await.unwrap();
+    assert_eq!(shared(1), Some(false));
+    client.task = Some(task("one", Some("other")));
+    let input = Expect::new(812).unwrap().in_window(2).unwrap();
+    WindowUse::Input(Some(input))
+        .protect(&client)
+        .await
+        .unwrap();
+    assert_eq!(shared(1), Some(false));
+    assert_eq!(shared(2), Some(true));
+    WindowUse::Open(Some("TextEdit".into()))
+        .protect(&client)
+        .await
+        .unwrap();
+    assert_eq!(shared(1), Some(false));
+    WindowUse::Open(Some("com.google.Chrome".into()))
+        .protect(&client)
+        .await
+        .unwrap();
+    assert_eq!(shared(1), Some(true));
+    assert_eq!(shared(2), Some(true));
+    claims.claim(&window(3), State::Made).unwrap();
+    client.actor = crate::client::Actor::Viewer;
+    client.task = Some(owner.clone());
+    WindowUse::Input(None).protect(&client).await.unwrap();
+    assert_eq!(shared(3), Some(true));
+
+    client.actor = crate::client::Actor::Agent;
+    client.task = Some(task("one", Some("other")));
+    claims
+        .claim_all(&[window(4), window(5)], State::Made)
+        .unwrap();
+    let window_four = Expect::new(812).unwrap().in_window(4).unwrap();
+    let keys = json!([{"type":"key","key":"cmd+w"},{"type":"key","key":"cmd+t"}]);
+    let keys = atlas_core::actions::Batch::decode(&keys).unwrap();
+    WindowUse::input(Some(&window_four), keys.actions())
+        .protect(&client)
+        .await
+        .unwrap();
+    assert_eq!(shared(4), Some(true));
+    assert_eq!(shared(5), Some(true));
 }

@@ -647,6 +647,17 @@ fn fake_windows() -> Result<Vec<Window>> {
     ])
 }
 
+/// The ordinary windows, with one minimized off screen.
+fn fake_ordinary_windows() -> Result<Vec<Window>> {
+    let mut minimized = window(200, "TextEdit", 0, [0.0, 0.0, 30.0, 20.0]);
+    minimized.number += 1;
+    Ok(vec![
+        window(200, "TextEdit", 0, [10.0, 5.0, 30.0, 20.0]),
+        minimized,
+        window(100, "Finder", 0, [0.0, 0.0, 64.0, 36.0]),
+    ])
+}
+
 fn fake_bundle_id(pid: i64) -> Option<String> {
     (pid == 200).then(|| "com.apple.TextEdit".to_owned())
 }
@@ -659,6 +670,7 @@ fn daemon(on_console: bool) -> Arc<Daemon> {
         session,
     );
     daemon.screen.windows = fake_windows;
+    daemon.screen.ordinary_windows = fake_ordinary_windows;
     daemon.screen.bundle_id = fake_bundle_id;
     daemon.screen.dock = |_| Dock::Icons(Vec::new());
     Arc::new(daemon)
@@ -770,6 +782,7 @@ async fn a_read_pinned_to_another_session_is_refused_before_it_runs() {
 fn a_window_read_is_refused_while_the_helper_is_on_screen() {
     let request = Request::Windows {
         dock: true,
+        off_screen: false,
         pin: None,
     };
     assert!(request.policy().allowed(false).is_none());
@@ -784,6 +797,7 @@ fn a_window_read_is_refused_in_another_session() {
     for (security_session_id, display_id) in [(43, 7), (42, 8)] {
         let request = Request::Windows {
             dock: false,
+            off_screen: true,
             pin: Some(protocol::SessionPin {
                 security_session_id,
                 display_id,
@@ -811,6 +825,14 @@ async fn a_window_list_is_read_in_the_daemon_without_running_a_process() {
         assert_eq!(reply.get("dock").is_some(), dock);
         assert!(reply.get("exitCode").is_none());
     }
+
+    let replies = exchange(daemon(false), r#"{"op":"windows","offScreen":true}"#).await;
+    assert_eq!(
+        replies[0]["windows"],
+        json!(fake_ordinary_windows().unwrap())
+    );
+    assert!(replies[0]["starts"].is_object());
+    assert!(replies[0].get("dock").is_none());
 }
 
 #[tokio::test]
@@ -1610,7 +1632,7 @@ async fn recovered_job_history_reports_a_complete_idle_census() {
         let id = format!("{number:012x}");
         let record = json!({
             "version": 1, "id": id, "name": "history", "task": null, "session": null,
-            "uid": nix::unistd::getuid().as_raw(), "boot": "fixture-boot", "pid": 4312,
+            "uid": nix::unistd::getuid().as_raw(), "boot": "6A1E0000-0000-0000-0000-000000000000", "pid": 4312,
             "start": [1761650000_u64, 123456], "pgid": 4312, "state": "ended",
             "startedAt": now, "endsAt": now, "adopted": number == 0, "seen": [],
             "stopping": null, "ended": {"how": "exited", "at": now,
@@ -1661,6 +1683,7 @@ async fn an_unlistable_jobs_folder_still_answers_hello_and_says_its_jobs_are_inc
             "capture-sck-experimental",
             "rgb-stream-stop-v1",
             "helper-sound",
+            "off-screen-windows",
             "outcomes-v1",
             "jobs"
         ])
@@ -1727,6 +1750,7 @@ fn a_blocked_hello_lookup_leaves_other_daemon_requests_responsive() {
             "capture-sck-experimental",
             "rgb-stream-stop-v1",
             "helper-sound",
+            "off-screen-windows",
             "outcomes-v1",
             "jobs"
         ])
@@ -1752,6 +1776,7 @@ async fn the_daemon_offers_jobs_and_reads() {
             "capture-sck-experimental",
             "rgb-stream-stop-v1",
             "helper-sound",
+            "off-screen-windows",
             "outcomes-v1",
         ]),
         "no jobs without their folder"
@@ -1773,6 +1798,7 @@ async fn the_daemon_offers_jobs_and_reads() {
             "capture-sck-experimental",
             "rgb-stream-stop-v1",
             "helper-sound",
+            "off-screen-windows",
             "outcomes-v1",
             "jobs"
         ])

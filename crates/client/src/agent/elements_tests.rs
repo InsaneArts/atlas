@@ -1955,3 +1955,340 @@ fn a_window_filter_refuses_an_element_whose_frame_could_be_another_window() {
         assert_eq!(kept.elements.len(), 1, "only window 5's own element");
     }
 }
+
+/// A close button of a window's title bar, `depth` under the window.
+fn close_at(index: usize, depth: usize) -> Element {
+    Element {
+        index,
+        depth,
+        window: Some(frame(0.0, 0.0, 100.0, 100.0)),
+        role: Some("AXButton".into()),
+        subrole: Some("AXCloseButton".into()),
+        ..Element::default()
+    }
+}
+
+#[test]
+fn a_windows_close_button_is_the_one_right_under_it() {
+    let mut elements = browser();
+    assert_eq!(close_button(&elements), None);
+    elements.push(close_at(9, 1));
+    assert_eq!(close_button(&elements), Some(9));
+    elements.push(close_at(10, 3));
+    assert_eq!(
+        close_button(&elements),
+        Some(9),
+        "a page's own close button is not the window's"
+    );
+    elements.push(close_at(11, 1));
+    assert_eq!(close_button(&elements), None, "two cannot be told apart");
+}
+
+/// The helper's reads for closing TextEdit's window 5: its window list,
+/// and a look that sees `elements` in it.
+fn closing_reads(request: &Value, elements: &[Element]) -> Option<Value> {
+    if request["op"] == "elements" {
+        assert_eq!(request["windowControls"], true);
+    }
+    match request["op"].as_str() {
+        Some("acquire" | "release") => Some(json!({"ok": true})),
+        Some("windows") => Some(json!({"ok": true, "starts": {"812": [123, 456]},
+            "windows": [{"number": 5, "pid": 812, "owner": "TextEdit", "title": null,
+            "layer": 0, "alpha": 1.0,
+            "bounds": {"x": 0, "y": 0, "width": 100, "height": 100}}]})),
+        Some("elements") => Some(json!({"ok": true, "look": "8123abc", "elements": elements,
+            "truncated": false})),
+        _ => textedit_reads(request),
+    }
+}
+
+/// A window's close button is pressed by its reference alone, checked to
+/// be in that window, under the control the caller holds; a window that
+/// shows none sends nothing.
+#[tokio::test]
+async fn a_windows_close_button_is_pressed_by_its_reference_in_that_window() {
+    use crate::host_session::{Host, HostSession};
+    use crate::test_support::Helper;
+    use atlas_core::{
+        session::{ELEMENT_ACTIONS, FOCUS_DOCK, FOCUS_WINDOW},
+        test_support::UID,
+    };
+
+    let capabilities = [LOOKS, ELEMENT_ACTIONS, FOCUS_APP, FOCUS_DOCK, FOCUS_WINDOW];
+    let window = Element {
+        index: 0,
+        depth: 0,
+        window: Some(frame(0.0, 0.0, 100.0, 100.0)),
+        role: Some("AXWindow".into()),
+        ..Element::default()
+    };
+    let elements = [window.clone(), close_at(1, 1)];
+    let directory = tempfile::tempdir().unwrap();
+    let (mut client, helper) = Helper::client(directory.path(), UID);
+    client.host_session = Some(HostSession::new(Host::Named, "one").unwrap());
+    let helper = helper.serving_input(&client, &capabilities);
+    let (ownership, _) = client.controller.acquire_for_cleanup().unwrap();
+    let mut sent = Vec::new();
+    helper
+        .serve(
+            async {
+                let verified = client.verify().await?;
+                press_close(&client, &ownership, &verified, 812, [123, 456], 5).await
+            },
+            |request| {
+                if request["op"] == "input" {
+                    sent.push(request.clone());
+                    return Some(
+                        json!({"ok": true, "performed": 1, "mechanism": "accessibility",
+                    "verification": "not-checked", "expect": request["expect"]}),
+                    );
+                }
+                closing_reads(request, &elements)
+            },
+        )
+        .await
+        .unwrap();
+    let [request] = sent.as_slice() else {
+        panic!("one input request: {sent:?}");
+    };
+    assert_eq!(
+        request["actions"],
+        json!([{"type": "press", "ref": "8123abc.1"}])
+    );
+    assert_eq!(request["expect"]["pid"], 812);
+    assert_eq!(
+        request["expect"]["start"],
+        json!([123, 456]),
+        "the process that showed the window"
+    );
+    assert_eq!(request["expect"]["window"], 5);
+    assert!(
+        client.remembered_windows().is_none(),
+        "cleanup's internal look cannot authorize a later pointer action"
+    );
+    assert!(client.controller.pending().unwrap().is_empty());
+    drop(ownership);
+
+    let directory = tempfile::tempdir().unwrap();
+    let (client, helper) = Helper::client(directory.path(), UID);
+    let helper = helper.serving_input(&client, &capabilities);
+    let (ownership, _) = client.controller.acquire_for_cleanup().unwrap();
+    let error = helper
+        .serve(
+            async {
+                let verified = client.verify().await?;
+                press_close(&client, &ownership, &verified, 812, [123, 456], 5).await
+            },
+            |request| {
+                assert_ne!(request["op"], "input", "nothing is sent");
+                closing_reads(request, std::slice::from_ref(&window))
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, Code::Elements);
+    assert!(!error.uncertain);
+    assert!(error.error.contains("no close button"), "{error}");
+}
+
+/// A press the input service could not confirm is uncertain and stays
+/// pending until it is recovered.
+#[tokio::test]
+async fn a_close_button_press_left_unknown_stays_pending() {
+    use crate::test_support::Helper;
+    use atlas_core::{
+        session::{ELEMENT_ACTIONS, FOCUS_DOCK, FOCUS_WINDOW},
+        test_support::UID,
+    };
+
+    let window = Element {
+        index: 0,
+        depth: 0,
+        window: Some(frame(0.0, 0.0, 100.0, 100.0)),
+        role: Some("AXWindow".into()),
+        ..Element::default()
+    };
+    let elements = [window, close_at(1, 1)];
+    let directory = tempfile::tempdir().unwrap();
+    let (client, helper) = Helper::client(directory.path(), UID);
+    let helper = helper.serving_input(
+        &client,
+        &[LOOKS, ELEMENT_ACTIONS, FOCUS_APP, FOCUS_DOCK, FOCUS_WINDOW],
+    );
+    let (ownership, _) = client.controller.acquire_for_cleanup().unwrap();
+    let error = helper
+        .serve(
+            async {
+                let verified = client.verify().await?;
+                press_close(&client, &ownership, &verified, 812, [123, 456], 5).await
+            },
+            |request| {
+                if request["op"] == "input" {
+                    return Some(json!({"ok": false, "code": "native", "uncertain": true,
+                    "performed": 0, "partial": true,
+                    "error": "The app did not acknowledge the press"}));
+                }
+                closing_reads(request, &elements)
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(error.uncertain, "{error}");
+    assert_eq!(
+        error.error,
+        "The press of the window's close button was not confirmed: The app did not acknowledge \
+         the press"
+    );
+    assert!(!client.controller.pending().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_stop_or_missing_process_start_during_the_close_button_look_sends_no_input() {
+    use crate::test_support::Helper;
+    use atlas_core::{
+        session::{ELEMENT_ACTIONS, FOCUS_DOCK, FOCUS_WINDOW},
+        test_support::UID,
+    };
+
+    let elements = [
+        Element {
+            role: Some("AXWindow".into()),
+            window: Some(frame(0.0, 0.0, 100.0, 100.0)),
+            ..Element::default()
+        },
+        close_at(1, 1),
+    ];
+    for (missing, expected) in [
+        (Some(1), Code::NoWindow),
+        (Some(2), Code::NoWindow),
+        (Some(3), Code::NoWindow),
+        (Some(4), Code::NoWindow),
+        (None, Code::Stopped),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let (client, helper) = Helper::client(directory.path(), UID);
+        let helper = helper.serving_input(
+            &client,
+            &[LOOKS, ELEMENT_ACTIONS, FOCUS_APP, FOCUS_DOCK, FOCUS_WINDOW],
+        );
+        let (ownership, _) = client.controller.acquire_for_cleanup().unwrap();
+        let mut reads = 0;
+        let error = helper
+            .serve(
+                async {
+                    let verified = client.verify().await?;
+                    press_close(&client, &ownership, &verified, 812, [123, 456], 5).await
+                },
+                |request| {
+                    assert_ne!(request["op"], "input");
+                    assert_ne!(request["op"], "acquire");
+                    let mut reply = closing_reads(request, &elements)?;
+                    if request["op"] == "windows" {
+                        reads += 1;
+                        if missing == Some(reads) {
+                            reply["starts"] = json!({});
+                        }
+                    } else if request["op"] == "elements" && missing.is_none() {
+                        client.controller.note_stop(true).unwrap();
+                    }
+                    Some(reply)
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, expected);
+        assert!(client.controller.pending().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_incomplete_scan_or_a_hidden_window_with_the_same_frame_never_authorizes_a_press() {
+    use crate::test_support::Helper;
+    use atlas_core::{
+        session::{ELEMENT_ACTIONS, FOCUS_DOCK, FOCUS_WINDOW},
+        test_support::UID,
+    };
+    let elements = [
+        Element {
+            role: Some("AXWindow".into()),
+            window: Some(frame(0.0, 0.0, 100.0, 100.0)),
+            ..Element::default()
+        },
+        close_at(1, 1),
+    ];
+    for issue in [
+        "hidden",
+        "transparent peer",
+        "panel",
+        "transparent target",
+        "truncated",
+        "unknown",
+        "bad index",
+        "duplicate",
+    ] {
+        let mut first = true;
+        let directory = tempfile::tempdir().unwrap();
+        let (client, helper) = Helper::client(directory.path(), UID);
+        let helper = helper.serving_input(
+            &client,
+            &[LOOKS, ELEMENT_ACTIONS, FOCUS_APP, FOCUS_DOCK, FOCUS_WINDOW],
+        );
+        let (ownership, _) = client.controller.acquire_for_cleanup().unwrap();
+        let error = helper
+            .serve(
+                async {
+                    let verified = client.verify().await?;
+                    press_close(&client, &ownership, &verified, 812, [123, 456], 5).await
+                },
+                |request| {
+                    assert_ne!(request["op"], "input");
+                    assert_ne!(request["op"], "acquire");
+                    let mut reply = closing_reads(request, &elements)?;
+                    if issue == "transparent target" && request["op"] == "windows" {
+                        reply["windows"][0]["alpha"] = json!(0);
+                    } else if issue == "panel"
+                        && request["op"] == "windows"
+                        && request["offScreen"] != true
+                    {
+                        let mut panel = reply["windows"][0].clone();
+                        panel["layer"] = json!(3);
+                        panel["number"] = json!(6);
+                        reply["windows"].as_array_mut().unwrap().push(panel);
+                    } else if issue == "bad index" && request["op"] == "elements" {
+                        reply["elements"][1]["index"] = json!(0);
+                    } else if issue == "duplicate" && request["offScreen"] == true {
+                        let first = reply["windows"][0].clone();
+                        reply["windows"].as_array_mut().unwrap().push(first);
+                    } else if issue == "transparent peer" && request["offScreen"] == true && first {
+                        let mut other = reply["windows"][0].clone();
+                        other["number"] = json!(6);
+                        other["alpha"] = json!(0);
+                        reply["windows"].as_array_mut().unwrap().push(other);
+                        first = false;
+                    } else if issue == "hidden" && request["offScreen"] == true {
+                        let mut other = reply["windows"][0].clone();
+                        other["number"] = json!(6);
+                        reply["windows"].as_array_mut().unwrap().push(other);
+                    } else if matches!(issue, "unknown" | "truncated")
+                        && request["op"] == "elements"
+                    {
+                        reply["truncated"] = if issue == "unknown" {
+                            Value::Null
+                        } else {
+                            json!(true)
+                        };
+                    }
+                    Some(reply)
+                },
+            )
+            .await
+            .unwrap_err();
+        let expected = match issue {
+            "transparent target" => Code::NoWindow,
+            "duplicate" => Code::Windows,
+            _ => Code::Elements,
+        };
+        assert_eq!(error.code, expected, "{issue}");
+        assert!(client.controller.pending().unwrap().is_empty());
+    }
+}

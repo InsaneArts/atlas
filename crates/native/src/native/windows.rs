@@ -43,14 +43,38 @@ fn read_window(entry: &cf::Record) -> Option<Window> {
 ///
 /// Returns an error when the window list is unavailable.
 pub fn windows() -> Result<Vec<Window>> {
-    let options =
-        CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
-    let list = cf::windows(options)
-        .ok_or_else(|| Error::new(Code::Windows, "The window list is unavailable"))?;
-
-    let mut windows: Vec<Window> = list.iter().filter_map(|entry| read_window(entry)).collect();
+    let mut windows = listed(CGWindowListOption::OptionOnScreenOnly)?;
     attest(&mut windows, system_of);
     Ok(windows)
+}
+
+/// Every ordinary window, on screen or not (hidden, minimized or on another
+/// Space), in the order the window server lists them, marked as [`windows`]
+/// marks them.
+///
+/// # Errors
+///
+/// Returns an error when the window list is unavailable.
+pub fn ordinary_windows() -> Result<Vec<Window>> {
+    let incomplete = || Error::new(Code::Windows, "The ordinary window list is incomplete");
+    let list =
+        cf::windows(CGWindowListOption::OptionAll | CGWindowListOption::ExcludeDesktopElements)
+            .ok_or_else(incomplete)?;
+    let mut windows = Vec::new();
+    for entry in list.iter() {
+        if cf::integer(entry, "kCGWindowLayer").ok_or_else(incomplete)? == 0 {
+            windows.push(read_window(entry).ok_or_else(incomplete)?);
+        }
+    }
+    attest(&mut windows, system_of);
+    Ok(windows)
+}
+
+/// The windows `options` choose, without desktop elements.
+fn listed(options: CGWindowListOption) -> Result<Vec<Window>> {
+    let list = cf::windows(options | CGWindowListOption::ExcludeDesktopElements)
+        .ok_or_else(|| Error::new(Code::Windows, "The window list is unavailable"))?;
+    Ok(list.iter().filter_map(|entry| read_window(entry)).collect())
 }
 
 /// Mark every window with the system its process is, asking once per

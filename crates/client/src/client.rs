@@ -76,6 +76,16 @@ impl Verified {
         &self.session
     }
 
+    /// Refuse, with `older`, a helper daemon that does not offer
+    /// `capability`; `older` says what it cannot do and how to bring it up
+    /// to date.
+    pub(crate) fn offering(&self, capability: &str, older: &'static str) -> Result<()> {
+        if !self.observation.has_capability(capability) {
+            return Err(Error::new(Code::Daemon, older));
+        }
+        Ok(())
+    }
+
     /// Whether the input service that answered this verification offers
     /// `capability`.
     pub(crate) fn input_offers(&self, capability: &str) -> bool {
@@ -400,9 +410,7 @@ impl Client {
         older: &'static str,
     ) -> Result<Verified> {
         let verified = self.verify().await?;
-        if !verified.observation.has_capability(capability) {
-            return Err(Error::new(Code::Daemon, older));
-        }
+        verified.offering(capability, older)?;
         Ok(verified)
     }
 

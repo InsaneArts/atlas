@@ -196,18 +196,24 @@ fn numbered(steps: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The shared sanitized process list; callers keep their own indentation and streams.
-fn remaining_processes(processes: &Value) -> Option<String> {
+/// Show each recorded PID and group in order. Older helpers omit the group.
+fn process_history(processes: &Value) -> Option<String> {
     let listed: Vec<String> = items(processes)
         .map(|process| {
-            format!(
-                "{} ({})",
-                text::printable(process["name"].as_str().unwrap_or("a process")),
-                process["pid"]
-            )
+            let name = text::printable(process["name"].as_str().unwrap_or("a process"));
+            let pid = &process["pid"];
+            match process["pgid"].as_i64() {
+                Some(group) => format!("{name} ({pid}, group {group})"),
+                None => format!("{name} ({pid})"),
+            }
         })
         .collect();
-    (!listed.is_empty()).then(|| format!("still running, never signalled: {}", listed.join(", ")))
+    (!listed.is_empty()).then(|| {
+        format!(
+            "process history · {} · current status unknown",
+            listed.join(", ")
+        )
+    })
 }
 
 /// A failed result (`ok: false`) as an error card on standard error.
