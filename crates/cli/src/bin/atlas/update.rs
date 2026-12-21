@@ -8,6 +8,7 @@ use atlas_core::{
     error::{Code, Error, Result},
 };
 use serde_json::{Value, json};
+use std::path::Path;
 
 /// The configuration, or None when Atlas is not set up here yet. A file
 /// that is there but does not load is an error, never "not set up".
@@ -19,56 +20,57 @@ fn set_up(config: &std::path::Path) -> Result<Option<Config>> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SetupPaths<'a> {
+    home: &'a Path,
+    // Tests isolate the shared pairing request as well as the account's home.
+    request: Option<&'a Path>,
+}
+
+/// Check Stop on exactly the client that will take the controller lock.
+async fn admit(
+    config: &Path,
+    paths: SetupPaths<'_>,
+    client: Result<Client>,
+) -> Result<Option<Client>> {
+    match client {
+        Ok(client) => {
+            client.require_going().await?;
+            Ok(Some(client))
+        }
+        Err(missing) if missing.code == Code::Config => {
+            preflight(config, paths, None).await?;
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Say whether a newer release is out, or update the app, then hand over to
 /// the new executable, so the steps that move the helper onto it are always
 /// the new version's own.
 pub(super) async fn run(
-    config: &std::path::Path,
+    config: &Path,
     args: super::cli::Update,
-    host: Option<&HostSession>,
+    make_client: &impl Fn() -> Result<Client>,
     allow_disrupt: bool,
 ) -> Result<Value> {
     if args.check {
         return atlas_client::update::newer(&atlas_client::update::Source::from_env(args.version));
     }
 
+    let home = atlas_core::config::home()?;
+    let paths = SetupPaths {
+        home: &home,
+        request: None,
+    };
+    let client = admit(config, paths, make_client()).await?;
     super::dispatch::as_yourself("update")?;
-    update_using(
-        config,
-        args.allow_unnotarized,
-        args.force,
-        args.version,
-        host,
-        allow_disrupt,
-        Client::new,
-    )
-    .await
-}
-
-async fn update_using(
-    config: &std::path::Path,
-    allow_unnotarized: bool,
-    force: bool,
-    version: Option<String>,
-    host: Option<&HostSession>,
-    allow_disrupt: bool,
-    make_client: impl FnOnce(Config) -> Result<Client>,
-) -> Result<Value> {
-    let source = atlas_client::update::Source::from_env(version);
+    let source = atlas_client::update::Source::from_env(args.version);
 
     // Nothing else may control the helper while its app is replaced: no
     // viewer or agent, and no action of unknown outcome. The new version's
     // steps take control again one by one.
-    let client = match set_up(config)? {
-        Some(loaded) => {
-            let mut client = make_client(loaded)?;
-            client.host_session = host.cloned();
-            client.controller = client.controller.labelled(host);
-            client.allow_disrupt = allow_disrupt;
-            Some(client)
-        }
-        None => None,
-    };
     let exclusion = match &client {
         Some(client) => Some(client.service_change(false).await?),
         None => None,
@@ -78,15 +80,28 @@ async fn update_using(
     let exclusive = atlas_client::update::exclusive()?;
 
     let spinner = Spinner::new("Checking for an update…");
+    // Configured controllers precede the update lock. Without settings,
+    // reserve retained locks at preflight only, with no wait in either
+    // direction. Both exclusions outlive the atomic exchange.
+    let mut previous = Vec::new();
     let mut report = atlas_client::update::install(
         &source,
-        allow_unnotarized,
-        force,
+        args.allow_unnotarized,
+        args.force,
         &exclusive,
-        async |program| preflight(config, program, client.as_ref()).await,
+        async |program| {
+            previous = preflight(
+                config,
+                paths,
+                client.as_ref().map(|client| (client, program)),
+            )
+            .await?;
+            Ok(())
+        },
     )
     .await?;
 
+    drop(previous);
     drop(exclusion);
 
     if report["updated"] != true {
@@ -102,6 +117,10 @@ async fn update_using(
     if allow_disrupt {
         finish.arg("--allow-disrupt");
     }
+    // A mismatch after exchange must leave the handover record and the
+    // previous bundle in place, so a later update can resume safely.
+    let expected = client.as_ref().map(|client| &client.config);
+    require_settings(config, expected)?;
     let output = atlas_core::spawn::output(finish.arg("--config").arg(config))?;
     let (moved, finished) = helper_moved(&output);
     report["ok"] = json!(moved);
@@ -113,6 +132,8 @@ async fn update_using(
         // it stops before the previous app, the bundle it ran from, goes.
         let handed_over = report["helper"].get("menubarRestarted").cloned();
         let port = retire_previous(
+            config,
+            expected,
             &mut report,
             || match handed_over {
                 Some(_) => Ok(None),
@@ -173,11 +194,15 @@ fn stop_menubar(config: &std::path::Path) -> Result<Option<u16>> {
 /// it again there. A menu bar not seen to stop may still run from the
 /// previous app, which is kept, as is the record that resumes the update.
 fn retire_previous(
+    config: &Path,
+    expected: Option<&Config>,
     report: &mut Value,
     stop: impl FnOnce() -> Result<Option<u16>>,
     finish: impl FnOnce() -> Result<Value>,
 ) -> Result<Option<u16>> {
+    require_settings(config, expected)?;
     let port = stop().map_err(previous_kept)?;
+    require_settings(config, expected)?;
     report["previous"] = finish()?;
     Ok(port)
 }
@@ -221,21 +246,34 @@ fn move_menubar(
     }
 }
 
-/// Check the staged app immediately before replacement, while still holding control.
-async fn preflight(
-    config: &std::path::Path,
-    program: &std::path::Path,
-    client: Option<&Client>,
-) -> Result<()> {
-    if let Some(loaded) = set_up(config)? {
-        match loaded.desktop().kind() {
-            Kind::User(login) => crate::user::update::preflight_in(config, program, login).await?,
-        }
-    }
-    if let Some(client) = client {
-        client.require_service_idle().await?;
+/// The controller and idleness checks only cover the settings we started with.
+fn require_settings(config: &Path, expected: Option<&Config>) -> Result<()> {
+    if set_up(config)?.as_ref() != expected {
+        return Err(Error::new(
+            Code::Update,
+            "Atlas settings changed during the update. Run atlas update again.",
+        ));
     }
     Ok(())
+}
+
+/// Check the staged app immediately before replacement, while still holding control.
+async fn preflight(
+    config: &Path,
+    paths: SetupPaths<'_>,
+    configured: Option<(&Client, &Path)>,
+) -> Result<Vec<atlas_core::files::LockFile>> {
+    require_settings(config, configured.map(|(client, _)| &client.config))?;
+    let Some((client, program)) = configured else {
+        return crate::user::update::before_setup(config, paths.home, paths.request);
+    };
+    match client.desktop().kind() {
+        Kind::User(login) => crate::user::update::preflight_in(config, program, login).await?,
+    }
+    client.require_going().await?;
+    client.require_service_idle().await?;
+    require_settings(config, Some(&client.config))?;
+    Ok(Vec::new())
 }
 
 /// Move the helper onto this (just installed) executable: the shared

@@ -272,6 +272,70 @@ impl Controller {
         ))
     }
 
+    /// Hold the controller locks uninstall leaves behind while a fresh
+    /// installation replaces its app. No settings remain to name a
+    /// particular desktop, so any unfinished change or Stop blocks it.
+    ///
+    /// # Errors
+    ///
+    /// Refuses unreadable, busy or unresolved controller state.
+    pub fn exclude_previous(directory: &Path) -> Result<Vec<LockFile>> {
+        if fs::symlink_metadata(directory).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Ok(Vec::new());
+        }
+        real_directory(directory)?;
+        Self::exclude_listed(directory, fs::read_dir(directory)?)
+    }
+
+    fn exclude_listed(
+        directory: &Path,
+        entries: impl Iterator<Item = std::io::Result<fs::DirEntry>>,
+    ) -> Result<Vec<LockFile>> {
+        let mut locks = Vec::new();
+        let mut held = std::collections::HashMap::new();
+        let blocked = || {
+            Error::new(
+                Code::Busy,
+                "An earlier helper still has work or a Stop recorded. Restore its settings before updating.",
+            )
+        };
+        let retained = |name: &str| name.ends_with(".lock") && name != "update.lock";
+        let identity = |info: fs::Metadata| (info.dev(), info.ino());
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            if retained(&name.to_string_lossy().to_ascii_lowercase()) {
+                let file = atlas_core::files::try_open_plain(&entry.path())?.ok_or_else(blocked)?;
+                fs2::FileExt::try_lock_shared(&file).map_err(|e| blocked().with_source(e))?;
+                held.insert(name, identity(file.metadata()?));
+                locks.push(LockFile(file));
+            }
+        }
+
+        // read_dir may buffer entries before a prior controller publishes
+        // its pending marker and releases its lock. Check again only after
+        // holding every retained lock, including the marker writers' locks.
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            let file = entry.file_name();
+            let name = file.to_string_lossy().to_ascii_lowercase();
+            if (retained(&name) && held.remove(&file) != Some(identity(entry.metadata()?)))
+                || name.ends_with(".uncertain.json")
+                || name.ends_with(".live")
+                || name.ends_with(".stopped")
+                || name.ends_with(".run-groups.json")
+                || name.ends_with(".run-unrecorded.json")
+            {
+                return Err(blocked());
+            }
+        }
+        if !held.is_empty() {
+            return Err(blocked());
+        }
+        Ok(locks)
+    }
+
     /// The controller of the hidden login `uid`, with its state in
     /// `directory`.
     #[cfg(any(test, feature = "test-support"))]

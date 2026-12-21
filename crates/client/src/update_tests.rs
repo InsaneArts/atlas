@@ -848,6 +848,59 @@ fn only_copies_atlas_staged_are_its_own() {
     );
 }
 
+#[test]
+fn an_update_excludes_first_setup_even_through_an_alias_or_another_settings_path() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path();
+    let cache = home.join("Library/Caches/Atlas");
+    let folder = home.join(".config");
+    fs::create_dir(&folder).unwrap();
+    std::os::unix::fs::symlink(&folder, home.join("alias")).unwrap();
+    let config = atlas_core::config::Config::parse(
+        include_bytes!("../../../examples/config.toml"),
+        &home.join("example.toml"),
+    )
+    .unwrap();
+    for (target, actual) in [
+        (
+            home.join("alias/atlas.toml"),
+            home.join(atlas_core::config::SETTINGS),
+        ),
+        (home.join("other.toml"), home.join("other.toml")),
+    ] {
+        let publish = || {
+            let setup = exclusive_in(&cache)?;
+            assert!(exclusive_in(&cache).is_err());
+            crate::user::setup::configuration::publish_config(&setup, &target, None, &config)
+        };
+        let update = exclusive_in(&cache).unwrap();
+        assert_eq!(publish().unwrap_err().code, Code::Update);
+        assert!(!actual.exists());
+        drop(update);
+        publish().unwrap();
+        assert_eq!(atlas_core::config::Config::load(&actual).unwrap(), config);
+    }
+}
+
+#[test]
+fn replacing_a_helper_with_the_same_uid_and_home_still_refuses_a_settings_link() {
+    use crate::user::setup::configuration::publish_config;
+    let root = tempfile::tempdir().unwrap();
+    let setup = exclusive_in(root.path()).unwrap();
+    let target = root.path().join("previous.toml");
+    let linked = root.path().join("atlas.toml");
+    let previous =
+        atlas_core::config::Config::parse(include_bytes!("../../../examples/config.toml"), &target)
+            .unwrap();
+    publish_config(&setup, &target, None, &previous).unwrap();
+    std::os::unix::fs::symlink(&target, &linked).unwrap();
+    let replacement = atlas_core::config::Config::load(&linked).unwrap();
+    assert_eq!(replacement, previous);
+    let error = publish_config(&setup, &linked, Some(&previous), &replacement).unwrap_err();
+    assert_eq!(error.code, Code::Init);
+    assert_eq!(fs::read_link(&linked).unwrap(), target);
+}
+
 /// Two updates never run at once on one account.
 #[test]
 fn one_update_runs_at_a_time() {
