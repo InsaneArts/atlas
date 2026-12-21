@@ -31,6 +31,13 @@ const CLOSE_WAIT: Duration = Duration::from_secs(5);
 /// How often the helper's windows are read while a cleanup waits.
 const POLL: Duration = Duration::from_millis(200);
 
+fn unknown_process() -> Error {
+    Error::new(
+        Code::Windows,
+        "The helper could not verify which process owns the window. Try cleanup again.",
+    )
+}
+
 pub(super) struct Live<'a> {
     client: &'a Client,
     /// The control a cleanup that acts holds; none for a preview, which
@@ -66,12 +73,21 @@ impl<'a> Live<'a> {
             .ok_or_else(|| Error::new(Code::State, "A cleanup preview changes nothing"))
     }
 
+    fn check_stop(&self) -> Result<()> {
+        self.client.controller.interrupt().check()?;
+        if self.stopped() {
+            return Err(Error::stopped());
+        }
+        Ok(())
+    }
+
     /// Where window `number` of process `pid` that started at `start` is
     /// in the helper `verified`: read in every ordinary window of the
     /// helper, on screen or not, then in those on screen.
     async fn whereabouts_in(
         &self,
         verified: &Verified,
+        app: &str,
         pid: i64,
         start: Start,
         number: i64,
@@ -79,15 +95,21 @@ impl<'a> Live<'a> {
         if !self.open_in(verified, pid, start, number).await? {
             return Ok(Where::Gone);
         }
+        if self.ownership.is_some() {
+            self.check_stop()?;
+        }
+        if !agent::browser_owns(&self.client.apps_in(verified).await?, app, pid, start) {
+            return Err(unknown_process());
+        }
         let shown = self
             .client
             .windows_in(Some(verified), false, WINDOW_LOOKUP)
             .await?;
-        Ok(if shown.holds(pid, start, number) {
-            Where::Shown
-        } else {
-            Where::OffScreen
-        })
+        match shown.visible(pid, start, number) {
+            Some(true) => Ok(Where::Shown),
+            Some(false) => Ok(Where::OffScreen),
+            None => Err(unknown_process()),
+        }
     }
 
     /// Whether the helper `verified` has window `number` of process `pid`
@@ -99,11 +121,11 @@ impl<'a> Live<'a> {
         start: Start,
         number: i64,
     ) -> Result<bool> {
-        Ok(self
-            .client
+        self.client
             .ordinary_windows_in(verified, WINDOW_LOOKUP)
             .await?
-            .holds(pid, start, number))
+            .holds(pid, start, number)
+            .ok_or_else(unknown_process)
     }
 }
 
@@ -172,15 +194,20 @@ impl Hands for Live<'_> {
         }
     }
 
-    async fn whereabouts(&self, pid: i64, start: Start, window: i64) -> Result<Where> {
+    async fn whereabouts(&self, app: &str, pid: i64, start: Start, window: i64) -> Result<Where> {
         let verified = self.client.verify().await?;
-        self.whereabouts_in(&verified, pid, start, window).await
+        self.whereabouts_in(&verified, app, pid, start, window)
+            .await
     }
 
     async fn close_window(&self, app: &str, pid: i64, start: Start, window: i64) -> Result<Closed> {
         let ownership = self.held()?;
+        self.check_stop()?;
         let verified = self.client.verify().await?;
-        match self.whereabouts_in(&verified, pid, start, window).await? {
+        match self
+            .whereabouts_in(&verified, app, pid, start, window)
+            .await?
+        {
             Where::Gone => return Ok(Closed::AlreadyGone),
             Where::OffScreen => {
                 return Ok(Closed::NotShown(format!(
@@ -190,20 +217,35 @@ impl Hands for Live<'_> {
             }
             Where::Shown => {}
         }
-        agent::press_close(self.client, ownership, pid, start, window).await?;
+        self.check_stop()?;
+        // Even when initiated by the person, this is policy-checked
+        // automation, never input under a viewer lease. The receipt
+        // retains the actual requester.
+        let mut automated = self.client.clone();
+        automated.actor = Actor::Agent;
+        automated.doing = Some(crate::doing::Doing::new("cleanup"));
+        agent::press_close(&automated, ownership, &verified, pid, start, window).await?;
 
-        let pressed = Instant::now();
-        while self.open_in(&verified, pid, start, window).await? {
-            if pressed.elapsed() >= CLOSE_WAIT {
-                return Ok(Closed::StillOpen(format!(
-                    "Window {window} of {app} was still open {} seconds after its close button \
-                     was pressed; it may be asking something first",
-                    CLOSE_WAIT.as_secs()
-                )));
+        // Only the read-only polling can be dropped at this deadline. The
+        // press above must finish, including the release of its input grant.
+        let wait = async {
+            loop {
+                self.check_stop()?;
+                if !self.open_in(&verified, pid, start, window).await? {
+                    return Ok(Closed::Gone);
+                }
+                tokio::time::sleep(POLL).await;
             }
-            tokio::time::sleep(POLL).await;
+        };
+        if let Ok(result) = tokio::time::timeout(CLOSE_WAIT, wait).await {
+            return result;
         }
-        Ok(Closed::Gone)
+        self.check_stop()?;
+        Ok(Closed::StillOpen(format!(
+            "Window {window} of {app} was not confirmed closed {} seconds after its close button \
+             was pressed. It may be asking something first.",
+            CLOSE_WAIT.as_secs()
+        )))
     }
 
     async fn undo_plan(&self, plan: &Token) -> Result<Undone> {

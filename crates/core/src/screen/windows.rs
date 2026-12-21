@@ -349,13 +349,46 @@ pub struct Shown {
 impl Shown {
     /// Whether it lists window `number` of process `pid`, the one that
     /// started at `start`: the same ID with another start is another
-    /// process, whose windows are someone else's.
-    pub fn holds(&self, pid: i64, start: crate::process::Start, number: i64) -> bool {
-        self.starts.get(&pid) == Some(&start)
-            && self
-                .windows
-                .iter()
-                .any(|window| window.number == number && window.pid == pid)
+    /// process, whose windows are someone else's. A matching row without
+    /// a proven process identity cannot establish presence or absence.
+    pub fn holds(&self, pid: i64, start: crate::process::Start, number: i64) -> Option<bool> {
+        if pid <= 0 || i32::try_from(pid).is_err() || number <= 0 || u32::try_from(number).is_err()
+        {
+            return None;
+        }
+        let mut matches = self.windows.iter().filter(|window| window.number == number);
+        let Some(found) = matches.next() else {
+            return Some(false);
+        };
+        if matches.next().is_some() || found.pid <= 0 || i32::try_from(found.pid).is_err() {
+            return None;
+        }
+        if found.pid != pid {
+            return Some(false);
+        }
+        let seen = *self.starts.get(&pid)?;
+        if [seen, start]
+            .iter()
+            .any(|[seconds, micros]| *seconds == 0 || *micros >= 1_000_000)
+        {
+            return None;
+        }
+        Some(seen == start)
+    }
+
+    /// Whether the exact ordinary window has a visible surface in this
+    /// on-screen list. Hidden windows still count for ownership checks.
+    pub fn visible(&self, pid: i64, start: crate::process::Start, number: i64) -> Option<bool> {
+        Some(
+            self.holds(pid, start, number)?
+                && self.windows.iter().any(|window| {
+                    window.number == number
+                        && window.layer == 0
+                        && window.alpha > 0.0
+                        && window.bounds.width > 0.0
+                        && window.bounds.height > 0.0
+                }),
+        )
     }
 }
 

@@ -63,8 +63,13 @@ extension ViewerPresenter {
       for app in quits.flatMap(\.apps) where !apps.contains(app) { apps.append(app) }
       lines.append(ViewerWords.quits(apps))
     }
-    let windows = kinds(.closeWindow).count
-    if windows > 0 { lines.append(ViewerWords.closesWindows(windows)) }
+    let windows = kinds(.closeWindow)
+    let closing = windows.filter { !$0.alreadyGone && $0.keep == nil }.count
+    if closing > 0 { lines.append(ViewerWords.closesWindows(closing)) }
+    for window in windows where !window.alreadyGone {
+      if let reason = window.keep { lines.append(ViewerWords.keepsWindow(window.window, reason: reason)) }
+    }
+    if windows.contains(where: \.alreadyGone) { lines.append(ViewerWords.windowsAlreadyClosed) }
     let jobs = kinds(.stopJob)
     if !jobs.isEmpty { lines.append(ViewerWords.stopsJobs(jobs.map(\.name))) }
     let plans = kinds(.undoPlan).count

@@ -35,7 +35,14 @@ static TASKS: Records = Records {
 /// The task records of one output folder.
 pub struct Store {
     folder: RecordFolder<Key>,
-    output: std::path::PathBuf,
+    pub(super) output: std::path::PathBuf,
+}
+
+/// A task's claim on a browser window, including its protection against reuse.
+pub(crate) struct WindowClaim {
+    pub(crate) work: super::Work,
+    pub(crate) at: u64,
+    pub(crate) shared: bool,
 }
 
 /// A record file, as read.
@@ -90,6 +97,47 @@ impl Store {
         })?;
         records.sort_by_key(|record| record.started);
         Ok(records)
+    }
+
+    /// Every task's window claims, including those outside the cleanup's
+    /// scope. A partial read cannot establish exclusive ownership.
+    pub(crate) fn window_claims(&self) -> Result<Vec<WindowClaim>> {
+        let grants = super::windows::Grants::read(&self.output)?;
+        let records = self.folder.newest_complete(|key, bytes| {
+            let record = match cleanup_record(key, bytes) {
+                Ok(record) => record,
+                Err(error) => return Some(Err(error)),
+            };
+            let windows: Vec<_> = record
+                .timed_claims()
+                .filter(|(owned, _, _)| matches!(owned, Owned::Window { .. }))
+                .map(|(owned, state, at)| WindowClaim {
+                    shared: !grants
+                        .as_ref()
+                        .is_some_and(|known| known.allows(&record.key, &owned, at)),
+                    work: super::Work {
+                        session: record.session.clone(),
+                        task: record.key.clone(),
+                        owned,
+                        state,
+                    },
+                    at,
+                })
+                .collect();
+            if windows.is_empty() {
+                return None;
+            }
+            let name = record.name.as_ref().map(super::Name::as_str);
+            if !Task::of(&record.session, name).is_ok_and(|task| task.key() == key) {
+                return Some(Err(incomplete_settlement()));
+            }
+            Some(Ok(windows))
+        })?;
+        let mut claims = Vec::new();
+        for record in records {
+            claims.extend(record?);
+        }
+        Ok(claims)
     }
 
     /// Change `task`'s record under the lock, making it when new, and write
@@ -178,8 +226,19 @@ impl Store {
                 record.session == *session && task.is_none_or(|task| record.key == *task)
             })
         };
+        // A retried window step may have lost its claim since the receipt
+        // was saved. Keeping it must not revive a window already gone.
+        let applies = |claimed: &Owned, found: State| {
+            claimed.same(owned)
+                && !(matches!(owned, Owned::Window { .. })
+                    && state == State::Kept
+                    && found == State::Gone)
+        };
         let matches = |record: &Record| {
-            in_scope(record) && record.claims().any(|(claimed, _)| claimed.same(owned))
+            in_scope(record)
+                && record
+                    .claims()
+                    .any(|(claimed, found)| applies(&claimed, found))
         };
         self.folder.rewrite_complete(
             cleanup_record,
@@ -195,7 +254,7 @@ impl Store {
                 if in_scope(record)
                     && record
                         .claims()
-                        .any(|(claimed, found)| claimed.same(owned) && found != state)
+                        .any(|(claimed, found)| applies(&claimed, found) && found != state)
                 {
                     return Err(incomplete_settlement());
                 }

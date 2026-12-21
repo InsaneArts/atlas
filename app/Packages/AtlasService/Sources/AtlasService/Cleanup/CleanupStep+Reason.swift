@@ -18,6 +18,8 @@ extension CleanupStep {
     case stillOpen = "still-open"
     /// A window it would close is open but not on screen: minimized, hidden or on another Space.
     case notShown = "not-shown"
+    /// Someone else may have used the window since this task opened it.
+    case sharedWindow = "shared-window"
     /// It is still in use.
     case inUse = "in-use"
     /// The file system refused.

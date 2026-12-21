@@ -181,7 +181,7 @@ impl Hands for Fake {
         Ok(Quitted::Gone)
     }
 
-    async fn whereabouts(&self, pid: i64, _: Start, window: i64) -> Result<Where> {
+    async fn whereabouts(&self, _: &str, pid: i64, _: Start, window: i64) -> Result<Where> {
         Ok(if self.windows.borrow().contains(&(pid, window)) {
             Where::Shown
         } else {

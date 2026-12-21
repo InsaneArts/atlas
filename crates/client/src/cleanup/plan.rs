@@ -23,7 +23,7 @@ pub(super) enum Step {
     Quit { bundles: Vec<Bundle> },
     /// Close one window a browser opened for the task's web pages, by its
     /// process (its ID and start time) and number, through its close button;
-    /// its browser's name is for replies only.
+    /// the recorded name also identifies the expected browser bundle.
     CloseWindow {
         app: String,
         pid: i64,

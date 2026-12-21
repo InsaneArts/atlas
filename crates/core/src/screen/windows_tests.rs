@@ -550,14 +550,35 @@ fn a_window_says_which_system_drew_it_only_when_one_did() {
 
 #[test]
 fn a_window_list_holds_a_window_only_of_the_process_that_started_when_it_did() {
-    let shown = Shown {
+    let mut shown = Shown {
         windows: vec![window(7, 0.0, 0.0, 10.0, 10.0)],
         starts: [(7, [1, 2])].into(),
         dock: Dock::default(),
     };
 
-    assert!(shown.holds(7, [1, 2], 7));
-    assert!(!shown.holds(7, [1, 3], 7), "the same ID started again");
-    assert!(!shown.holds(7, [1, 2], 8), "another window");
-    assert!(!shown.holds(8, [1, 2], 7), "another process");
+    assert_eq!(shown.holds(7, [1, 2], 7), Some(true));
+    assert_eq!(
+        shown.holds(7, [1, 3], 7),
+        Some(false),
+        "the same ID started again"
+    );
+    assert_eq!(shown.holds(7, [1, 2], 8), Some(false), "another window");
+    assert_eq!(shown.holds(8, [1, 2], 7), Some(false), "another process");
+    assert_eq!(shown.holds(7, [1, 2], 0), None);
+    assert_eq!(shown.holds(0, [1, 2], 7), None);
+    shown.windows.push(shown.windows[0].clone());
+    assert_eq!(shown.holds(7, [1, 2], 7), None);
+    shown.windows.last_mut().unwrap().pid = 99;
+    assert_eq!(shown.holds(7, [1, 2], 7), None);
+    shown.windows.pop();
+    shown.windows[0].alpha = 0.0;
+    assert_eq!(shown.visible(7, [1, 2], 7), Some(false));
+    assert_eq!(shown.holds(7, [1, 2], 7), Some(true));
+    shown.starts.clear();
+    assert_eq!(shown.holds(7, [1, 2], 7), None, "an unproven process");
+    assert_eq!(shown.holds(7, [1, 2], 8), Some(false), "a missing window");
+    for invalid in [[0, 0], [1, 1_000_000]] {
+        shown.starts.insert(7, invalid);
+        assert_eq!(shown.holds(7, [1, 2], 7), None);
+    }
 }

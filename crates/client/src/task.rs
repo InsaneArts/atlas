@@ -5,6 +5,8 @@
 pub(crate) mod prune;
 pub mod record;
 pub mod store;
+mod windows;
+pub(crate) use windows::WindowUse;
 
 pub use record::{Owned, State};
 
@@ -201,7 +203,15 @@ impl Claims {
                 .try_for_each(|owned| record.claim(owned, state, now));
             Ok(())
         })?;
-        result
+        result?;
+        if state == State::Made
+            && owned
+                .iter()
+                .any(|item| matches!(item, Owned::Window { .. }))
+        {
+            windows::grant(&store.output, task.key(), owned, now)?;
+        }
+        Ok(())
     }
 
     /// Record what became of each of `settled`, which this task claimed, in
@@ -235,7 +245,7 @@ impl Claims {
             .filter(|(owned, state)| {
                 state.live()
                     && matches!(owned, Owned::Window { pid, start, number, .. }
-                        if !open.holds(*pid, *start, *number))
+                        if open.holds(*pid, *start, *number) == Some(false))
             })
             .map(|(owned, _)| (owned, State::Gone))
             .collect();

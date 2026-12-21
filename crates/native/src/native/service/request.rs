@@ -1,5 +1,6 @@
 //! Wire decoding preserves last-member values and deferred field refusals.
 use crate::native::lease::Who;
+use atlas_core::screen::elements::Scope;
 use atlas_core::{
     actions::{Action, Expect},
     error::{Code, Error, Result},
@@ -104,9 +105,11 @@ requests! { value =>
         asking: asking(&value["asking"]),
     },
     "elements" Elements {
+        scope: Scope,
         epoch: Result<InputEpoch>,
         expect: Result<Option<Expect>>,
     } = Self::Elements {
+        scope: if value["windowControls"] == true { Scope::WindowControls } else { Scope::Full },
         epoch: epoch(value),
         expect: Expect::from_request(&value["expect"]),
     },

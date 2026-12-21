@@ -271,6 +271,8 @@ pub(super) enum Reason {
     Replaced,
     /// Kept: another session made it.
     AnotherSession,
+    /// Kept: the person or another task may be using this browser window.
+    SharedWindow,
     /// Kept: whose it is cannot be read.
     LabelUnreadable,
     /// Kept: undoing a copy left files the helper changed since.
@@ -332,6 +334,7 @@ impl Reason {
             Self::Changed
             | Self::Replaced
             | Self::AnotherSession
+            | Self::SharedWindow
             | Self::LabelUnreadable
             | Self::KeptTargets
             | Self::OtherVolume

@@ -1040,7 +1040,7 @@ fn activity_names_each_task_and_what_it_left() {
         json!({"ok": true,
             "session": {"key": "3f9a1c07b2e4", "name": "Claude Code · left", "this": true},
             "counts": {"open": 2}, "recent": [], "screenshots": [], "copies": [], "plans": [],
-            "uncertain": 0,
+            "uncertain": 0, "windows": 2,
             "tasks": [
                 {"key": "5be0d1a2c3f4", "name": "settings-sheet",
                     "leftovers": {"copies": 1, "plans": 2, "windows": 1}},
@@ -1048,7 +1048,7 @@ fn activity_names_each_task_and_what_it_left() {
     );
     assert_eq!(
         one.out,
-        "Claude Code · left — this session\n  2 opens\n  \
+        "Claude Code · left — this session\n  2 opens\n  Left 2 browser windows in this session\n  \
          Task settings-sheet: left 1 open copy, 2 environment plans and 1 browser window\n  \
          Task review: nothing left"
     );
@@ -1329,6 +1329,20 @@ fn a_cleanup_reads_kept_apart_from_failed_and_names_what_it_leaves() {
 
 #[test]
 fn a_cleanup_names_the_window_it_closes_and_ones_it_could_not() {
+    let preview = show(
+        View::Cleanup,
+        json!({"ok":true,"preview":true,"steps":[
+            {"do":"close-window","n":1,"window":7,"present":false,"shown":false},
+            {"do":"close-window","n":2,"window":8,"present":true,"shown":false},
+            {"do":"close-window","n":3,"window":9,"shown":true,"keep":"shared-window"},
+            {"do":"close-window","n":4,"window":10}
+        ]}),
+    );
+    assert!(preview.out.contains("Already closed · window 7"));
+    assert!(preview.out.contains("Leave window 8"));
+    assert!(preview.out.contains("Keep window 9"));
+    assert!(preview.out.contains("Check window 10"));
+    assert!(!preview.out.contains("Close window"));
     let run = show(
         View::Cleanup,
         json!({"ok": false, "code": "cleanup", "uncertain": false, "state": "incomplete",

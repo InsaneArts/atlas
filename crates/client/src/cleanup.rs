@@ -15,6 +15,7 @@ mod scope;
 mod targets;
 #[cfg(test)]
 mod tests;
+mod windows;
 
 use crate::{
     client::{Actor, AppList, Client},
@@ -115,10 +116,17 @@ async fn preview(
         return Ok(nothing_left(hands, output, scope, loaded, Mode::Preview).await);
     }
 
+    let protected = windows::protected(output, scope, &steps).await?;
     let observed = observe(hands, &steps).await?;
     let (shown, untraced): (Vec<Value>, Vec<Vec<String>>) = steps
         .iter()
-        .map(|entry| observed.step(hands, scope, entry))
+        .map(|entry| {
+            let (mut value, untraced) = observed.step(hands, scope, entry);
+            if let Some(reason) = protected.get(&entry.n) {
+                value["keep"] = json!(reason);
+            }
+            (value, untraced)
+        })
         .unzip();
     let running = running_named(hands, loaded, observed.apps.as_ref()).await;
     let mut left = reply::left(loaded, receipt.as_ref(), running.as_ref());
@@ -189,9 +197,12 @@ async fn observe(hands: &impl Hands, steps: &[Entry]) -> Result<Preview> {
                 jobs.push((job.clone(), state));
             }
             Step::CloseWindow {
-                pid, start, window, ..
+                app,
+                pid,
+                start,
+                window,
             } => {
-                if let Ok(found) = hands.whereabouts(*pid, *start, *window).await {
+                if let Ok(found) = hands.whereabouts(app, *pid, *start, *window).await {
                     windows.push((entry.n, found));
                 }
             }
@@ -376,10 +387,12 @@ async fn apply(
     note(&tasks, &covered, &receipt, adoption.as_ref())?;
 
     let own_scope = (scope.session.clone(), scope.task.clone());
+    let protected = windows::protected(output, scope, &receipt.steps).await?;
     run::run(
         hands,
         &mut receipt,
         &scope.session,
+        &protected,
         |receipt| receipts.save(receipt),
         |step, state| settle(&tasks, &sessions, &own_scope, step, state),
     )

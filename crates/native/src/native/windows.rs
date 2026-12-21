@@ -56,8 +56,16 @@ pub fn windows() -> Result<Vec<Window>> {
 ///
 /// Returns an error when the window list is unavailable.
 pub fn ordinary_windows() -> Result<Vec<Window>> {
-    let mut windows = listed(CGWindowListOption::OptionAll)?;
-    windows.retain(|window| window.layer == 0);
+    let incomplete = || Error::new(Code::Windows, "The ordinary window list is incomplete");
+    let list =
+        cf::windows(CGWindowListOption::OptionAll | CGWindowListOption::ExcludeDesktopElements)
+            .ok_or_else(incomplete)?;
+    let mut windows = Vec::new();
+    for entry in list.iter() {
+        if cf::integer(entry, "kCGWindowLayer").ok_or_else(incomplete)? == 0 {
+            windows.push(read_window(entry).ok_or_else(incomplete)?);
+        }
+    }
     attest(&mut windows, system_of);
     Ok(windows)
 }

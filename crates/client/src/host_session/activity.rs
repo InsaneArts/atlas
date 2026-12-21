@@ -283,6 +283,10 @@ impl Reading<'_> {
         if !installs.is_empty() {
             reply["installs"] = installs.iter().map(|app| json!({"app": app})).collect();
         }
+        let windows = windows_of(&self.tasks, subject.key);
+        if windows > 0 {
+            reply["windows"] = json!(windows);
+        }
         let jobs = self.jobs(subject.key);
         if !jobs.is_empty() {
             reply["jobs"] = json!(jobs);
@@ -320,14 +324,7 @@ impl Reading<'_> {
                     "plans": leftovers.plans,
                     "uncertain": leftovers.uncertain,
                 });
-                let installs = installs_of(&self.tasks, &record.key).len();
-                if installs > 0 {
-                    left["installs"] = json!(installs);
-                }
-                let windows = windows_of(&self.tasks, &record.key);
-                if windows > 0 {
-                    left["windows"] = json!(windows);
-                }
+                self.add_task_counts(&mut left, &record.key);
                 if let Some(state) = unfinished_cleanup_of(&self.tasks, &record.key) {
                     left["cleanup"] = json!(state);
                 }
@@ -464,20 +461,32 @@ impl Reading<'_> {
             .collect()
     }
 
+    fn add_task_counts(&self, left: &mut Value, session: &Key) {
+        let installs = installs_of(&self.tasks, session).len();
+        if installs > 0 {
+            left["installs"] = json!(installs);
+        }
+        let windows = windows_of(&self.tasks, session);
+        if windows > 0 {
+            left["windows"] = json!(windows);
+        }
+    }
+
     /// The session `record` followed in its host process, when that one
     /// still left something in the helper.
     fn previous(&self, record: &Record) -> Option<Value> {
         let before = self.record(record.previous.as_ref()?)?;
         let leftovers = self.leftovers(before);
-        (!leftovers.is_empty()).then(|| {
-            json!({
-                "key": before.key,
-                "name": self.name(&before.key, before.host),
-                "copies": leftovers.copies.len(),
-                "plans": leftovers.plans,
-                "uncertain": leftovers.uncertain,
-            })
-        })
+        let mut left = json!({
+            "key": before.key,
+            "name": self.name(&before.key, before.host),
+            "copies": leftovers.copies.len(),
+            "plans": leftovers.plans,
+            "uncertain": leftovers.uncertain,
+        });
+        self.add_task_counts(&mut left, &before.key);
+        (!leftovers.is_empty() || left["windows"].is_number() || left["installs"].is_number())
+            .then_some(left)
     }
 }
 

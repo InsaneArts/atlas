@@ -75,6 +75,23 @@ struct CleanupReplyTests {
     #expect(applied.steps[2].reason == .notShown)
   }
 
+  @Test("a preview distinguishes a closed window from a hidden or shared one")
+  func aPreviewDistinguishesAClosedWindowFromAHiddenOrSharedOne() throws {
+    let preview = try decoded(
+      """
+      {"ok": true, "preview": true, "steps": [
+        {"do":"close-window","present":false,"shown":false},
+        {"do":"close-window","present":true,"shown":false},
+        {"do":"close-window","present":true,"shown":true,"keep":"shared-window"},
+        {"do":"close-window"},
+        {"do":"remove-copy","present":false}
+      ]}
+      """
+    )
+    #expect(preview.steps.map(\.alreadyGone) == [true, false, false, false, false])
+    #expect(preview.steps.map(\.keep) == [nil, .notShown, .sharedWindow, .unknown, nil])
+  }
+
   @Test("an apply's steps read how far each got, and why")
   func anApplysStepsReadHowFarEachGot() throws {
     let applied = try decoded(

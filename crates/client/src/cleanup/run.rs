@@ -117,7 +117,7 @@ pub(super) trait Hands {
     ) -> Result<Quitted>;
     /// Where window `window` of process `pid` that started at `start` is,
     /// only read.
-    async fn whereabouts(&self, pid: i64, start: Start, window: i64) -> Result<Where>;
+    async fn whereabouts(&self, app: &str, pid: i64, start: Start, window: i64) -> Result<Where>;
     /// Close window `window` of `app`'s process `pid` that started at
     /// `start` by pressing its close button, under the control the cleanup
     /// holds, and wait until the helper no longer lists it, on screen or
@@ -161,6 +161,7 @@ pub(super) async fn run(
     hands: &impl Hands,
     receipt: &mut Receipt,
     session: &Key,
+    protected: &std::collections::BTreeMap<u32, Reason>,
     mut save: impl FnMut(&mut Receipt) -> Result<()>,
     mut settled: impl FnMut(&Step, StepState) -> bool,
 ) -> Result<()> {
@@ -211,7 +212,24 @@ pub(super) async fn run(
 
         receipt.steps[place].set(StepState::Started, None);
         save(receipt)?;
-        let outcome = act(hands, &step, receipt, session).await;
+        let outcome = match protected.get(&receipt.steps[place].n) {
+            Some(&reason) => match &step {
+                Step::CloseWindow {
+                    app,
+                    pid,
+                    start,
+                    window,
+                } if matches!(
+                    hands.whereabouts(app, *pid, *start, *window).await,
+                    Ok(Where::Gone)
+                ) =>
+                {
+                    Outcome::gone()
+                }
+                _ => Outcome::kept(reason),
+            },
+            None => act(hands, &step, receipt, session).await,
+        };
         let entry = &mut receipt.steps[place];
         entry.set(outcome.state, outcome.reason);
         entry.already_gone = outcome.already_gone;
@@ -376,6 +394,11 @@ async fn act(hands: &impl Hands, step: &Step, receipt: &Receipt, session: &Key) 
             Ok(Closed::NotShown(said)) => {
                 Outcome::failed(Reason::NotShown).with(CameTo::failed(&said))
             }
+            Err(error) if error.code == Code::Stopped && !error.uncertain => Outcome {
+                state: StepState::Blocked,
+                reason: Some(Reason::Stopped),
+                ..Outcome::done()
+            },
             Err(error) => helper_erred(error),
         },
         Step::UndoPlan { plan } => match hands.undo_plan(plan).await {

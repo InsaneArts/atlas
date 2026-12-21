@@ -98,6 +98,21 @@ extension ViewerWords {
     "Closes \(count == 1 ? "1 browser window" : "\(count) browser windows") it opened"
   }
 
+  /// A preview includes at least one window that has already closed.
+  static let windowsAlreadyClosed = "Clears records of browser windows that already closed"
+
+  /// The preview's explanation for leaving a browser window open.
+  ///
+  /// - Parameters:
+  ///   - number: The window's number, if known.
+  ///   - reason: Why Atlas keeps it.
+  /// - Returns: The line for the confirmation.
+  static func keepsWindow(_ number: Int?, reason: CleanupStep.Reason) -> String {
+    let window = number.map { "window \($0)" } ?? "a browser window"
+    let why = stepReason(reason) ?? "Atlas cannot confirm ownership"
+    return "Leaves \(window) open because \(why)"
+  }
+
   /// What a window's step did, in the receipt.
   ///
   /// - Parameters:
@@ -253,6 +268,7 @@ extension ViewerWords {
     case .timeout: "it didn't quit in time"
     case .stillOpen: "the window is still open"
     case .notShown: "the window is minimized, hidden or on another Space"
+    case .sharedWindow: "someone else may be using the window"
     case .inUse: "still in use"
     case .io: "the file system refused"
     case .helper: "the helper couldn't do it"

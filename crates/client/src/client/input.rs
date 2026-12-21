@@ -5,6 +5,7 @@
 //! keeps for referenced clicks.
 use super::{Actor, Client, Mutation, Verified, service::require_accessibility};
 use atlas_control::{Beside, Ownership, SharedLease};
+use atlas_core::screen::elements::Scope;
 use atlas_core::{
     actions::{self, Expect},
     desktop::Kind,
@@ -111,13 +112,21 @@ impl Client {
     /// by the input service of the session `verified` describes, which the
     /// caller verified just before. Its reply names the look. A read sends
     /// nothing, so its failure is never uncertain.
-    pub(crate) async fn look_at(&self, verified: &Verified, expect: &Expect) -> Result<Value> {
+    pub(crate) async fn look_at(
+        &self,
+        verified: &Verified,
+        expect: &Expect,
+        scope: Scope,
+    ) -> Result<Value> {
         require_looks(verified)?;
-        let request = json!({
+        let mut request = json!({
             "op": "elements",
             "epoch": verified.session().epoch.input_epoch(),
             "expect": expect,
         });
+        if scope == Scope::WindowControls {
+            request["windowControls"] = json!(true);
+        }
         let mut transport = self.input_transport();
         transport.timeout = LOOK_TIMEOUT;
         let connection = transport.connect().await.map_err(Error::certain)?;
@@ -155,6 +164,11 @@ impl Client {
     /// Returns the failure to verify the helper for `epoch`, or the input
     /// service's refusal.
     pub async fn acquire_input(&self, owner: &str, epoch: &Epoch) -> Result<Value> {
+        // The viewer's lease excludes new claims. Protect existing windows
+        // once here so pointer movement does no task or activity scans.
+        if self.actor == Actor::Viewer {
+            crate::task::WindowUse::Input(None).protect(self).await?;
+        }
         // The person's viewer may take over while agents are stopped.
         self.pending_until_known(self.native_request(json!({
             "op": "acquire",
@@ -417,8 +431,21 @@ impl Client {
         session: &Session,
     ) -> Result<Value> {
         self.controller.interrupt().check()?;
+        let cleanup = self
+            .doing
+            .as_ref()
+            .is_some_and(|doing| doing.verb() == "cleanup");
+        if !cleanup && lease.is_none() && self.actor != Actor::Viewer {
+            crate::task::WindowUse::input(expect.as_ref(), actions.actions())
+                .protect(self)
+                .await?;
+        }
         // Asked for now, so its capture runs beside the grant and the claim.
-        let picture = self.picture_before(&session.epoch.input_epoch(), session.epoch.capture_pid);
+        let picture = if cleanup {
+            None
+        } else {
+            self.picture_before(&session.epoch.input_epoch(), session.epoch.capture_pid)
+        };
         let standalone = atlas_core::files::token();
         let owner = lease.map(|(_, token)| token).unwrap_or(&standalone);
         if lease.is_none()

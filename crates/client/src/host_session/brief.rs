@@ -19,12 +19,10 @@ pub fn leftovers(client: &Client, session: &HostSession) -> Option<String> {
     let records = store.all();
     let own = records.iter().find(|record| record.key == *session.key());
 
-    let tasks = crate::task::store::Store::at(output).of_session(session.key());
+    let store_tasks = crate::task::store::Store::at(output);
+    let tasks = store_tasks.of_session(session.key());
     let unfinished = crate::task::record::unfinished_cleanup_of(&tasks, session.key()).is_some();
-    let made = Made {
-        installs: crate::task::record::installs_of(&tasks, session.key()).len(),
-        windows: crate::task::record::windows_of(&tasks, session.key()),
-    };
+    let made = Made::of(&tasks, session.key());
     let cleanup = if unfinished {
         " Its cleanup is unfinished: atlas cleanup shows what is left."
     } else {
@@ -49,12 +47,13 @@ pub fn leftovers(client: &Client, session: &HostSession) -> Option<String> {
 
     let before = before_clear(&records, own, session)?;
     let left = store.leftovers(before, &causes);
-    (!left.is_empty()).then(|| {
+    let made = Made::of(&store_tasks.of_session(&before.key), &before.key);
+    (!left.is_empty() || made.any()).then(|| {
         format!(
             "The session before /clear left {} in the helper; atlas activity --session {} lists {}.",
-            said(&left, &Made::default()),
+            said(&left, &made),
             before.key,
-            them(&left, &Made::default())
+            them(&left, &made)
         )
     })
 }
@@ -85,6 +84,13 @@ struct Made {
 }
 
 impl Made {
+    fn of(tasks: &[crate::task::record::Record], session: &crate::host_session::Key) -> Self {
+        Self {
+            installs: crate::task::record::installs_of(tasks, session).len(),
+            windows: crate::task::record::windows_of(tasks, session),
+        }
+    }
+
     fn any(&self) -> bool {
         self.installs + self.windows > 0
     }

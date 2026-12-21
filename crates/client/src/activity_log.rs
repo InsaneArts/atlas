@@ -210,6 +210,9 @@ pub struct Row {
     pub command: Option<String>,
     #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
+    /// Which window an input request required, without its title.
+    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
+    pub window: Option<i64>,
     /// The bundle identifier of the app it acted in, such as
     /// `com.apple.TextEdit`, as [`crate::doing::bundle_id`] keeps it: never
     /// a path.
@@ -491,6 +494,25 @@ fn repair_tail(file: &mut fs::File) -> std::io::Result<()> {
 /// Every retained row since `since`, in milliseconds, or no answer when
 /// an unreadable or truncated log cannot establish that window's activity.
 pub(crate) fn checked_since(directory: &Path, since: u64) -> Option<Vec<Row>> {
+    let (mut rows, rotated) = checked_rows(directory)?;
+    if rotated
+        && !rows
+            .iter()
+            .any(|row| row.at_ms().is_some_and(|at| at <= since))
+    {
+        return None;
+    }
+    rows.retain(|row| row.at_ms().is_some_and(|at| at >= since));
+    Some(rows)
+}
+
+/// Window cleanups need the full retained interval. A single old claim
+/// that predates rotation cannot decide coverage for the newer ones.
+pub(crate) fn window_history(directory: &Path) -> Option<Vec<Row>> {
+    checked_rows(directory).map(|(rows, _)| rows)
+}
+
+fn checked_rows(directory: &Path) -> Option<(Vec<Row>, bool)> {
     let mut files = Vec::new();
     let mut rotated = false;
     for name in [FILE, PREVIOUS] {
@@ -512,16 +534,10 @@ pub(crate) fn checked_since(directory: &Path, since: u64) -> Option<Vec<Row>> {
             return None;
         }
     }
-    if rows.iter().any(|row| row.at_ms().is_none())
-        || (rotated
-            && !rows
-                .iter()
-                .any(|row| row.at_ms().is_some_and(|at| at <= since)))
-    {
+    if rows.iter().any(|row| row.at_ms().is_none()) {
         return None;
     }
-    rows.retain(|row| row.at_ms().is_some_and(|at| at >= since));
-    Some(rows)
+    Some((rows, rotated))
 }
 
 /// Candidates read in reverse append order, ordered for [`selected`]. Wall-clock

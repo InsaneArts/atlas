@@ -19,6 +19,7 @@ fn tasks(tasks: &Value) -> Vec<String> {
             let parts: Vec<String> = [
                 count("copies", "open copy", "open copies"),
                 count("plans", "environment plan", "environment plans"),
+                count("installs", "installed app", "installed apps"),
                 count("windows", "browser window", "browser windows"),
             ]
             .into_iter()
@@ -88,6 +89,12 @@ fn one(value: &Value) -> String {
         lines.push(format!("  Environment plans: {}", plans.join(", ")));
     }
 
+    if let Some(windows) = value["windows"].as_u64().filter(|count| *count > 0) {
+        lines.push(format!(
+            "  Left {} in this session",
+            text::amount(windows, "browser window", "browser windows")
+        ));
+    }
     lines.extend(tasks(&value["tasks"]));
 
     if let Some(unknown) = value["uncertain"].as_u64().filter(|count| *count > 0) {

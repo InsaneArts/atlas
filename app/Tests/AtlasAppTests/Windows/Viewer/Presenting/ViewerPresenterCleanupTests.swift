@@ -130,6 +130,21 @@ struct ViewerPresenterCleanupTests {
       ]
     )
     #expect(ViewerPresenter.cleanupSteps(preview) == ["Closes 2 browser windows it opened"])
+    let mixed = CleanupReply(
+      preview: true,
+      steps: [
+        CleanupStep(number: 1, kind: .closeWindow, window: 7, alreadyGone: true),
+        CleanupStep(number: 2, kind: .closeWindow, window: 8, keep: .sharedWindow),
+        CleanupStep(number: 3, kind: .closeWindow, window: 9),
+      ]
+    )
+    #expect(
+      ViewerPresenter.cleanupSteps(mixed) == [
+        "Closes 1 browser window it opened",
+        "Leaves window 8 open because someone else may be using the window",
+        "Clears records of browser windows that already closed",
+      ]
+    )
     let applied = CleanupReply(
       state: .incomplete,
       steps: [

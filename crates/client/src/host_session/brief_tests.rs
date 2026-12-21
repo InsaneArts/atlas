@@ -172,3 +172,37 @@ fn what_was_left_is_said_in_plain_counts() {
         "it"
     );
 }
+
+#[test]
+fn a_previous_sessions_windows_and_installs_are_visible_after_clear() {
+    use crate::task::{Claims, Owned, State, Task, store::Store as Tasks};
+    let directory = tempfile::tempdir().unwrap();
+    let client = crate::test_support::client(directory.path());
+    let (before, after) = (session("before"), session("after"));
+    clicked(&client, &before);
+    let task = Task::of(before.key(), Some("browse")).unwrap();
+    let claims = Claims::in_store(Tasks::at(client.output_dir().unwrap()), task);
+    claims
+        .claim_all(
+            &[
+                Owned::Window {
+                    app: "Google Chrome".into(),
+                    pid: 812,
+                    start: [123, 456],
+                    number: 42,
+                },
+                Owned::Install {
+                    id: atlas_core::files::Token::new(),
+                    app: "Probe".into(),
+                },
+            ],
+            State::Made,
+        )
+        .unwrap();
+    let said = leftovers(&client, &after).unwrap();
+    assert!(
+        said.contains("1 installed app and 1 browser window"),
+        "{said}"
+    );
+    assert!(said.contains(before.key().as_str()));
+}

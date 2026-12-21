@@ -113,6 +113,7 @@ fn an_install_a_browser_window_or_an_unfinished_cleanup_is_a_leftover() {
     assert_eq!(one["cleanup"], "incomplete");
     assert_eq!(one["tasks"][0]["leftovers"]["installs"], 1);
     assert_eq!(one["tasks"][0]["leftovers"]["windows"], 1);
+    assert_eq!(one["windows"], 1);
     assert!(!one.to_string().contains("Applications"), "never a path");
 
     let everyone = list(&client, None, Scope::Everyone, 10).unwrap();
@@ -437,6 +438,29 @@ fn a_previous_session_with_leftovers_is_mentioned_and_one_without_is_not() {
     act(&client, &third, "click", json!({"ok": true}));
     let reply = list(&client, Some(&third), Scope::Own, 10).unwrap();
     assert!(reply.get("previous").is_none(), "the second left nothing");
+    use crate::task::{Claims, Owned, State, Task, store::Store as Tasks};
+    let task = Task::of(second.key(), None).unwrap();
+    Claims::in_store(Tasks::at(client.output_dir().unwrap()), task)
+        .claim_all(
+            &[
+                Owned::Window {
+                    app: "Google Chrome".into(),
+                    pid: 812,
+                    start: [123, 456],
+                    number: 4821,
+                },
+                Owned::Install {
+                    app: "Probe".into(),
+                    id: Token::new(),
+                },
+            ],
+            State::Made,
+        )
+        .unwrap();
+    let reply = list(&client, Some(&third), Scope::Own, 10).unwrap();
+    assert_eq!(reply["previous"]["key"], second.key().as_str());
+    assert_eq!(reply["previous"]["windows"], 1);
+    assert_eq!(reply["previous"]["installs"], 1);
 }
 
 #[test]

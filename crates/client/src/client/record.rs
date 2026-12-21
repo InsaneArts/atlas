@@ -450,6 +450,7 @@ impl Client {
         let ok = worked(reply);
         let mut row = Row {
             operation: Op::of(request),
+            window: request["expect"]["window"].as_i64(),
             ok: (!start).then_some(ok),
             elapsed_ms: Some(elapsed.as_secs_f64() * 1000.0),
             action_count: request["actions"]

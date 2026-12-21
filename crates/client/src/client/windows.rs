@@ -10,7 +10,6 @@ use atlas_core::{
 use serde_json::{Value, json};
 use std::time::Duration;
 
-/// Bound an ordinary window observation, including both sides of a remembered look.
 /// What the window list said of a look.
 #[derive(Debug)]
 pub(crate) enum Seen {
@@ -22,6 +21,7 @@ pub(crate) enum Seen {
     Unread,
 }
 
+/// Bound an ordinary window observation, including both sides of a remembered look.
 pub(crate) const WINDOW_LOOKUP: Duration = Duration::from_secs(5);
 
 fn window_list(reply: Value) -> Result<Shown> {
@@ -75,9 +75,24 @@ impl Client {
              atlas restart, then try again",
         )?;
         let request = json!({"op": "windows", "offScreen": true, "session": verified.pin()?});
-        self.window_read(request, limit)
+        let shown = self
+            .window_read(request, limit)
             .await
-            .map_err(Error::certain)
+            .map_err(Error::certain)?;
+        let mut numbers = std::collections::BTreeSet::new();
+        if shown.windows.iter().any(|window| {
+            window.layer != 0
+                || window.number <= 0
+                || u32::try_from(window.number).is_err()
+                || window.pid <= 0
+                || i32::try_from(window.pid).is_err()
+                || !numbers.insert(window.number)
+        }) {
+            return Err(
+                Error::new(Code::Windows, "The ordinary window list is ambiguous").certain(),
+            );
+        }
+        Ok(shown)
     }
 
     /// The window list the daemon gives for `request`, within `limit`.
@@ -111,11 +126,7 @@ impl Client {
         if self.host_session.is_none() && !need {
             return Ok((look.await?, Seen::Unread));
         }
-        let before = self.windows_in(Some(verified), true, WINDOW_LOOKUP).await?;
-        let result = look.await?;
-        let after = self
-            .windows_in(Some(verified), false, WINDOW_LOOKUP)
-            .await?;
+        let (before, result, after) = self.bracket_look(verified, true, look).await?;
         let unchanged = same_routing(&before.windows, &after.windows);
         self.remember_look(verified, unchanged.then_some(&before))?;
         let seen = if unchanged {
@@ -124,6 +135,22 @@ impl Client {
             Seen::Moved
         };
         Ok((result, seen))
+    }
+
+    /// Return both snapshots for checking a look. An internal look never
+    /// replaces the hit regions for the caller's next pointer action.
+    pub(crate) async fn bracket_look<T>(
+        &self,
+        verified: &Verified,
+        dock: bool,
+        look: impl std::future::Future<Output = Result<T>>,
+    ) -> Result<(Shown, T, Shown)> {
+        let before = self.windows_in(Some(verified), dock, WINDOW_LOOKUP).await?;
+        let result = look.await?;
+        let after = self
+            .windows_in(Some(verified), false, WINDOW_LOOKUP)
+            .await?;
+        Ok((before, result, after))
     }
 
     /// Remember what this host session last saw: `snapshot`, or that the

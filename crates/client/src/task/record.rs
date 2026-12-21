@@ -406,7 +406,7 @@ pub(crate) struct Claim {
 }
 
 impl Claim {
-    fn new(owned: &Owned, state: State, at: u64) -> Self {
+    pub(super) fn new(owned: &Owned, state: State, at: u64) -> Self {
         let claim = |kind| Self {
             kind,
             id: None,
@@ -452,7 +452,7 @@ impl Claim {
     }
 
     /// The thing claimed, when the claim names it as its kind should.
-    fn owned(&self) -> Option<Owned> {
+    pub(super) fn owned(&self) -> Option<Owned> {
         // A window's fields come all together or not at all.
         let window = match (self.pid, self.start, self.window) {
             (None, None, None) => None,
@@ -464,12 +464,22 @@ impl Claim {
             (Kind::Plan, Some(id), None, None) => Some(Owned::Plan { id }),
             (Kind::Install, Some(id), Some(app), None) => Some(Owned::Install { id, app }),
             (Kind::Launch, None, Some(app), None) => Some(Owned::Launch { app }),
-            (Kind::Window, None, Some(app), Some((pid, start, number))) => Some(Owned::Window {
-                app,
-                pid,
-                start,
-                number,
-            }),
+            (Kind::Window, None, Some(app), Some((pid, start, number)))
+                if !app.is_empty()
+                    && i32::try_from(pid).is_ok()
+                    && pid > 0
+                    && u32::try_from(number).is_ok()
+                    && number > 0
+                    && start[0] > 0
+                    && start[1] < 1_000_000 =>
+            {
+                Some(Owned::Window {
+                    app,
+                    pid,
+                    start,
+                    number,
+                })
+            }
             (Kind::Copy | Kind::Plan | Kind::Install | Kind::Launch | Kind::Window, ..) => None,
         }
     }

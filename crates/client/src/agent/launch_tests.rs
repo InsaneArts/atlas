@@ -163,6 +163,7 @@ fn a_running_app_is_found_by_its_name_or_by_its_bundles_path() {
     .unwrap();
     let bundle = |app: &str| running_app(&listed, app).and_then(AppRow::bundle_id);
 
+    assert_eq!(browser_id("Google Chrome.APP"), Some("com.google.Chrome"));
     assert_eq!(bundle("google chrome"), Some("com.google.Chrome"));
     assert_eq!(
         bundle("/Applications/Google Chrome.app"),
@@ -218,10 +219,16 @@ async fn an_app_opened_by_name_is_listed_for_the_task_and_nothing_else_is() {
         })
     };
 
+    let output = client.output_dir().unwrap().to_owned();
+    let other = Task::of(task.session(), Some("another")).unwrap();
+    let prior = task::Claims::in_store(Store::at(&output), other);
     for (app, targets) in [
         (None, vec!["https://example.com".to_owned()]),
         (Some("TextEdit"), Vec::new()),
     ] {
+        if app.is_some() {
+            prior.claim(&chrome_window(4821), State::Made).unwrap();
+        }
         let opened = helper
             .serve(
                 open_in(&client, app, &targets, &[], &Copies::in_folder(&copies)),
@@ -232,7 +239,7 @@ async fn an_app_opened_by_name_is_listed_for_the_task_and_nothing_else_is() {
         assert_eq!(opened["opened"], true);
     }
 
-    let output = client.output_dir().unwrap().to_owned();
+    assert!(!Store::at(&output).window_claims().unwrap()[0].shared);
     let claims: Vec<_> = Store::at(&output)
         .load(task.key())
         .unwrap()
@@ -247,6 +254,47 @@ async fn an_app_opened_by_name_is_listed_for_the_task_and_nothing_else_is() {
             State::Made
         )]
     );
+}
+
+#[tokio::test]
+async fn a_plain_url_launch_with_a_conflicting_browser_bundle_protects_the_existing_window() {
+    use crate::{
+        host_session::{Host, Key},
+        task::{State, Task, store::Store},
+        test_support::{Helper, completed},
+    };
+    use atlas_core::test_support::UID;
+    for bundle in [
+        "com.google.Chrome.framework.AlertNotificationService",
+        "com.google.chrome",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut client, helper) = Helper::client(dir.path(), UID);
+        let session = Key::of(Host::Codex, "opening");
+        client.task = Some(Task::of(&session, Some("second")).unwrap());
+        let store = Store::at(client.output_dir().unwrap());
+        task::Claims::in_store(store, Task::of(&session, Some("first")).unwrap())
+            .claim(&chrome_window(4821), State::Made)
+            .unwrap();
+        let copies = dir.path().join("copies");
+        std::fs::create_dir(&copies).unwrap();
+        let mut launched = false;
+        let result=helper.serve(open_in(&client,Some("Google Chrome"),&["https://example.com".to_owned()],&[],&Copies::in_folder(&copies)),|request| {
+            if request["op"]=="apps" {return Some(json!({"ok":true,"apps":[{"pid":812,"name":"Google Chrome","bundleId":bundle}]}));}
+            if request["argv"][0]=="/usr/bin/open" {
+                assert_eq!(request["argv"],json!(["/usr/bin/open","-a","Google Chrome","--","https://example.com"]));
+                launched=true;
+            }
+            Some(completed(""))
+        }).await.unwrap();
+        assert!(launched && result["opened"] == true);
+        assert!(
+            Store::at(client.output_dir().unwrap())
+                .window_claims()
+                .unwrap()[0]
+                .shared
+        );
+    }
 }
 
 /// A window of `pid` numbered `number` at `layer`, owned by `owner`.
@@ -267,12 +315,24 @@ struct Page {
     open: Option<Vec<Value>>,
     /// The windows on screen once the app launched.
     shown: Vec<Value>,
+    hidden: Vec<Value>,
+    first_ordinary: Option<Vec<Value>>,
+    forwarders: Vec<(Value, Option<Start>)>,
+    peer_delay: usize,
+    before_start: Option<Start>,
+    /// A change between first sight and settling.
+    settled: Option<Vec<Value>>,
+    /// The process start reported by the application list.
+    start: Start,
+    /// How many reads after launch precede the app appearing.
+    lag: usize,
     /// Whether the helper lists windows off screen too.
     off_screen: bool,
     /// Whether the open is a task's, whose claims are written.
     task: bool,
     /// What the task claimed before the open.
     claimed: Vec<task::Owned>,
+    jobs: Value,
 }
 
 impl Page {
@@ -285,9 +345,18 @@ impl Page {
             running: true,
             open: Some(open),
             shown,
+            hidden: Vec::new(),
+            first_ordinary: None,
+            forwarders: Vec::new(),
+            peer_delay: 0,
+            before_start: None,
+            settled: None,
+            start: [123, 456],
+            lag: 0,
             off_screen: true,
             task: true,
             claimed: Vec::new(),
+            jobs: json!([]),
         }
     }
 }
@@ -326,7 +395,7 @@ async fn open_page(page: Page) -> Opened {
         .unwrap();
     let copies = directory.path().join("copies");
     std::fs::create_dir(&copies).unwrap();
-    let (mut argv, mut reads) = (Vec::new(), 0);
+    let (mut argv, mut reads, mut lag) = (Vec::new(), 0_usize, page.lag);
 
     let reply = helper
         .serve(
@@ -338,23 +407,68 @@ async fn open_page(page: Page) -> Opened {
                 &Copies::in_folder(&copies),
             ),
             |request| {
+                if request["op"] == "job" {
+                    assert_eq!(request["action"], "show");
+                    return Some(json!({"ok":true, "op":"job", "action":"show", "jobs":page.jobs}));
+                }
                 if request["op"] == "apps" {
-                    let apps = if page.running || !argv.is_empty() {
+                    let mut apps = if !argv.is_empty() && lag > 0 {
+                        lag -= 1;
+                        json!([])
+                    } else if page.running || !argv.is_empty() {
                         json!([{"pid": 812, "name": page.app, "bundleId": page.bundle}])
                     } else {
                         json!([])
                     };
-                    return Some(json!({"ok": true, "apps": apps}));
+                    let mut starts = json!({});
+                    if !argv.is_empty()
+                        && let Some(i) = (reads / 2).checked_sub(page.peer_delay)
+                        && let Some((peer, peer_start)) = page.forwarders.get(i)
+                    {
+                        apps[0]["executable"] =
+                            json!("/Applications/Chrome.app/Contents/MacOS/Chrome");
+                        apps.as_array_mut().unwrap().push(peer.clone());
+                        if let Some(value) = peer_start {
+                            starts[peer["pid"].to_string()] = json!(value);
+                        }
+                    }
+                    let start = if argv.is_empty() {
+                        page.before_start.unwrap_or(page.start)
+                    } else {
+                        page.start
+                    };
+                    starts["812"] = json!(start);
+                    return Some(json!({"ok": true, "apps": apps, "starts": starts}));
                 }
                 if request["op"] == "windows" {
                     reads += 1;
-                    let windows = match (&page.open, request["offScreen"] == true) {
-                        (_, false) => &page.shown,
-                        (Some(open), true) => open,
-                        (None, true) => return Some(json!({"ok": false, "error": "no"})),
+                    let mut windows = if argv.is_empty() {
+                        assert_eq!(request["offScreen"], true);
+                        let Some(open) = &page.open else {
+                            return Some(json!({"ok":false, "error":"no"}));
+                        };
+                        open.clone()
+                    } else if reads > 3 {
+                        page.settled.as_ref().unwrap_or(&page.shown).clone()
+                    } else {
+                        page.shown.clone()
                     };
-                    return Some(json!({"ok": true, "starts": {"812": [123, 456]},
-                        "windows": windows}));
+                    if request["offScreen"] == true {
+                        // The off-screen operation lists only ordinary windows.
+                        windows.retain(|window| window["layer"] == 0);
+                        if !argv.is_empty() {
+                            if reads == 2
+                                && let Some(first) = &page.first_ordinary
+                            {
+                                windows.clone_from(first);
+                            }
+                            windows.extend(page.hidden.clone());
+                        }
+                    }
+                    return Some(
+                        json!({"ok": true, "starts": {"812": [123, 456], "999": [12, 3]},
+                        "windows": windows}),
+                    );
                 }
                 if request["argv"][0] == "/usr/bin/open" {
                     argv = serde_json::from_value(request["argv"].clone()).unwrap();
@@ -441,6 +555,7 @@ async fn a_chromium_browsers_one_new_window_is_claimed_for_the_task_and_said() {
 
     let opened = open_page(Page {
         running: false,
+        lag: 1,
         ..Page::new(
             "google chrome",
             "com.google.Chrome",
@@ -503,6 +618,228 @@ async fn an_open_claims_no_window_unless_exactly_one_new_one_shows() {
         assert_eq!(opened.reply["opened"], true, "{case}");
         assert!(opened.reply.get("window").is_none(), "{case}");
         assert!(no_window(&opened.claims), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn only_hidden_untitled_backing_surfaces_can_accompany_a_new_browser_window() {
+    let chrome = |number| shown_window("Google Chrome", 812, number, 0);
+    let mut bar = shown_window("Window Server", 999, 40, 24);
+    bar["bounds"] = json!({"x":0,"y":0,"width":1512,"height":30});
+    let mut strip = chrome(45);
+    strip["bounds"] = bar["bounds"].clone();
+    strip["title"] = json!("");
+    let mut point = chrome(46);
+    point["bounds"] = json!({"x":0,"y":0,"width":1,"height":1});
+    point["title"] = json!("");
+    let mut page = Page::new(
+        "Google Chrome",
+        "com.google.Chrome",
+        vec![],
+        vec![bar, chrome(44)],
+    );
+    page.running = false;
+    page.hidden = vec![strip, point];
+    assert_eq!(open_page(page.clone()).await.reply["window"], 44);
+    for surface in &page.hidden {
+        let mut alone = page.clone();
+        alone.shown[1] = surface.clone();
+        alone.hidden.clear();
+        assert!(no_window(&open_page(alone).await.claims));
+    }
+    for case in [
+        "no bar",
+        "visible",
+        "titled",
+        "unknown",
+        "other size",
+        "offset",
+    ] {
+        let mut changed = page.clone();
+        match case {
+            "no bar" => {
+                changed.shown.remove(0);
+            }
+            "visible" => changed.shown.push(changed.hidden.remove(1)),
+            "titled" => changed.hidden[0]["title"] = json!("Browser"),
+            "unknown" => changed.hidden[1]["title"] = Value::Null,
+            "other size" => changed.hidden[0]["bounds"]["height"] = json!(31),
+            _ => changed.hidden[1]["bounds"]["x"] = json!(2),
+        }
+        assert!(no_window(&open_page(changed).await.claims), "{case}");
+    }
+}
+
+#[tokio::test]
+async fn startup_waits_for_nonzero_frames_and_the_argument_forwarder_to_leave() {
+    let chrome = |number| shown_window("Google Chrome", 812, number, 0);
+    let mut page = Page::new("Google Chrome", "com.google.Chrome", vec![], vec![]);
+    page.running = false;
+    let mut backing = chrome(3);
+    backing["title"] = json!("");
+    backing["bounds"] = json!({"x":0,"y":0,"width":0,"height":0});
+    let mut browser = chrome(2);
+    browser["bounds"] = backing["bounds"].clone();
+    browser["title"] = json!("New Tab");
+    page.first_ordinary = Some(vec![backing, browser]);
+    page.settled = Some(vec![chrome(2)]);
+    assert_eq!(open_page(page).await.reply["window"], 2);
+
+    let mut page = Page::new(
+        "Google Chrome",
+        "com.google.Chrome",
+        vec![],
+        vec![chrome(2)],
+    );
+    page.forwarders.push((
+        json!({"name":"Google Chrome","bundleId":"com.google.Chrome","pid":999,"executable":"/Applications/Chrome.app/Contents/MacOS/Chrome"}),None
+    ));
+    assert_eq!(open_page(page.clone()).await.reply["window"], 2);
+    let mut rival = page.clone();
+    rival.forwarders[0].0["executable"] = json!("/Other/Chrome");
+    assert!(no_window(&open_page(rival).await.claims));
+    let mut second = page.clone();
+    second.forwarders.push(second.forwarders[0].clone());
+    second.forwarders[1].0["pid"] = json!(998);
+    assert!(no_window(&open_page(second).await.claims));
+    let mut reused = page.clone();
+    reused.forwarders.push(reused.forwarders[0].clone());
+    reused.forwarders[0].1 = Some([321, 11]);
+    reused.forwarders[1].1 = Some([321, 12]);
+    assert!(no_window(&open_page(reused).await.claims));
+    let mut late = page.clone();
+    late.settled = Some(vec![chrome(2), shown_window("", 999, 3, 0)]);
+    assert!(no_window(&open_page(late).await.claims));
+    let mut unknown = page.clone();
+    unknown.forwarders.clear();
+    unknown
+        .hidden
+        .push(shown_window("Google Chrome", 999, 3, 0));
+    assert!(no_window(&open_page(unknown).await.claims));
+    page.hidden.push(shown_window("Google Chrome", 999, 3, 0));
+    assert!(no_window(&open_page(page).await.claims));
+}
+
+#[tokio::test]
+async fn a_cold_browser_can_finish_starting_its_embedded_notification_service() {
+    let mut page = Page::new(
+        "Google Chrome",
+        "com.google.Chrome",
+        vec![],
+        vec![shown_window("Google Chrome", 812, 2, 0)],
+    );
+    page.running = false;
+    page.forwarders.push((json!({"pid":999,"name":"Google Chrome","bundleId":"com.google.Chrome.framework.AlertNotificationService","executable":"/Applications/Chrome.app/Contents/Frameworks/Chrome/Helpers/Alerts.app/Contents/MacOS/Alerts"}),Some([123,999])));
+    assert_eq!(open_page(page.clone()).await.reply["window"], 2);
+    let mut delayed = page.clone();
+    delayed.peer_delay = 1;
+    let opened = open_page(delayed).await;
+    assert_eq!(opened.reply["window"], 2);
+    assert!(
+        opened.reads >= 9,
+        "two clean inventory pairs must follow the peer"
+    );
+    for (key, value) in [
+        ("bundleId", "other.framework.AlertNotificationService"),
+        (
+            "executable",
+            "/Applications/Other.app/Contents/Frameworks/Alerts",
+        ),
+        (
+            "executable",
+            "/Applications/Chrome.app/Contents/Frameworks/../../../Alerts",
+        ),
+    ] {
+        let mut other = page.clone();
+        other.forwarders[0].0[key] = json!(value);
+        assert!(no_window(&open_page(other).await.claims));
+    }
+    page.hidden.push(shown_window("Google Chrome", 999, 3, 0));
+    assert!(no_window(&open_page(page).await.claims));
+}
+
+#[tokio::test]
+async fn both_window_lists_must_settle_on_the_first_candidate_seen_in_either() {
+    let chrome = |number| shown_window("Google Chrome", 812, number, 0);
+    for (full, visible, accepted) in [
+        (vec![chrome(2)], vec![], true),
+        (vec![], vec![chrome(2)], true),
+        (vec![chrome(3)], vec![], false),
+        (vec![], vec![chrome(3)], false),
+        (vec![], vec![chrome(2), chrome(3)], false),
+        (vec![chrome(2)], vec![chrome(3)], false),
+    ] {
+        let mut page = Page::new("Google Chrome", "com.google.Chrome", vec![], visible);
+        page.first_ordinary = Some(full);
+        page.settled = Some(vec![chrome(2)]);
+        let opened = open_page(page).await;
+        assert_eq!(opened.reply["window"] == 2, accepted);
+        assert_eq!(no_window(&opened.claims), !accepted);
+    }
+}
+
+#[tokio::test]
+async fn a_changed_or_unverified_browser_window_is_never_claimed() {
+    let chrome = |pid, number| shown_window("Google Chrome", pid, number, 0);
+    let page = Page::new(
+        "Google Chrome",
+        "com.google.Chrome",
+        vec![],
+        vec![chrome(812, 2)],
+    );
+    for case in [
+        Page {
+            jobs: json!([{"id":"7c2e91a04b3f", "name":"web", "task":null, "session":null, "uid":60001, "boot":"B", "pid":4312, "start":[1761650000, 123456], "pgid":4312,"state":"running","startedAt":10, "endsAt":20, "logResets":0}]),
+            ..page.clone()
+        },
+        Page {
+            jobs: Value::Null,
+            ..page.clone()
+        },
+        Page {
+            open: Some(vec![shown_window("Finder", 9, 50, 0), chrome(812, 10)]),
+            shown: vec![chrome(812, 10), chrome(812, 51)],
+            hidden: vec![chrome(812, 20)],
+            ..page.clone()
+        },
+        Page {
+            before_start: Some([110, 100]),
+            ..page.clone()
+        },
+        Page {
+            hidden: vec![chrome(812, 9)],
+            ..page.clone()
+        },
+        Page {
+            bundle: "com.brave.Browser",
+            ..page.clone()
+        },
+        Page {
+            settled: Some(vec![chrome(812, 3)]),
+            ..page.clone()
+        },
+        Page {
+            settled: Some(vec![]),
+            ..page.clone()
+        },
+        Page {
+            shown: vec![chrome(812, 2), chrome(812, 3)],
+            settled: Some(vec![chrome(812, 2)]),
+            ..page.clone()
+        },
+        Page {
+            start: [321, 654],
+            ..page.clone()
+        },
+        Page {
+            shown: vec![chrome(999, 2)],
+            ..page
+        },
+    ] {
+        let opened = open_page(case).await;
+        assert_eq!(opened.reply["opened"], true);
+        assert!(opened.reply.get("window").is_none());
+        assert!(no_window(&opened.claims));
     }
 }
 

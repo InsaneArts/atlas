@@ -126,14 +126,13 @@ with an Atlas command still running (see Limits).
 
 Always, also after a failure; `atlas activity` lists what you did.
 
-1. Save what you need (`atlas key --app A --window N cmd+s`), then
-   `atlas close --app A` for each app you opened: it quits without asking
-   to save. In Finder, or an app with windows you did not open, close only
-   yours: `atlas key --app A --window N cmd+w`.
-2. `atlas collect FILE` what you will report. `atlas cleanup` shows what
-   else this session left (with `ATLAS_TASK`, that task's alone): check it,
-   then `atlas cleanup --apply` stops its jobs, closes its browser windows,
-   rolls back its copies and moves its installs aside.
+1. Save your work. For each app you opened, quit with `atlas close --app A`
+   only if all its windows are yours. For browsers, check which window `open` claimed and leave it for cleanup.
+2. `atlas collect FILE` what you need. `atlas cleanup` shows what
+   else this session left (with `ATLAS_TASK`, that task's alone),
+   check it, then `atlas cleanup --apply` stops its jobs, closes verified
+   browser windows still yours, rolls back copies and moves installs aside.
+   Retry hidden windows once visible.
 3. Delete files you made: `atlas run -- /bin/rm FILE...`, on its own.
 
 Never close or discard what you did not open: another agent's apps,

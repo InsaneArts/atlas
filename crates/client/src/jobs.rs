@@ -86,6 +86,7 @@ pub async fn start(
     }
     let ownership = client.controller.acquire_beside_commands()?;
     let verified = client.verify_offering(JOBS, OLDER).await?;
+    crate::task::WindowUse::Open(None).protect(client).await?;
     let started = started(client, verified.pin()?, argv, lifetime, name).await;
     drop(ownership);
     started
