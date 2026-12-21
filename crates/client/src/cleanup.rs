@@ -28,12 +28,12 @@ use crate::{
 };
 use atlas_core::{error::Result, files::Token, protocol::Shown, time::now_ms};
 use plan::{Bundle, Step, merge_with};
-use receipt::{Entry, Receipt, Receipts, StepState};
+use receipt::{Entry, Reason, Receipt, Receipts, StepState};
 use reply::{described, said_state};
 use run::{Hands, Where};
 use scope::{Adopter, Loaded, Scope, may_adopt};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{collections::BTreeMap, path::Path};
 use targets::{install_in, targets};
 
 /// Whether a cleanup only says what it would do or does it.
@@ -117,12 +117,12 @@ async fn preview(
     }
 
     let protected = windows::protected(output, scope, &steps).await?;
-    let observed = observe(hands, &steps).await?;
+    let observed = observe(hands, &steps, scope, &protected).await?;
     let (shown, untraced): (Vec<Value>, Vec<Vec<String>>) = steps
         .iter()
         .map(|entry| {
-            let (mut value, untraced) = observed.step(hands, scope, entry);
-            if let Some(reason) = protected.get(&entry.n) {
+            let (mut value, untraced) = observed.step(hands, entry);
+            if let Some(reason) = protected.kept.get(&entry.n) {
                 value["keep"] = json!(reason);
             }
             (value, untraced)
@@ -145,6 +145,8 @@ async fn preview(
 /// The helper and local observations for one preview, taken before describing it.
 struct Preview {
     apps: Option<AppList>,
+    quits: BTreeMap<u32, targets::Targets>,
+    deferred: BTreeMap<u32, Reason>,
     plans: Vec<(Token, PlanState)>,
     installs: Vec<crate::environment::InstallState>,
     jobs: Vec<(atlas_core::protocol::JobId, Value)>,
@@ -153,12 +155,18 @@ struct Preview {
     windows: Vec<(u32, Where)>,
 }
 
-async fn observe(hands: &impl Hands, steps: &[Entry]) -> Result<Preview> {
+async fn observe(
+    hands: &impl Hands,
+    steps: &[Entry],
+    scope: &Scope,
+    protected: &windows::Protection,
+) -> Result<Preview> {
     let to_run: Vec<&Entry> = steps
         .iter()
         .filter(|entry| !entry.state.finished())
         .collect();
-    let mut looks_at_apps = false;
+    let recheck = plan::recheck(steps);
+    let mut looks_at_apps = !recheck.is_empty();
     let mut plans = Vec::new();
     let mut bundles = Vec::new();
     for entry in &to_run {
@@ -183,11 +191,32 @@ async fn observe(hands: &impl Hands, steps: &[Entry]) -> Result<Preview> {
     };
     let states = hands.plan_states(&plans).await?;
     let installs = run::installs_answer(hands, &bundles).await?;
+    let empty = AppList::empty();
+    let quitting = |bundles: &[Bundle]| {
+        targets(
+            hands,
+            &scope.session,
+            bundles,
+            &installs,
+            apps.as_ref().unwrap_or(&empty),
+            protected,
+        )
+    };
+    let reopened = !recheck.is_empty() && quitting(&recheck).browser;
+    let mut quits = BTreeMap::new();
+    let mut deferred = BTreeMap::new();
     let (mut jobs, mut windows) = (Vec::new(), Vec::new());
     for entry in &to_run {
+        // Steps are in execution order. A step dependent on a deferred
+        // rollback or job stays pending even after a successful earlier quit.
+        if entry.after.iter().any(|n| deferred.contains_key(n)) {
+            deferred.insert(entry.n, Reason::NeedsStep);
+        } else if reopened && !entry.after.is_empty() {
+            deferred.insert(entry.n, Reason::BrowserInUse);
+        }
         match &entry.step {
-            Step::StopJob { job, .. } => {
-                let state = match hands.job(job).await {
+            Step::StopJob { job, task, .. } => {
+                let state = match hands.job(task, job).await {
                     Ok(Shown::Later(row)) => row["state"].clone(),
                     Ok(shown) => shown
                         .state()
@@ -206,8 +235,14 @@ async fn observe(hands: &impl Hands, steps: &[Entry]) -> Result<Preview> {
                     windows.push((entry.n, found));
                 }
             }
+            Step::Quit { bundles } => {
+                let found = quitting(bundles);
+                if found.browser {
+                    deferred.insert(entry.n, Reason::BrowserInUse);
+                }
+                quits.insert(entry.n, found);
+            }
             Step::CheckOutputs { .. }
-            | Step::Quit { .. }
             | Step::FindJobs
             | Step::UndoPlan { .. }
             | Step::RemoveInstall { .. }
@@ -217,6 +252,8 @@ async fn observe(hands: &impl Hands, steps: &[Entry]) -> Result<Preview> {
 
     Ok(Preview {
         apps,
+        quits,
+        deferred,
         plans: plans.into_iter().zip(states).collect(),
         installs,
         jobs,
@@ -228,7 +265,7 @@ impl Preview {
     /// `entry` as the preview shows it, with what is observed of it now
     /// when it has yet to finish, and the apps its quit found running from
     /// a copy macOS moved them to that cannot be traced to it.
-    fn step(&self, hands: &impl Hands, scope: &Scope, entry: &Entry) -> (Value, Vec<String>) {
+    fn step(&self, hands: &impl Hands, entry: &Entry) -> (Value, Vec<String>) {
         let copies = hands.copies();
         let mut value = described(copies, entry, entry.step.copied_app(copies));
         if entry.state != StepState::Pending {
@@ -237,22 +274,23 @@ impl Preview {
         if entry.state.finished() {
             return (value, Vec::new());
         }
+        if let Some(reason) = self.deferred.get(&entry.n) {
+            value["keep"] = json!(reason);
+        }
         match &entry.step {
-            Step::Quit { bundles } => {
-                let empty = AppList::empty();
-                let found = targets(
-                    hands,
-                    &scope.session,
-                    bundles,
-                    &self.installs,
-                    self.apps.as_ref().unwrap_or(&empty),
-                );
-                value["apps"] = found
-                    .processes
-                    .iter()
-                    .map(|process| json!({"app": process.name, "pid": process.pid}))
-                    .collect();
-                return (value, found.untraced);
+            Step::Quit { .. } => {
+                // observe filled this map for every unfinished quit in these same steps.
+                let found = &self.quits[&entry.n];
+                if found.browser {
+                    value["apps"] = json!([]);
+                } else {
+                    value["apps"] = found
+                        .processes
+                        .iter()
+                        .map(|process| json!({"app": process.name, "pid": process.pid}))
+                        .collect();
+                }
+                return (value, found.untraced.clone());
             }
             Step::RemoveInstall { install, .. } => {
                 if let Some(found) = install_in(&self.installs, install) {
@@ -387,7 +425,13 @@ async fn apply(
     note(&tasks, &covered, &receipt, adoption.as_ref())?;
 
     let own_scope = (scope.session.clone(), scope.task.clone());
-    let protected = windows::protected(output, scope, &receipt.steps).await?;
+    // Recovery may only stop jobs and check collected outputs. An unreadable
+    // browser claim cannot prevent containment. Unknown is fixed at admission.
+    let protected = if hands.unknown() {
+        windows::Protection::default()
+    } else {
+        windows::protected(output, scope, &receipt.steps).await?
+    };
     run::run(
         hands,
         &mut receipt,
@@ -450,13 +494,15 @@ async fn others(hands: &impl Hands, scope: &Scope, loaded: &Loaded) -> plan::Oth
     let mut others = loaded.others();
     match hands.jobs_of(&scope.session, scope.task.as_ref()).await {
         Ok(listed) => {
-            for job in listed {
+            others.unlisted = listed.incomplete.is_some();
+            for job in listed.jobs {
+                others.running.insert(job.id.clone());
                 if !others.jobs.iter().any(|known| known.id == job.id) {
                     others.jobs.push(job);
                 }
             }
         }
-        Err(error) => others.unlisted = Some(error.error),
+        Err(_) => others.unlisted = true,
     }
     others
 }

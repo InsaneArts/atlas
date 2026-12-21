@@ -844,3 +844,202 @@ async fn a_shared_window_already_closed_is_gone_without_pressing_anything() {
     assert_eq!(window_state(&place, &task), State::Gone);
     assert!(!fake.logged().iter().any(|line| line.starts_with("close")));
 }
+
+#[tokio::test]
+async fn a_browser_install_is_not_quit_from_under_another_tasks_window() {
+    let key = session("browser-install");
+    let owner = default_task(&key);
+    let peer = Task::of(&key, Some("peer")).unwrap();
+    let scope = Scope {
+        task: Some(owner.key().clone()),
+        ..own(&key)
+    };
+    let place = Place::new();
+    opened(&place, &peer);
+    let install = Token::new();
+    place.claim(
+        &owner,
+        Owned::Install {
+            id: install.clone(),
+            app: "Probe".into(),
+        },
+    );
+    let plan = plan_claimed(&place, &owner);
+    let fake = Fake::at(&place.root);
+    let executable = "/Users/helper/Applications/Probe.app/Contents/MacOS/Runner";
+    let helper = "/Users/helper/Applications/Probe.app/Contents/Helpers/Child";
+    let mut current = installed(&install, &[(812, executable), (813, helper)]);
+    current["bundleId"] = json!("com.google.Chrome");
+    fake.installed.borrow_mut().insert(install.clone(), current);
+    fake.running(812, "Probe", executable);
+    fake.windows.borrow_mut().push((812, 4821));
+    let seen = preview(&fake, &place.output, &scope, &place.loaded(&scope))
+        .await
+        .unwrap();
+    assert_eq!(kinds(&seen), ["quit", "undo-plan", "remove-install"]);
+    assert_eq!(seen["steps"][0]["apps"], json!([]));
+    assert_eq!(seen["steps"][0]["keep"], "browser-in-use");
+    for step in [1, 2] {
+        assert_eq!(seen["steps"][step]["keep"], "needs-step");
+    }
+    let first = place.apply(&fake, &scope).await;
+    assert_eq!(states(&first), ["failed", "failed", "failed"]);
+    assert_eq!(first["steps"][0]["reason"], "browser-in-use");
+    assert_eq!(first["steps"][0]["retry"], true);
+    for step in [1, 2] {
+        assert_eq!(first["steps"][step]["reason"], "needs-step");
+    }
+    assert_eq!(fake.logged(), ["plan-states"]);
+    assert_eq!(window_state(&place, &peer), State::Made);
+    fake.apps.borrow_mut().clear();
+    fake.windows.borrow_mut().clear();
+    fake.installed
+        .borrow_mut()
+        .insert(install.clone(), installed(&install, &[]));
+    let next = place.apply(&fake, &scope).await;
+    assert_eq!(next["receipt"], first["receipt"]);
+    assert_eq!(next["state"], "complete");
+    assert_eq!(
+        fake.logged(),
+        [
+            "plan-states".to_owned(),
+            format!("undo {plan}"),
+            format!("remove {install}")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_copied_browser_can_have_restored_windows_without_any_claim() {
+    let key = session("restored");
+    let scope = own(&key);
+    let place = Place::new();
+    let copy = place.copy(Some(&key));
+    place.claim(&default_task(&key), Owned::Copy { id: copy.clone() });
+    let fake = Fake::at(&place.root);
+    let path = place.folder(&copy).join("App.app/Contents/MacOS/Runner");
+    fake.running(512, "Google Chrome", &path.to_string_lossy());
+    let first = place.apply(&fake, &scope).await;
+    assert_eq!(first["steps"][0]["reason"], "browser-in-use");
+    assert_eq!(first["steps"][1]["reason"], "needs-step");
+    assert!(place.folder(&copy).exists());
+    assert!(fake.logged().is_empty());
+    fake.apps.borrow_mut().clear();
+    let next = place.apply(&fake, &scope).await;
+    assert_eq!(next["state"], "complete");
+    assert!(!place.folder(&copy).exists());
+}
+
+#[tokio::test]
+async fn an_interrupted_cleanup_checks_again_for_a_browser_after_the_quit_finished() {
+    let key = session("browser-reopened");
+    let task = default_task(&key);
+    let scope = own(&key);
+    let place = Place::new();
+    let install = Token::new();
+    place.claim(
+        &task,
+        Owned::Install {
+            id: install.clone(),
+            app: "Probe".into(),
+        },
+    );
+    let plan = plan_claimed(&place, &task);
+    let mut receipt = Receipt::new(key.clone(), None, Actor::Agent);
+    plan::merge(&mut receipt.steps, &place.loaded(&scope).undoable());
+    assert!(matches!(receipt.steps[0].step, Step::Quit { .. }));
+    receipt.steps[0].set(StepState::Done, None);
+    Receipts::at(&place.output).save(&mut receipt).unwrap();
+
+    let fake = Fake::at(&place.root);
+    // Only the helper's install inventory sees this process.
+    let mut active = installed(
+        &install,
+        &[(
+            813,
+            "/Users/helper/Applications/Probe.app/Contents/Helpers/Runner",
+        )],
+    );
+    active["bundleId"] = json!("com.google.Chrome");
+    fake.installed.borrow_mut().insert(install.clone(), active);
+    let seen = preview(&fake, &place.output, &scope, &place.loaded(&scope))
+        .await
+        .unwrap();
+    assert_eq!(seen["steps"][0]["state"], "done");
+    assert_eq!(seen["steps"][1]["keep"], "browser-in-use");
+    assert_eq!(seen["steps"][2]["keep"], "needs-step");
+    let blocked = place.apply(&fake, &scope).await;
+    assert_eq!(states(&blocked), ["done", "failed", "failed"]);
+    assert_eq!(blocked["steps"][1]["reason"], "browser-in-use");
+    assert_eq!(blocked["steps"][2]["reason"], "needs-step");
+    assert_eq!(fake.logged(), ["plan-states"]);
+    fake.installed
+        .borrow_mut()
+        .insert(install.clone(), installed(&install, &[]));
+    let next = place.apply(&fake, &scope).await;
+    assert_eq!(next["receipt"], json!(receipt.id));
+    assert_eq!(next["state"], "complete");
+    assert_eq!(
+        fake.logged(),
+        [
+            "plan-states".to_owned(),
+            format!("undo {plan}"),
+            format!("remove {install}")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_window_claim_protects_a_running_copy_even_if_its_browser_identity_is_now_missing() {
+    let key = session("ambiguous-browser");
+    let place = Place::new();
+    let copy = place.copy(Some(&key));
+    place.claim(&default_task(&key), Owned::Copy { id: copy.clone() });
+    opened(&place, &default_task(&session("peer")));
+    let fake = Fake::at(&place.root);
+    let path = place.folder(&copy).join("App.app/Contents/MacOS/Runner");
+    fake.running(812, "Runner", &path.to_string_lossy());
+    let result = place.apply(&fake, &own(&key)).await;
+    assert_eq!(result["steps"][0]["reason"], "browser-in-use");
+    assert!(fake.logged().is_empty());
+    assert!(place.folder(&copy).exists());
+}
+
+#[tokio::test]
+async fn a_recycled_pid_does_not_protect_an_unrelated_app_but_a_new_browser_is_still_protected() {
+    let key = session("browser-reuse");
+    let place = Place::new();
+    let scope = own(&key);
+    let copy = place.copy(Some(&key));
+    place.claim(&default_task(&key), Owned::Copy { id: copy.clone() });
+    opened(&place, &default_task(&session("peer")));
+    let fake = Fake::at(&place.root);
+    let path = place
+        .folder(&copy)
+        .join("Google Chrome.app/Contents/MacOS/Runner");
+    let mut steps = Vec::new();
+    plan::merge(&mut steps, &place.loaded(&scope).undoable());
+    let protection = crate::cleanup::windows::protected(&place.output, &scope, &steps)
+        .await
+        .unwrap();
+    let browsers = |bundle: &str, start: Start| {
+        let apps = AppList::decode(json!({
+            "ok":true, "apps":[{"pid":812, "executable":path,
+                "name":"Google Chrome", "bundleId":bundle}], "starts":{"812":start}
+        }))
+        .unwrap();
+        targets(
+            &fake,
+            &key,
+            &[Bundle::Copy(copy.clone())],
+            &[],
+            &apps,
+            &protection,
+        )
+        .browser
+    };
+    assert!(browsers("dev.example.NonBrowser", START));
+    assert!(browsers("dev.example.NonBrowser", [0, 0]));
+    assert!(!browsers("dev.example.NonBrowser", [124, 100]));
+    assert!(browsers("com.google.Chrome", [124, 100]));
+}

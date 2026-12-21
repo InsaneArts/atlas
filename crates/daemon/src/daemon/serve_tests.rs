@@ -1632,7 +1632,7 @@ async fn recovered_job_history_reports_a_complete_idle_census() {
         let id = format!("{number:012x}");
         let record = json!({
             "version": 1, "id": id, "name": "history", "task": null, "session": null,
-            "uid": nix::unistd::getuid().as_raw(), "boot": "fixture-boot", "pid": 4312,
+            "uid": nix::unistd::getuid().as_raw(), "boot": "6A1E0000-0000-0000-0000-000000000000", "pid": 4312,
             "start": [1761650000_u64, 123456], "pgid": 4312, "state": "ended",
             "startedAt": now, "endsAt": now, "adopted": number == 0, "seen": [],
             "stopping": null, "ended": {"how": "exited", "at": now,

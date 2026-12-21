@@ -32,7 +32,7 @@ pub(super) fn cleanup(value: &Value) -> Rendered {
         .collect();
     if !left.is_empty() {
         lines.push(style::dim(format!(
-            "Opened by name, so not quit: {}. Close them with atlas close --app NAME.",
+            "Apps Atlas did not quit: {}.",
             left.join(", ")
         )));
     }
@@ -66,6 +66,15 @@ pub(super) fn install_app(value: &Value) -> String {
 /// One step: its number, what it does and to what, and how far it got.
 fn step(step: &Value, preview: bool) -> String {
     let n = step["n"].as_u64().unwrap_or(0);
+    if preview {
+        match step["keep"].as_str() {
+            Some("browser-in-use") => {
+                return format!("  {n}. Wait for the browser to quit · its windows may be in use");
+            }
+            Some("needs-step") => return format!("  {n}. Wait for the earlier step to finish"),
+            _ => {}
+        }
+    }
     let what = match step["do"].as_str() {
         Some("quit") => {
             let apps: Vec<String> = items(&step["apps"])
@@ -121,6 +130,7 @@ fn step(step: &Value, preview: bool) -> String {
             text::printable(step["app"].as_str().unwrap_or("the app"))
         ),
         Some("check-outputs") => "Check the copies of collected files are still kept".to_owned(),
+        Some("find-jobs") => "Check for background jobs".to_owned(),
         Some("stop-job") => format!(
             "Stop background job {} ({})",
             step["id"].as_str().unwrap_or("?"),
@@ -153,6 +163,9 @@ fn step(step: &Value, preview: bool) -> String {
             atlas_client::environment::HELD_DAYS
         ),
         (Some("kept"), Some(reason)) => format!(" · kept: {reason}"),
+        (Some("failed"), _) if step["do"] == "find-jobs" && step["reason"] == "daemon" => {
+            " · Atlas couldn't verify every background job. Check the helper's Atlas version and try again.".to_owned()
+        }
         (Some("failed"), Some(reason)) if step["retry"] == true => {
             format!(" · couldn't: {reason}; try again")
         }
@@ -173,7 +186,7 @@ fn step(step: &Value, preview: bool) -> String {
             style::dim(format!("not kept here, so kept in the helper: {source}"))
         ));
     }
-    if let Some(left) = super::remaining_processes(&step["left"]) {
+    if let Some(left) = super::process_history(&step["left"]) {
         line.push_str(&format!("\n     {}", style::dim(left)));
     }
     line
@@ -194,6 +207,7 @@ fn reason(reason: &str) -> &str {
         "shared-window" => "someone else may be using the window",
         "not-shown" => "the window is minimized, hidden or on another Space",
         "in-use" => "still in use",
+        "browser-in-use" => "a browser may have windows in use",
         "io" => "the file system refused",
         "helper" => "the helper could not do it",
         "needs-step" => "a step before it is not done",

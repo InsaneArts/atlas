@@ -53,6 +53,7 @@ struct Fake {
     removals: RefCell<BTreeMap<Token, Value>>,
     /// A plan whose undo never answers, as a run killed while it waits.
     hangs: Option<Token>,
+    undo_started: tokio::sync::Notify,
     /// Whether quitting runs out of time.
     slow: bool,
     /// The windows it lists, each `(pid, number)`.
@@ -73,6 +74,7 @@ struct Fake {
     daemon_jobs: RefCell<Vec<plan::Job>>,
     /// Whether the helper's list of its jobs cannot be read.
     unlisted: Cell<bool>,
+    partial: Cell<bool>,
     /// Whether the helper's records of its copies cannot be read.
     unread_plans: Cell<bool>,
     /// Whether an earlier outcome is unknown.
@@ -209,6 +211,7 @@ impl Hands for Fake {
     async fn undo_plan(&self, plan: &Token) -> Result<Undone> {
         self.log.borrow_mut().push(format!("undo {plan}"));
         if self.hangs.as_ref() == Some(plan) {
+            self.undo_started.notify_one();
             std::future::pending::<()>().await;
         }
         if self.stop_after_undo {
@@ -231,7 +234,11 @@ impl Hands for Fake {
             .unwrap_or_default()
     }
 
-    async fn job(&self, id: &atlas_core::protocol::JobId) -> Result<atlas_core::protocol::Shown> {
+    async fn job(
+        &self,
+        _: &Key,
+        id: &atlas_core::protocol::JobId,
+    ) -> Result<atlas_core::protocol::Shown> {
         self.job_reads.set(self.job_reads.get() + 1);
         let shown = self
             .jobs
@@ -242,17 +249,24 @@ impl Hands for Fake {
         Ok(serde_json::from_value(shown).unwrap())
     }
 
-    async fn jobs_of(&self, _: &Key, task: Option<&Key>) -> Result<Vec<plan::Job>> {
+    async fn jobs_of(
+        &self,
+        _: &Key,
+        task: Option<&Key>,
+    ) -> Result<crate::jobs::Inventory<plan::Job>> {
         if self.unlisted.get() {
             return Err(Error::new(Code::Transport, "The helper did not answer"));
         }
-        Ok(self
-            .daemon_jobs
-            .borrow()
-            .iter()
-            .filter(|job| task.is_none_or(|task| job.task == *task))
-            .cloned()
-            .collect())
+        Ok(crate::jobs::Inventory {
+            incomplete: self.partial.get().then_some("partial list"),
+            jobs: self
+                .daemon_jobs
+                .borrow()
+                .iter()
+                .filter(|job| task.is_none_or(|task| job.task == *task))
+                .cloned()
+                .collect(),
+        })
     }
 
     async fn stop_job(&self, _: &Key, id: &atlas_core::protocol::JobId) -> Result<run::JobEnd> {

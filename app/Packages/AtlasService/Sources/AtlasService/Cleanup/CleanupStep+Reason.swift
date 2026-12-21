@@ -22,6 +22,8 @@ extension CleanupStep {
     case sharedWindow = "shared-window"
     /// It is still in use.
     case inUse = "in-use"
+    /// Quitting the browser could close another task’s windows.
+    case browserInUse = "browser-in-use"
     /// The file system refused.
     case io
     /// The helper could not do it.

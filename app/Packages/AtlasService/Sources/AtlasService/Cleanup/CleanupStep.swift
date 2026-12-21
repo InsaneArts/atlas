@@ -11,7 +11,7 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
   public var app: String?
   /// The number of the window a close-window step closes, as `atlas windows` lists it; nil for every other kind.
   public var window: Int?
-  /// Why a preview leaves this window open. The receipt reports the actual outcome separately.
+  /// Why a preview leaves a window open or defers a step. The receipt reports the actual outcome separately.
   public var keep: Reason?
   /// How far it got; nil for a step that has not run.
   public var state: CleanupStepState?
@@ -32,7 +32,7 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
   public var job: String?
   /// The name of that job, as the agent gave it or its program's name; nil for every other kind.
   public var name: String?
-  /// The processes that left the stopped job's group and still ran, which Atlas never stopped.
+  /// Process observations recorded with the stopped job, in the service's order.
   public var left: [CleanupProcess]
   /// How many files' collected copies are missing or changed, which cleanup keeps.
   public var notKept: Int
@@ -45,7 +45,7 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
   ///   - apps: The apps a quit step quits; none by default.
   ///   - app: The app an install, a copy or a window belongs to; none by default.
   ///   - window: The number of the window a close-window step closes; none by default.
-  ///   - keep: Why the preview leaves this window open, if known.
+  ///   - keep: Why the preview leaves a window open or defers a step, if known.
   ///   - state: How far it got; nil, not run, by default.
   ///   - reason: Why it was kept, failed or did not run; none by default.
   ///   - retry: Whether running again may get it done; not by default.
@@ -54,7 +54,7 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
   ///   - unchanged: Whether an installed app is as it was installed; unknown by default.
   ///   - job: The id of the job a stop-job step stops; none by default.
   ///   - name: That job's name; none by default.
-  ///   - left: The processes that left the job's group and still ran; none by default.
+  ///   - left: Process observations recorded with the job, empty by default.
   ///   - notKept: How many files' collected copies are missing or changed; none by default.
   public init(
     number: Int,

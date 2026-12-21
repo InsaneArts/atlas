@@ -40,7 +40,7 @@ fn own_window_bundle(bundle: &str) -> bool {
 }
 
 /// Whether `app` is the name of one of [`OWN_WINDOW_BROWSERS`].
-fn browser_id(app: &str) -> Option<&'static str> {
+pub(crate) fn browser_id(app: &str) -> Option<&'static str> {
     let app = match app.rsplit_once('.') {
         Some((name, extension)) if extension.eq_ignore_ascii_case("app") => name,
         _ => app,
@@ -451,10 +451,13 @@ async fn open_before(
     id: &'static str,
 ) -> Option<OpenBefore> {
     client.controller.require_no_run_left().ok()?;
-    tokio::time::timeout(WINDOW_LOOKUP, crate::jobs::require_none(client))
-        .await
-        .ok()?
-        .ok()?;
+    tokio::time::timeout(
+        WINDOW_LOOKUP,
+        crate::jobs::require_quiet(client, verified.session().epoch.uid),
+    )
+    .await
+    .ok()?
+    .ok()?;
     let browser = browser_process(listed, id)?;
     let open = client
         .ordinary_windows_in(verified, WINDOW_LOOKUP)

@@ -328,6 +328,7 @@ struct Page {
     lag: usize,
     /// Whether the helper lists windows off screen too.
     off_screen: bool,
+    supervised_jobs: bool,
     /// Whether the open is a task's, whose claims are written.
     task: bool,
     /// What the task claimed before the open.
@@ -354,6 +355,7 @@ impl Page {
             start: [123, 456],
             lag: 0,
             off_screen: true,
+            supervised_jobs: true,
             task: true,
             claimed: Vec::new(),
             jobs: json!([]),
@@ -409,7 +411,7 @@ async fn open_page(page: Page) -> Opened {
             |request| {
                 if request["op"] == "job" {
                     assert_eq!(request["action"], "show");
-                    return Some(json!({"ok":true, "op":"job", "action":"show", "jobs":page.jobs}));
+                    return Some(json!({"ok":true, "op":"job", "action":"show", "checkedSupervision":page.supervised_jobs, "jobs":page.jobs}));
                 }
                 if request["op"] == "apps" {
                     let mut apps = if !argv.is_empty() && lag > 0 {
@@ -779,6 +781,44 @@ async fn both_window_lists_must_settle_on_the_first_candidate_seen_in_either() {
 }
 
 #[tokio::test]
+async fn a_browser_opens_but_is_only_claimed_after_the_verified_helpers_jobs_are_accounted_for() {
+    let mut ended = json!({
+        "id": "7c2e91a04b3f", "name": "web", "uid": atlas_core::test_support::UID,
+        "boot":"6A1E0000-0000-0000-0000-000000000000", "pid":4312, "start":[1761650000,123456], "pgid":4312,
+        "state":"ended", "startedAt":10, "endsAt":20, "endedAt":15,
+        "how":"exited", "logResets":0, "left":[]
+    });
+    let page = Page::new(
+        "Google Chrome",
+        "com.google.Chrome",
+        vec![],
+        vec![shown_window("Google Chrome", 812, 2, 0)],
+    );
+    let launch = async |row: Value| {
+        let opened = open_page(Page {
+            jobs: json!([row]),
+            ..page.clone()
+        })
+        .await;
+        assert_eq!(opened.reply["opened"], true);
+        assert_eq!(
+            opened.reply.get("window").is_none(),
+            no_window(&opened.claims)
+        );
+        opened.reply["window"].as_i64()
+    };
+    assert_eq!(launch(ended.clone()).await, Some(2));
+    let mut truncated = ended.clone();
+    truncated["boot"] = json!("B");
+    assert_eq!(launch(truncated).await, None);
+    ended.as_object_mut().unwrap().remove("left");
+    assert_eq!(launch(ended.clone()).await, None);
+    ended["how"] = json!("leader-gone");
+    ended["left"] = json!([{"pid":4313,"name":"worker"}]);
+    assert_eq!(launch(ended).await, None);
+}
+
+#[tokio::test]
 async fn a_changed_or_unverified_browser_window_is_never_claimed() {
     let chrome = |pid, number| shown_window("Google Chrome", pid, number, 0);
     let page = Page::new(
@@ -790,6 +830,10 @@ async fn a_changed_or_unverified_browser_window_is_never_claimed() {
     for case in [
         Page {
             jobs: json!([{"id":"7c2e91a04b3f", "name":"web", "task":null, "session":null, "uid":60001, "boot":"B", "pid":4312, "start":[1761650000, 123456], "pgid":4312,"state":"running","startedAt":10, "endsAt":20, "logResets":0}]),
+            ..page.clone()
+        },
+        Page {
+            supervised_jobs: false,
             ..page.clone()
         },
         Page {

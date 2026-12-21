@@ -1122,7 +1122,7 @@ Examples:
 ```text
 Keep a server or worker running in the helper, and stop it.
 
-A job starts in the helper's home like run, in a session and process group of its own, and keeps running after this command returns, for up to --timeout seconds. Atlas also ends it when the person stops agents and when the helper comes on screen. Stopping checks that it is still the same process, then ends its group and says what is left. A process the job starts that calls setsid leaves the job's group and session. Atlas never stops it. If Atlas did not see it before its parent exited, it may also be missing from reports.
+A job starts in the helper's home like run, in a session and process group of its own, and keeps running after this command returns, for up to --timeout seconds. Atlas also ends it when the person stops agents and when the helper comes on screen. Atlas verifies the job's leader before each signal to its process group. A descendant that calls setsid leaves that group and session. Atlas can miss it if its parent exits first. The left list records processes seen outside the group or in it after the leader was gone. The same PID can appear in several groups, and a recorded process may have exited since.
 
 Usage: atlas job [OPTIONS] <COMMAND>
 

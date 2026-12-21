@@ -3,7 +3,7 @@
 //! with are never kept: they may carry secrets.
 use atlas_core::{
     host::Key,
-    process::{Instance, Start},
+    process::{Instance, Start, canonical_boot},
     protocol::{
         EndedView, Expected, How, JobId, JobRefusal, JobState, JobView, Left, Progress,
         StoppingView,
@@ -13,10 +13,6 @@ use serde::{Deserialize, Serialize};
 
 /// The record format this build writes.
 pub(super) const VERSION: u32 = 1;
-/// The highest process ID macOS hands out.
-const PID_MAX: i32 = 99_999;
-/// The longest boot session identity accepted.
-const BOOT_MAX: usize = 64;
 
 /// A stop under way.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,7 +84,7 @@ pub(super) struct Ended {
     pub(super) exit_code: Option<i32>,
     #[serde(default)]
     pub(super) exit_signal: Option<String>,
-    #[serde(default)]
+    /// Even v1 wrote an empty list. An omitted list cannot prove a clean exit.
     pub(super) left: Vec<Left>,
 }
 
@@ -116,8 +112,15 @@ pub(super) struct Record {
     pub(super) adopted: bool,
     /// Its descendants seen while it ran, by PID and start time: only to
     /// say which left its group, never to decide a signal.
-    #[serde(default)]
+    /// Like `ended.left`, v1 always writes this list, even when empty.
     pub(super) seen: Vec<Instance>,
+    /// Groups observed outside the job or while completion awaits a lookup.
+    /// Folded into `ended.left` once all observations succeed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) pending_left: Vec<Left>,
+    /// This boot may still have work in a group that did not fit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(super) history_incomplete: bool,
     #[serde(default)]
     pub(super) stopping: Option<Stopping>,
     #[serde(default)]
@@ -127,20 +130,22 @@ pub(super) struct Record {
     pub(super) log_resets: u32,
 }
 
+fn valid_instance(instance: &Instance) -> bool {
+    atlas_core::process::user_pid(instance.pid)
+        && instance.start[0] > 0
+        && instance.start[1] < 1_000_000
+}
+
 impl Record {
     /// Its leader, when it has a process and its identity is sound: the boot
-    /// is named, the PID is a user process's, the start time is a real one,
+    /// is canonical, the PID is a user process's, the start time is a real one,
     /// and the group is the leader's own, so the leader's PID is also the
     /// job's process group.
     pub(super) fn identity(&self) -> Option<Instance> {
         let (pid, start, pgid) = (self.pid?, self.start?, self.pgid?);
-        let sound = !self.boot.is_empty()
-            && self.boot.len() <= BOOT_MAX
-            && (2..=PID_MAX).contains(&pid)
-            && pgid == pid
-            && start[0] > 0
-            && start[1] < 1_000_000;
-        sound.then(|| Instance::new(pid, start))
+        let leader = Instance::new(pid, start);
+        let sound = canonical_boot(&self.boot) && pgid == pid && valid_instance(&leader);
+        sound.then_some(leader)
     }
 
     /// Whether this record may be acted on: it is of this build's format,
@@ -157,11 +162,50 @@ impl Record {
                 self.stopping.is_none() && self.ended.is_none()
             }
             JobState::Stopping => self.stopping.is_some() && self.ended.is_none(),
-            JobState::Ended => self.ended.is_some(),
+            JobState::Ended => {
+                self.pending_left.is_empty()
+                    && self
+                        .ended
+                        .as_ref()
+                        .is_some_and(|ended| ended.how != How::LeaderGone || !ended.left.is_empty())
+            }
         };
         self.version == VERSION
             && consistent
-            && (!(process || self.state.live()) || self.identity().is_some())
+            && self.seen.len() <= super::observe::SEEN_MAX
+            && self.seen.iter().all(valid_instance)
+            && if process || self.state.live() {
+                self.identity().is_some()
+            } else {
+                canonical_boot(&self.boot)
+            }
+    }
+
+    /// Reserve space for the leader, stop and up to 256 process identities
+    /// in the 128 KiB record. Kernel command names are at most 16 bytes.
+    /// A saturated history must never cost the daemon control of the leader.
+    pub(super) fn remember(&mut self, observed: impl IntoIterator<Item = Left>) -> bool {
+        const MAX_GROUPS: usize = 512;
+        let incomplete = self.history_incomplete;
+        let left = match &mut self.ended {
+            Some(ended) => &mut ended.left,
+            None => &mut self.pending_left,
+        };
+        let before = left.len();
+        if incomplete && before == MAX_GROUPS {
+            return false;
+        }
+        super::observe::include(left, observed);
+        if left.len() > MAX_GROUPS {
+            left.truncate(MAX_GROUPS);
+            self.history_incomplete = true;
+        }
+        self.history_incomplete != incomplete || left.len() != before
+    }
+
+    /// No process can survive a verified change of boot.
+    pub(super) fn unresolved(&self, boot: &str) -> bool {
+        self.state == JobState::Ended && self.history_incomplete && self.boot == boot
     }
 
     /// What the job is, when it has a process.

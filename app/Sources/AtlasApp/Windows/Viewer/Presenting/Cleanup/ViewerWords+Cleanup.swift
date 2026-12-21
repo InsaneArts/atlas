@@ -32,6 +32,16 @@ extension ViewerWords {
   /// The notice when a collected copy is missing or changed, so the cleanup kept the files it came from.
   static let cleanupOutputsNotKept =
     "A file collected from the helper is no longer kept here, so the cleanup left what it came from. Collect it again, then clean up again."
+  /// Preview of the check for jobs missing from the local task record.
+  static let checksJobs = "Checks for background jobs"
+
+  /// Receipt title for the background job check.
+  static let checkJobs = "Check for background jobs"
+
+  /// A helper that answered with a partial inventory also needs verification.
+  static let incompleteJobs =
+    "Atlas couldn't verify every background job. Check the helper's Atlas version and try again."
+
   /// The notice when the helper could not be reached to stop a background job, which held the rest back.
   static let cleanupJobsUnreached =
     "Atlas couldn't reach the helper to stop a background job. Recover the helper, then clean up again."
@@ -49,6 +59,9 @@ extension ViewerWords {
     guard let warning else { return lines }
     return lines.isEmpty ? warning : "\(lines)\n\n\(warning)"
   }
+
+  /// The browser may still hold another task's windows.
+  static let waitsForBrowser = "Leaves the browser running. Retry cleanup after it quits."
 
   /// The alert's line for quitting apps.
   ///
@@ -183,17 +196,17 @@ extension ViewerWords {
     "Stop \(job(name))"
   }
 
-  /// The receipt's name for the processes that left a stopped job and still run.
-  static let stillRunning = "Still running"
-  /// A process that left a stopped job whose name the service does not give.
+  /// The receipt's name for process observations saved with a job.
+  static let processHistory = "Process history"
+  /// A recorded process whose name the service does not give.
   static let unnamedProcess = "a process"
 
-  /// The processes that left a stopped job and still run, which Atlas did not stop.
+  /// Each observation the helper saved, including repeats when a process changed groups.
   ///
-  /// - Parameter names: Their command names, in order.
-  /// - Returns: "sleep and node; Atlas didn't stop them".
-  static func leftRunning(_ names: [String]) -> String {
-    "\(listed(names)); Atlas didn't stop \(names.count == 1 ? "it" : "them")"
+  /// - Parameter names: The recorded command names, in order.
+  /// - Returns: "sleep and node · current status unknown".
+  static func recordedProcesses(_ names: [String]) -> String {
+    "\(listed(names)) · current status unknown"
   }
 
   /// The receipt's name for the files whose collected copies are missing or changed.
@@ -270,6 +283,7 @@ extension ViewerWords {
     case .notShown: "the window is minimized, hidden or on another Space"
     case .sharedWindow: "someone else may be using the window"
     case .inUse: "still in use"
+    case .browserInUse: "a browser may have windows in use"
     case .io: "the file system refused"
     case .helper: "the helper couldn't do it"
     case .needsStep: "a step before it isn't done"
