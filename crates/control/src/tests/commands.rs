@@ -564,6 +564,19 @@ fn an_exclusive_command_keeps_agents_out_but_the_person_can_take_control_and_sto
 }
 
 #[test]
+fn a_waiter_sees_the_reservation_without_taking_the_lock_the_person_needs() {
+    let directory = tempfile::tempdir().unwrap();
+    let (running, other) = pair(directory.path());
+    let dispatch = running.acquire(false).unwrap();
+    let _reservation = running.quarantine_exclusive().unwrap();
+    // With the lock held, only a look made before trying it names the command.
+    let refused = other.acquire_beside_commands().unwrap_err();
+    assert_eq!(refused.code, Code::Busy);
+    assert_eq!(refused.details["running"], "command");
+    drop(dispatch);
+}
+
+#[test]
 fn a_waiter_takes_its_turn_when_the_exclusive_command_finishes() {
     let directory = tempfile::tempdir().unwrap();
     let (running, other) = pair(directory.path());

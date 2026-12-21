@@ -277,8 +277,10 @@ impl Controller {
             .collect()
     }
 
-    /// The ordinary controller lock is held here. Never queue behind an
-    /// abandoned command, which needs recovery instead.
+    /// Whether a live exclusive command holds the helper. Read without the
+    /// controller lock this only schedules a wait; admission reads it again
+    /// under the lock. Never queue behind an abandoned command, which needs
+    /// recovery instead.
     pub(super) fn reserved(&self) -> bool {
         let marks: Vec<String> = commands::read(&self.commands);
         marks

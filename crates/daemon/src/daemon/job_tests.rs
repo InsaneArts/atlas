@@ -1272,13 +1272,13 @@ fn a_job_with_more_groups_than_fit_stays_supervised_but_cannot_prove_idleness() 
         .path()
         .join("jobs")
         .join(format!("{}.json", job.id));
-    for batch in 0..40 {
-        let mut running = vec![leader()];
+    let mut running = vec![leader()];
+    for batch in 0..6 {
         running.extend((0..100).map(|n| {
             let pid = 5000 + 100 * batch + n;
             process(pid, later(1), pid, 4312)
         }));
-        *table.processes.lock().unwrap() = running;
+        *table.processes.lock().unwrap() = running.clone();
         jobs.watch_once(None).unwrap();
         assert!(
             std::fs::metadata(&path).unwrap().len() < 128 * 1024,
@@ -1325,6 +1325,87 @@ fn a_job_with_more_groups_than_fit_stays_supervised_but_cannot_prove_idleness() 
     assert_eq!(rebooted.census().unwrap().unresolved, 0);
     assert_eq!(shown(&rebooted)["state"], "ended");
     assert_eq!(table.signals(), [(4312, Signal::SIGTERM)]);
+}
+
+#[test]
+fn a_history_full_of_groups_that_may_still_act_is_cut_and_marked_incomplete() {
+    let job = record();
+    let table = Table::with(vec![leader()]);
+    let (_directory, jobs) = jobs_with(&job, &table);
+    // Each group outlives its first process in one Atlas never followed,
+    // here of another account, which could still switch to the helper's.
+    let mut hidden = Vec::new();
+    for batch in 0..6 {
+        let pids: Vec<i32> = (0..100).map(|n| 5000 + 100 * batch + n).collect();
+        let mut running = vec![leader()];
+        running.extend(hidden.iter().cloned());
+        running.extend(pids.iter().map(|&pid| process(pid, later(1), pid, 4312)));
+        *table.processes.lock().unwrap() = running;
+        jobs.watch_once(None).unwrap();
+        hidden.extend(pids.iter().map(|&pid| {
+            let mut member = process(pid + 5000, later(2), pid, 1);
+            (member.uid, member.ruid, member.svuid) = (0, 0, 0);
+            member
+        }));
+    }
+    let Some(Found::Record(saved)) = jobs.state().unwrap().store.read(&job.id) else {
+        panic!("the record must remain readable");
+    };
+    assert!(saved.history_incomplete);
+    assert_eq!(saved.pending_left.len(), 512);
+}
+
+#[test]
+fn a_long_job_whose_earlier_groups_ended_still_lists_every_job_once_it_ends() {
+    let job = record();
+    let table = Table::with(vec![leader()]);
+    let (_directory, jobs) = jobs_with(&job, &table);
+    for batch in 0..40 {
+        let mut running = vec![leader()];
+        running.extend((0..100).map(|n| {
+            let pid = 5000 + 100 * batch + n;
+            process(pid, later(1), pid, 4312)
+        }));
+        *table.processes.lock().unwrap() = running;
+        jobs.watch_once(None).unwrap();
+    }
+    table.processes.lock().unwrap().clear();
+    jobs.watch_once(None).unwrap();
+    assert_eq!(jobs.census().unwrap().unresolved, 0);
+    assert_eq!(shown(&jobs)["state"], "ended");
+    assert_eq!(jobs.show(None)["jobs"][0]["state"], "ended");
+    assert!(table.signals().is_empty());
+}
+
+#[test]
+fn a_group_that_outlived_its_first_process_is_never_dropped_from_a_full_history() {
+    let job = record();
+    let table = Table::with(vec![leader()]);
+    let (_directory, jobs) = jobs_with(&job, &table);
+    // Its parent is gone and it started a process Atlas never followed.
+    let hidden = process(4401, later(2), 4400, 1);
+    for batch in 0..8 {
+        let mut running = vec![leader(), hidden.clone()];
+        if batch == 0 {
+            running.push(process(4400, later(1), 4400, 4312));
+        }
+        running.extend((0..100).map(|n| {
+            let pid = 5000 + 100 * batch + n;
+            process(pid, later(1), pid, 4312)
+        }));
+        *table.processes.lock().unwrap() = running;
+        jobs.watch_once(None).unwrap();
+    }
+    let Some(Found::Record(saved)) = jobs.state().unwrap().store.read(&job.id) else {
+        panic!("the record must remain readable");
+    };
+    assert!(!saved.history_incomplete);
+    assert!(
+        saved
+            .pending_left
+            .iter()
+            .any(|left| left.pgid == Some(4400))
+    );
 }
 
 #[test]

@@ -241,8 +241,9 @@ impl Client {
         self.run(argv, Run::new(Mode::Beside, timeout)).await
     }
 
-    /// Run a command while other agents wait to act. The person can still
-    /// take control or stop agents. Reads remain available.
+    /// Run a command while every other command, the same session's included,
+    /// waits to act. The person can still take control or stop agents. Reads
+    /// remain available.
     ///
     /// # Errors
     ///

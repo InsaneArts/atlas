@@ -207,13 +207,28 @@ pub(super) fn survivors(
 /// Keep evidence from both observations, including any change of group.
 pub(super) fn include(left: &mut Vec<Left>, additional: impl IntoIterator<Item = Left>) {
     for process in additional {
-        if !left
-            .iter()
-            .any(|known| known.pid == process.pid && known.pgid == process.pgid)
-        {
+        if !includes(left, &process) {
             left.push(process);
         }
     }
+}
+
+/// Whether `left` already names `process` in the same group.
+pub(super) fn includes(left: &[Left], process: &Left) -> bool {
+    left.iter()
+        .any(|known| known.pid == process.pid && known.pgid == process.pgid)
+}
+
+/// Whether fresh kernel reads show that the process `left` names and its
+/// whole group have exited, whatever account they ran as: one of another
+/// account can still switch to the helper's. A failed read proves nothing.
+pub(super) fn gone(left: &Left, kernel: &dyn Kernel) -> bool {
+    kernel
+        .process(left.pid)
+        .is_ok_and(|process| process.is_none_or(|process| process.zombie))
+        && kernel
+            .group(left.pgid.unwrap_or(left.pid))
+            .is_ok_and(|members| members.iter().all(|member| member.zombie))
 }
 
 /// A process as a report names it.

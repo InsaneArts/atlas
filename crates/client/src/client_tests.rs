@@ -2427,6 +2427,14 @@ async fn an_exclusive_run_is_pinned_and_releases_its_turn_on_every_outcome() {
         let (mut client, helper, _interrupt) = running(dir.path(), client);
         // The public entry point must heed Stop even without CLI labels.
         client.doing = None;
+        // Even a job of its own task refuses an exclusive run.
+        let session =
+            crate::host_session::HostSession::new(crate::host_session::Host::Codex, "exclusive")
+                .unwrap();
+        let task = crate::task::Task::of(session.key(), Some("build")).unwrap();
+        if outcome == "job" {
+            client.task = Some(task.clone());
+        }
         let other = another(&client, dir.path());
         let mut caller =
             Box::pin(client.run_exclusive(vec!["true".into()], Duration::from_secs(10)));
@@ -2481,7 +2489,7 @@ async fn an_exclusive_run_is_pinned_and_releases_its_turn_on_every_outcome() {
         );
         let jobs = match outcome {
             "job" => {
-                json!([{"id":"7c2e91a04b3f","state":"starting","uid":7001,"boot":"B","name":"build","startedAt":1,"endsAt":500,"logResets":0}])
+                json!([{"id":"7c2e91a04b3f","state":"starting","uid":7001,"boot":"B","name":"build","task":task.key(),"startedAt":1,"endsAt":500,"logResets":0}])
             }
             "incomplete" => {
                 json!([{"id":"7c2e91a04b3f","state":"ended","uid":7001,"how":"leader-gone","endedAt":2}])

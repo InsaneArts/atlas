@@ -217,8 +217,9 @@ tool's time limit (see Time limits).
 
 For focus-sensitive work, use `atlas run --exclusive --timeout 600 -- ./run-ui-tests.sh`.
 The usual wait limit applies. An active command, job or surviving process group
-can prevent the test from starting. Until it ends, other agents can read the
-desktop but must wait to act. Take Control and Stop remain available to the person.
+can prevent the test from starting. Until it ends, any other command can read
+the desktop but must wait to act, this session's included: do not send input
+beside it. Take Control and Stop remain available to the person.
 Apps can still change focus. A lost reply can still require recovery.
 
 Never send keys or clicks from inside `run` (`osascript` with System Events,

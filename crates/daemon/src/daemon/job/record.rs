@@ -184,7 +184,10 @@ impl Record {
     /// Reserve space for the leader, stop and up to 256 process identities
     /// in the 128 KiB record. Kernel command names are at most 16 bytes.
     /// A saturated history must never cost the daemon control of the leader.
-    pub(super) fn remember(&mut self, observed: impl IntoIterator<Item = Left>) -> bool {
+    /// Only when `observed` would not fit are earlier entries that `gone`
+    /// proves finished let go. What still does not fit is left out, and the
+    /// history is incomplete from then on.
+    pub(super) fn remember(&mut self, observed: Vec<Left>, gone: impl Fn(&Left) -> bool) -> bool {
         const MAX_GROUPS: usize = 512;
         let incomplete = self.history_incomplete;
         let left = match &mut self.ended {
@@ -195,12 +198,22 @@ impl Record {
         if incomplete && before == MAX_GROUPS {
             return false;
         }
+        let new = observed
+            .iter()
+            .filter(|process| !super::observe::includes(left, process))
+            .count();
+        if new == 0 {
+            return false;
+        }
+        if before + new > MAX_GROUPS {
+            left.retain(|known| !gone(known));
+        }
         super::observe::include(left, observed);
         if left.len() > MAX_GROUPS {
             left.truncate(MAX_GROUPS);
             self.history_incomplete = true;
         }
-        self.history_incomplete != incomplete || left.len() != before
+        true
     }
 
     /// No process can survive a verified change of boot.

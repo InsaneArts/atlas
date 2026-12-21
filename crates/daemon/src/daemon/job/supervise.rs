@@ -5,7 +5,7 @@
 //! limit, and prunes old records now and then.
 use super::{
     Jobs, State,
-    observe::{as_left, from_census, include, observe, retain_overflow, survivors},
+    observe::{as_left, from_census, gone, include, observe, retain_overflow, survivors},
     record::{Ended, Record, Stopping},
     signal::Signalled,
     store::{Found, RECORDS_MAX},
@@ -391,7 +391,7 @@ impl Jobs {
             from_census(record, self.uid, &self.boot, processes),
         );
         if survivors(record, self.uid, &self.boot, &*self.kernel, &mut observed).is_err() {
-            state.store.remember(record, observed);
+            state.store.remember(record, observed, &*self.kernel);
             return;
         }
         let mut exit = None;
@@ -399,14 +399,14 @@ impl Jobs {
             match child.try_wait() {
                 Ok(Some(status)) => exit = Some(status),
                 Ok(None) if ended_by_itself(how) => {
-                    state.store.remember(record, observed);
+                    state.store.remember(record, observed, &*self.kernel);
                     return;
                 }
                 Ok(None) | Err(_) => {}
             }
             state.children.remove(&record.id);
         }
-        record.remember(observed);
+        record.remember(observed, |left| gone(left, &*self.kernel));
         let left_over = std::mem::take(&mut record.pending_left);
         record.state = JobState::Ended;
         record.ended = Some(Ended {
@@ -473,7 +473,9 @@ impl Jobs {
                 && process.may_run_as(self.uid)
                 && known.contains(&process.instance)
         });
-        let groups_changed = record.remember(live.map(as_left));
+        let groups_changed = record.remember(live.map(as_left).collect(), |left| {
+            gone(left, &*self.kernel)
+        });
         let replaced = retain_overflow(record, overflow, &*self.kernel);
         groups_changed || replaced || record.seen.len() != before
     }
@@ -485,7 +487,7 @@ impl Jobs {
         processes: Option<&[Info]>,
     ) {
         let live = from_census(record, self.uid, &self.boot, processes);
-        state.store.remember(record, live);
+        state.store.remember(record, live, &*self.kernel);
     }
 }
 

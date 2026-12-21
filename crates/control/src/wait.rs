@@ -123,15 +123,19 @@ impl Controller {
         turn: bool,
         now: impl Fn() -> Instant,
     ) -> Result<bool> {
-        let tried = turn.then(|| FileExt::try_lock_exclusive(&lock.0));
+        // Look before locking: the person's Take Control tries only once,
+        // so a waiter must not hold the lock just to learn it has to wait.
+        // The person's note may be stale, which only the lock can tell.
+        let waiting = turn && !self.personal && !self.person.exists() && self.reserved();
+        let tried = (turn && !waiting).then(|| FileExt::try_lock_exclusive(&lock.0));
         let taken = matches!(tried, Some(Ok(())));
         if taken {
             // A viewer that still held control would have kept the lock.
             let _ = std::fs::remove_file(&self.person);
         }
-        let reserved = taken && !self.personal && self.reserved();
-        if reserved {
-            // Yield between polls so Take Control remains available.
+        // A command may have reserved the helper since the look above.
+        let reserved = waiting || (taken && !self.personal && self.reserved());
+        if taken && reserved {
             FileExt::unlock(&lock.0)?;
         }
         let waited = (!self.wait.is_zero()).then(|| now().saturating_duration_since(started));

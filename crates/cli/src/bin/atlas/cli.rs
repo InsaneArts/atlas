@@ -371,7 +371,7 @@ pub(super) enum Command {
     /// The command starts in the helper's home and finds programs where
     /// readiness looks for them: the helper's .local/bin and .cargo/bin,
     /// Homebrew, /usr/local/bin and the system folders. It is stopped after
-    /// --timeout seconds (20 unless given, at most 600). Other agents can
+    /// --timeout seconds (20 unless given, at most 600). Other commands can
     /// act while it runs unless you add --exclusive. Recovery, restart and
     /// updates cannot proceed until the command ends. Atlas exits 1 when the command's exit code is not 0 or it
     /// was stopped, with the reply still ok. For a server or worker that
@@ -995,8 +995,9 @@ pub(super) struct Update {
 
 #[derive(clap::Args)]
 pub(super) struct AgentRun {
-    /// Reserve the helper against other agents' actions until exit. Refuses
-    /// active commands and jobs. Reads, Take Control and Stop stay available.
+    /// Reserve the helper against every other Atlas action, this session's
+    /// too, until exit. Refuses active commands and jobs. Reads, Take Control
+    /// and Stop stay available.
     #[arg(long)]
     pub(super) exclusive: bool,
     #[command(flatten)]
