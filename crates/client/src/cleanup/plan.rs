@@ -122,10 +122,12 @@ pub(super) struct Job {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Others {
     pub(super) jobs: Vec<Job>,
+    /// Jobs currently listed as live by the helper, even if a previous
+    /// cleanup step or the task's own record reported them gone.
+    pub(super) running: std::collections::HashSet<JobId>,
     pub(super) outputs: Vec<Collection>,
-    /// Why the helper's own list of the tasks' jobs could not be read, when
-    /// it could not: jobs it alone knows of are not known yet.
-    pub(super) unlisted: Option<String>,
+    /// The helper could not rule out further work in this scope.
+    pub(super) unlisted: bool,
 }
 
 /// A bundle the task owns, which processes may run from.
@@ -234,13 +236,9 @@ fn add_others(steps: &mut Vec<Entry>, others: &Others) {
         }
     }
 
-    // A listing that failed is tried again by a step of its own, which
-    // every removal waits for; one already done is run again. With no
-    // removal left to hold back, there is nothing for it to protect.
-    let removes = steps
-        .iter()
-        .any(|entry| !entry.state.finished() && entry.step.owned().is_some());
-    if others.unlisted.is_some() && removes {
+    // Even a task with no files may have started a job whose reply was lost.
+    // Retry discovery while continuing to stop every identifiable job.
+    if others.unlisted {
         match steps
             .iter_mut()
             .find(|entry| matches!(entry.step, Step::FindJobs))
@@ -252,10 +250,13 @@ fn add_others(steps: &mut Vec<Entry>, others: &Others) {
     }
 
     for job in &others.jobs {
-        let covered = steps.iter().any(
+        if let Some(entry) = steps.iter_mut().find(
             |entry| matches!(&entry.step, Step::StopJob { job: known, .. } if *known == job.id),
-        );
-        if !covered {
+        ) {
+            if entry.state.finished() && others.running.contains(&job.id) {
+                entry.set(StepState::Pending, None);
+            }
+        } else {
             let step = Step::StopJob {
                 job: job.id.clone(),
                 task: job.task.clone(),

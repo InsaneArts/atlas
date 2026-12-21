@@ -5,7 +5,7 @@
 //! limit, and prunes old records now and then.
 use super::{
     Jobs, State,
-    observe::{as_left, left, observe},
+    observe::{as_left, from_census, include, observe, retain_overflow, survivors},
     record::{Ended, Record, Stopping},
     signal::Signalled,
     store::{Found, RECORDS_MAX},
@@ -59,6 +59,7 @@ impl Jobs {
             let Found::Record(mut record) = read else {
                 continue;
             };
+            state.store.retry_write(&record.id);
             if state.presession.contains_key(&record.id) {
                 continue;
             }
@@ -78,7 +79,10 @@ impl Jobs {
                 .is_none_or(|pruned| pruned.elapsed() >= PRUNE_EVERY)
         {
             let scan = state.inventory();
-            if state.store.prune_scanned(now, scan) {
+            if state
+                .store
+                .prune_scanned(now, scan, self.uid, &self.boot, &*self.kernel)
+            {
                 state.pruned = Some(Instant::now());
                 self.count(&mut state);
             }
@@ -140,6 +144,7 @@ impl Jobs {
                 Found::Record(record) if state.launching.contains(&record.id) => {}
                 Found::Unreadable(id) if state.launching.contains(&id) => {}
                 Found::Record(record) => {
+                    unresolved += usize::from(record.unresolved(&self.boot));
                     running += usize::from(record.state.live());
                     stopping |= record.state == JobState::Stopping;
                 }
@@ -172,16 +177,14 @@ impl Jobs {
                 let verdict = self.judge(state, record, None);
                 if !self.settle(state, record, &verdict, How::Exited, processes)
                     && verdict.signals()
+                    && self.note_seen(record, processes)
                 {
-                    let before = record.seen.len();
-                    self.note_seen(record, processes);
-                    if record.seen.len() != before {
-                        state.store.put(record);
-                    }
+                    state.store.put(record);
                 }
             }
             JobState::Stopping => self.escalate(state, record, processes, now),
-            JobState::Starting | JobState::Launched | JobState::Ended => {}
+            JobState::Ended => self.note_known(state, record, processes),
+            JobState::Starting | JobState::Launched => {}
         }
     }
 
@@ -199,6 +202,7 @@ impl Jobs {
             if record.state == JobState::Launched {
                 record.state = JobState::Running;
             }
+            self.note_seen(record, processes);
             record.adopted |= !state.children.contains_key(&record.id);
             state.store.put(record);
         } else {
@@ -250,7 +254,13 @@ impl Jobs {
             return;
         };
         match self.signal(state, record, None, Signal::SIGTERM) {
-            Signalled::Sent => stopping.term_reached(now),
+            Signalled::Sent => {
+                if stopping.refused.is_some() {
+                    // The earlier attempt lacked a verified leader.
+                    self.note_seen(record, processes);
+                }
+                stopping.term_reached(now);
+            }
             Signalled::NotSent(verdict) => {
                 if self.settle(state, record, &verdict, stopping.why, processes) {
                     return;
@@ -293,7 +303,7 @@ impl Jobs {
             }
             return;
         }
-        self.note_seen(record, processes);
+        let observed = self.note_seen(record, processes);
         stopping.refused = None;
 
         let after =
@@ -326,7 +336,7 @@ impl Jobs {
                 }
             }
         }
-        if record.stopping.as_ref() != Some(&stopping) {
+        if observed || record.stopping.as_ref() != Some(&stopping) {
             record.stopping = Some(stopping);
             state.store.put(record);
         }
@@ -352,10 +362,13 @@ impl Jobs {
             }
             Verdict::Reused => self.finish(state, record, How::Gone, processes, Vec::new()),
             Verdict::Restarted => self.finish(state, record, How::Restarted, processes, Vec::new()),
-            Verdict::Signal { .. }
-            | Verdict::Identity
-            | Verdict::OtherAccount
-            | Verdict::Unknown => return false,
+            Verdict::Signal { .. } => return false,
+            Verdict::Identity | Verdict::OtherAccount | Verdict::Unknown => {
+                // A leader we cannot verify authorizes no new attribution.
+                // Exact descendants observed earlier can still change groups.
+                self.note_known(state, record, processes);
+                return false;
+            }
         };
         true
     }
@@ -372,23 +385,29 @@ impl Jobs {
         processes: Option<&[Info]>,
         remaining: Vec<Left>,
     ) {
+        let mut observed = remaining;
+        include(
+            &mut observed,
+            from_census(record, self.uid, &self.boot, processes),
+        );
+        if survivors(record, self.uid, &self.boot, &*self.kernel, &mut observed).is_err() {
+            state.store.remember(record, observed);
+            return;
+        }
         let mut exit = None;
         if let Some(child) = state.children.get_mut(&record.id) {
             match child.try_wait() {
                 Ok(Some(status)) => exit = Some(status),
-                Ok(None) if ended_by_itself(how) => return,
+                Ok(None) if ended_by_itself(how) => {
+                    state.store.remember(record, observed);
+                    return;
+                }
                 Ok(None) | Err(_) => {}
             }
             state.children.remove(&record.id);
         }
-        let mut left_over = remaining;
-        if let (Some(processes), Some(job)) = (processes, record.identity()) {
-            for escaped in left(&record.seen, processes, job.pid, self.uid) {
-                if !left_over.iter().any(|known| known.pid == escaped.pid) {
-                    left_over.push(escaped);
-                }
-            }
-        }
+        record.remember(observed);
+        let left_over = std::mem::take(&mut record.pending_left);
         record.state = JobState::Ended;
         record.ended = Some(Ended {
             how,
@@ -420,6 +439,8 @@ impl Jobs {
             };
             if record.state.live() {
                 self.found_again(&mut state, &mut record, processes.as_deref());
+            } else if record.state == JobState::Ended {
+                self.note_known(&mut state, &mut record, processes.as_deref());
             }
         }
         self.count(&mut state);
@@ -437,15 +458,34 @@ impl Jobs {
         outcome
     }
 
-    /// Note `record`'s descendants among `processes`, to report later which
-    /// left its group.
-    fn note_seen(&self, record: &mut Record, processes: Option<&[Info]>) {
+    /// Keep groups already observed outside the job. The process that
+    /// left the group may exit before the next census, leaving work behind.
+    pub(super) fn note_seen(&self, record: &mut Record, processes: Option<&[Info]>) -> bool {
         let (Some(processes), Some(leader)) = (processes, record.identity()) else {
-            return;
+            return false;
         };
-        observe(&mut record.seen, &leader, processes, |pid| {
+        let before = record.seen.len();
+        let (known, overflow) = observe(&mut record.seen, &leader, processes, |pid| {
             self.kernel.session(pid)
         });
+        let live = processes.iter().filter(|process| {
+            process.pgid != leader.pid
+                && process.may_run_as(self.uid)
+                && known.contains(&process.instance)
+        });
+        let groups_changed = record.remember(live.map(as_left));
+        let replaced = retain_overflow(record, overflow, &*self.kernel);
+        groups_changed || replaced || record.seen.len() != before
+    }
+
+    pub(super) fn note_known(
+        &self,
+        state: &mut State,
+        record: &mut Record,
+        processes: Option<&[Info]>,
+    ) {
+        let live = from_census(record, self.uid, &self.boot, processes);
+        state.store.remember(record, live);
     }
 }
 

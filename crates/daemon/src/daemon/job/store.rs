@@ -1,11 +1,15 @@
 //! Where the daemon keeps its job records and logs: one record file and one
 //! log a job, beside its socket. A record that cannot be written is kept in
 //! memory instead, so what the daemon decided is never lost with it.
-use super::record::Record;
+use super::{
+    observe::{Kernel, from_census, survivors},
+    record::Record,
+};
 use atlas_core::{
     error::Result,
     files::Durability,
-    protocol::{JobId, JobState},
+    process::Info,
+    protocol::{JobId, JobState, Left},
     record_folder::{LISTED, RecordFolder, Records},
 };
 use std::{
@@ -157,9 +161,25 @@ impl Store {
         written
     }
 
+    /// A failed write must be retried even if supervision has no new facts.
+    pub(super) fn retry_write(&mut self, id: &JobId) {
+        if let Some(record) = self.unwritten.get(id)
+            && self.write(record).is_ok()
+        {
+            self.unwritten.remove(id);
+        }
+    }
+
     /// Write `record` whole, or say why not; nothing is held in memory.
     pub(super) fn write(&self, record: &Record) -> Result<()> {
-        self.folder.write(&record.id, &serde_json::to_vec(record)?)
+        let bytes = serde_json::to_vec(record)?;
+        if bytes.len() as u64 > JOB_RECORDS.bytes {
+            return Err(atlas_core::error::Error::new(
+                atlas_core::error::Code::State,
+                "The background job record is too large to read back",
+            ));
+        }
+        self.folder.write(&record.id, &bytes)
     }
 
     /// Remove `id`'s record and log.
@@ -189,21 +209,45 @@ impl Store {
             .is_ok()
     }
 
+    /// Retain verified groups even when another lookup defers completion.
+    /// Retry a previously failed write on the next observation.
+    pub(super) fn remember(&mut self, record: &mut Record, live: Vec<Left>) {
+        if record.remember(live) || self.unwritten.contains_key(&record.id) {
+            self.put(record);
+        }
+    }
+
+    /// Before reporting or pruning an ended job check for descendants a
+    /// previous supervisor missed. Whether any were observed this time.
+    pub(super) fn refresh_survivors(
+        &mut self,
+        record: &mut Record,
+        uid: u32,
+        boot: &str,
+        kernel: &dyn Kernel,
+        processes: Option<&[Info]>,
+    ) -> Result<bool> {
+        let mut live = from_census(record, uid, boot, processes);
+        let result = survivors(record, uid, boot, kernel, &mut live);
+        let observed = !live.is_empty();
+        self.remember(record, live);
+        result.map(|()| observed)
+    }
+
     /// Remove ended records older than a week, with their logs, and the
     /// oldest ended ones past [`RECORDS_MAX`]. A record of a job that may
     /// still run, cannot be read, has an unacknowledged write, or left
-    /// processes that may still run as its account is never removed: it is
-    /// what keeps the person from signing in beside them. The in-memory result must reach disk before retention can
-    /// discard it and the previous durable record. Nothing is removed while
-    /// a scan cannot account for every record. Whether it pruned.
-    #[cfg(test)]
-    pub(super) fn prune(&mut self, now: u64) -> bool {
-        let scan = self.scan();
-        self.prune_scanned(now, scan)
-    }
-
-    /// Prune an inventory just read under the jobs' State lock, without another scan.
-    pub(super) fn prune_scanned(&mut self, now: u64, scan: Scan) -> bool {
+    /// processes that may still run as the helper is never removed. The
+    /// daemon supplies the trusted UID, boot and kernel. The inventory must
+    /// come from a complete scan under the same State lock.
+    pub(super) fn prune_scanned(
+        &mut self,
+        now: u64,
+        scan: Scan,
+        uid: u32,
+        boot: &str,
+        kernel: &dyn Kernel,
+    ) -> bool {
         if !scan.complete {
             return false;
         }
@@ -212,21 +256,27 @@ impl Store {
         let mut ended: Vec<(u64, JobId)> = scan
             .found
             .into_iter()
-            .filter_map(|read| match read {
-                Found::Record(record)
-                    if record.state == JobState::Ended
-                        && !self.unwritten.contains_key(&record.id)
-                        && !left_may_run(&record) =>
+            .filter_map(|read| {
+                let Found::Record(mut record) = read else {
+                    return None;
+                };
+                if record.state != JobState::Ended
+                    || record.uid != uid
+                    || record.unresolved(boot)
+                    || self.unwritten.contains_key(&record.id)
+                    || !matches!(
+                        self.refresh_survivors(&mut record, uid, boot, kernel, None),
+                        Ok(false)
+                    )
                 {
-                    Some((
-                        record
-                            .ended
-                            .as_ref()
-                            .map_or(record.started_at, |ended| ended.at),
-                        record.id,
-                    ))
+                    return None;
                 }
-                Found::Record(_) | Found::Unreadable(_) => None,
+                let previous = record.boot != boot
+                    && atlas_core::process::canonical_boot(boot)
+                    && record.view().ended_in(uid);
+                let ended = record.ended?;
+                (previous || !atlas_core::protocol::left_may_run(&ended.left, record.pgid, uid))
+                    .then_some((ended.at, record.id))
             })
             .collect();
         ended.sort();
@@ -239,14 +289,6 @@ impl Store {
         }
         true
     }
-}
-
-/// Whether a process the ended job of `record` left, or one in its groups,
-/// may still run as the account the job ran as.
-fn left_may_run(record: &Record) -> bool {
-    record.ended.as_ref().is_some_and(|ended| {
-        atlas_core::protocol::left_may_run(&ended.left, record.pgid, record.uid)
-    })
 }
 
 fn decode(id: &JobId, bytes: &[u8]) -> Found {

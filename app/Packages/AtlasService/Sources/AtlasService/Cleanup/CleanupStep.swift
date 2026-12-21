@@ -28,7 +28,7 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
   public var job: String?
   /// The name of that job, as the agent gave it or its program's name; nil for every other kind.
   public var name: String?
-  /// The processes that left the stopped job's group and still ran, which Atlas never stopped.
+  /// Process observations recorded with the stopped job, in the service's order.
   public var left: [CleanupProcess]
   /// How many files' collected copies are missing or changed, which cleanup keeps.
   public var notKept: Int
@@ -48,7 +48,7 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
   ///   - unchanged: Whether an installed app is as it was installed; unknown by default.
   ///   - job: The id of the job a stop-job step stops; none by default.
   ///   - name: That job's name; none by default.
-  ///   - left: The processes that left the job's group and still ran; none by default.
+  ///   - left: Process observations recorded with the job, empty by default.
   ///   - notKept: How many files' collected copies are missing or changed; none by default.
   public init(
     number: Int,

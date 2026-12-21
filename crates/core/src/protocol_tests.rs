@@ -570,6 +570,36 @@ fn a_job_expectation_has_exactly_its_fields() {
 }
 
 #[test]
+fn a_group_still_matters_when_a_child_keeps_only_the_real_or_saved_helper_uid() {
+    let mut child = crate::process::info(std::process::id() as i32)
+        .unwrap()
+        .unwrap();
+    child.uid = 0;
+    child.pgid = 100;
+    for (real, saved) in [(503, 0), (0, 503), (503, 503), (0, 0)] {
+        child.ruid = real;
+        child.svuid = saved;
+        let mut checked = Vec::new();
+        let live = job::groups_may_run([99, 99, 100].into_iter(), 503, |group| {
+            checked.push(group);
+            Ok(if group == 100 {
+                vec![child.clone()]
+            } else {
+                Vec::new()
+            })
+        });
+        assert_eq!(checked, [99, 100]);
+        assert_eq!(live, real == 503 || saved == 503);
+    }
+    assert!(job::groups_may_run([100].into_iter(), 503, |_| {
+        Err(crate::error::Error::new(
+            crate::error::Code::State,
+            "lookup failed",
+        ))
+    }));
+}
+
+#[test]
 fn job_ids_and_keys_are_exact() {
     assert!(JobId::parse("7c2e91a04b3f").is_some());
     for id in [

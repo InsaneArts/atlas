@@ -323,7 +323,7 @@ async fn a_reopened_oversized_history_allows_a_new_job_before_supervision() {
             "version": 1, "id": id, "name": "history", "task": null, "session": null,
             "uid": uid(), "boot": boot, "pid": 4312,
             "start": [1761650000_u64, 123456], "pgid": 4312, "state": "ended",
-            "startedAt": now, "endsAt": now, "adopted": number == 0,
+            "startedAt": now, "endsAt": now, "adopted": number == 0, "seen": [],
             "ended": {"how": "exited", "at": now, "signal": null,
                 "exitCode": null, "exitSignal": null, "left": []}
         });

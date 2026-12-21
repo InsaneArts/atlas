@@ -174,7 +174,8 @@ impl Loaded {
                     })
                 })
                 .collect(),
-            unlisted: None,
+            running: Default::default(),
+            unlisted: false,
         }
     }
 

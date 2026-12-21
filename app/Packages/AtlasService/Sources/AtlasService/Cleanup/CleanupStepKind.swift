@@ -5,6 +5,8 @@ public enum CleanupStepKind: String, Equatable, Sendable {
   case checkOutputs = "check-outputs"
   /// Quits the apps that run from the session's copies.
   case quit
+  /// Checks for work the helper may have started without a local job record.
+  case findJobs = "find-jobs"
   /// Stops one background job a task of the session started.
   case stopJob = "stop-job"
   /// Rolls back an environment plan the session applied in the helper.

@@ -2490,7 +2490,7 @@ async fn an_exclusive_run_is_pinned_and_releases_its_turn_on_every_outcome() {
         };
         answer(
             &mut inventory,
-            json!({"ok":true,"op":"job","action":"show","jobs":jobs}),
+            json!({"ok":true,"op":"job","action":"show","checkedSupervision":true,"jobs":jobs}),
         )
         .await;
         if matches!(outcome, "job" | "incomplete") {

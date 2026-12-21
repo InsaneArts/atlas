@@ -1,12 +1,10 @@
 //! Views of background jobs and collected files: what was started or
 //! stopped, the jobs of a task, the end of a job's output, and the copies
-//! a collection kept. Processes Atlas left running and files it did not
-//! collect are always said.
+//! a collection kept. Include recorded processes and uncollected files.
 use super::{Rendered, beside_failure, failed, items, observe::warnings, style, text};
 use serde_json::Value;
 
-/// A job that was started or stopped: its ID and how far it got, then the
-/// processes that left its group, which still run.
+/// A job's ID and progress, followed by its process history.
 pub(super) fn job(value: &Value) -> String {
     let id = value["id"].as_str().unwrap_or("?");
     let mut lines = vec![match value["state"].as_str() {
@@ -27,7 +25,7 @@ pub(super) fn job(value: &Value) -> String {
     lines.join("\n")
 }
 
-/// A task's jobs, one a line, with what each left running.
+/// A task's jobs, one a line, with each job's process history.
 pub(super) fn jobs(value: &Value) -> String {
     let jobs = value["jobs"].as_array().map_or(&[][..], Vec::as_slice);
     let mut lines = Vec::new();
@@ -112,12 +110,14 @@ fn how_said(how: &str) -> &str {
         "on-console" => "the helper came on screen",
         "gone" => "found gone",
         "restarted" => "the Mac restarted",
-        "leader-gone" => "its first process is gone, so Atlas signalled nothing",
+        "leader-gone" => {
+            "its first process was gone, so Atlas sent no further signals to the group"
+        }
         other => other,
     }
 }
 
-/// The processes `value` says still run outside the job, never signalled.
+/// The observations the helper recorded for this job.
 fn left(value: &Value) -> Option<String> {
-    super::remaining_processes(&value["left"]).map(|left| format!("  {}", style::dim(left)))
+    super::process_history(&value["left"]).map(|left| format!("  {}", style::dim(left)))
 }

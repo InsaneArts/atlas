@@ -318,12 +318,17 @@ once. It keeps running after the command, and after your session, for up
 to `--timeout` (an hour unless given, at most a day). `atlas job list`
 shows this task's jobs, `atlas job log ID` the end of a job's output, and
 `atlas job stop ID` ends it: TERM, then KILL after `--grace` seconds. Stop
-every job you started before you finish. `left` lists processes that
-left the job's group and still run; Atlas does not stop them, so say so in
-your report. Atlas also ends jobs when the person stops agents or the
-helper comes on screen. A job whose first process is gone ends
-`how: leader-gone`: Atlas signals nothing of it, and `left` lists what
-still runs. A job never sends keys or clicks itself; use Atlas's commands
+every job you started before you finish. Atlas also ends jobs when the
+person stops agents or the helper comes on screen.
+
+Report any entries in `left` as process history. Atlas records processes
+seen outside the job's group or in it after the leader was gone. A PID
+can appear in several groups. The processes may since have exited.
+With `how: leader-gone`, Atlas sent no further signals once the leader was
+gone. Earlier signals may have reached the group. Never use a saved PID
+to stop a process yourself.
+
+A job never sends keys or clicks itself. Use Atlas's commands
 for that. After a lost session, `atlas job list --all` shows every job,
 and `atlas job stop ID --task KEY` stops one of an earlier task
 (`atlas job log ID --task KEY` reads its output). `mismatch` on a job

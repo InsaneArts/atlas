@@ -46,6 +46,12 @@ pub(super) fn stop_reply(record: &Record, came_to: StopCameTo) -> Value {
 }
 
 /// The reply to a stop of a job that has already ended.
-pub(super) fn already_ended(record: &Record) -> Value {
+pub(super) fn already_ended(record: &Record, boot: &str) -> Value {
+    if record.unresolved(boot) {
+        return refusal(JobRefusal::Unobserved, super::HISTORY_FULL, &record.id);
+    }
+    if record.state.live() {
+        return refused_by(&Verdict::Unknown, &record.id);
+    }
     stop_reply(record, StopCameTo::AlreadyEnded(true))
 }

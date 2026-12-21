@@ -202,6 +202,13 @@ impl Info {
     pub fn owned_by(&self, uid: u32) -> bool {
         self.zombie || self.ruid == uid || self.svuid == uid
     }
+
+    /// Whether a live process may still act as this account, including by
+    /// restoring its saved UID. This is only evidence against idleness and
+    /// never authorizes sending a signal.
+    pub fn may_run_as(&self, uid: u32) -> bool {
+        !self.zombie && (self.uid == uid || self.owned_by(uid))
+    }
 }
 
 /// `struct kinfo_proc` of `sys/sysctl.h`, laid out as the 64-bit macOS SDK
@@ -354,12 +361,22 @@ const SSTOP: u8 = 4;
 /// `p_stat` of a process that has exited and is not yet reaped.
 const SZOMB: u8 = 5;
 
+/// The exact spelling of `kern.bootsessionuuid`. A damaged identity or
+/// case change must not be mistaken for evidence of a different boot.
+pub fn canonical_boot(boot: &str) -> bool {
+    boot.len() == 36
+        && boot.bytes().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => byte == b'-',
+            _ => matches!(byte, b'0'..=b'9' | b'A'..=b'F'),
+        })
+}
+
 /// This boot's identity, `kern.bootsessionuuid`: unaffected by changes to
 /// the clock.
 ///
 /// # Errors
 ///
-/// Returns an error when the system does not say.
+/// Returns an error when the system does not provide a canonical boot UUID.
 #[allow(unsafe_code, reason = "FFI: kern.bootsessionuuid has no safe binding")]
 pub fn boot() -> Result<String> {
     let mut boot = [0_u8; 37];
@@ -374,18 +391,20 @@ pub fn boot() -> Result<String> {
             0,
         )
     };
-    if status != 0 || size != std::mem::size_of_val(&boot) {
+    if status != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
-    CStr::from_bytes_with_nul(&boot)
-        .map_err(invalid_boot)?
+    let invalid = || Error::new(Code::State, "Invalid boot session UUID");
+    if size != boot.len() {
+        return Err(invalid());
+    }
+    let boot = CStr::from_bytes_with_nul(&boot)
+        .map_err(|error| invalid().with_source(error))?
         .to_str()
-        .map(str::to_owned)
-        .map_err(invalid_boot)
-}
-
-fn invalid_boot(cause: impl std::error::Error + Send + Sync + 'static) -> Error {
-    Error::new(Code::State, "Invalid boot session UUID").with_source(cause)
+        .map_err(|error| invalid().with_source(error))?;
+    canonical_boot(boot)
+        .then(|| boot.to_owned())
+        .ok_or_else(invalid)
 }
 
 /// The exact start time of any account's process, an unreaped one

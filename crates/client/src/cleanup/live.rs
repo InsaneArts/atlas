@@ -144,22 +144,24 @@ impl Hands for Live<'_> {
         }
     }
 
-    async fn job(&self, id: &JobId) -> Result<Shown> {
-        crate::jobs::show(self.client, id).await
+    async fn job(&self, task: &Key, id: &JobId) -> Result<Shown> {
+        crate::jobs::show_for_cleanup(self.client, task, id).await
     }
 
-    async fn jobs_of(&self, session: &Key, task: Option<&Key>) -> Result<Vec<Job>> {
+    async fn jobs_of(
+        &self,
+        session: &Key,
+        task: Option<&Key>,
+    ) -> Result<crate::jobs::Inventory<Job>> {
         Ok(crate::jobs::of_session(self.client, session, task)
             .await?
-            .into_iter()
-            .filter_map(|job| {
+            .select(|job| {
                 Some(Job {
                     task: job.task?,
                     id: job.id,
                     name: job.name,
                 })
-            })
-            .collect())
+            }))
     }
 
     async fn stop_job(&self, task: &Key, id: &JobId) -> Result<JobEnd> {

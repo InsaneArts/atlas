@@ -199,14 +199,14 @@ impl Mutation<'_> {
             Self::JobStart { uid, .. } => {
                 matches!(JobReply::deserialize(reply), Ok(JobReply::Start { job }) if job_started(*uid, &job))
             }
-            Self::JobStop { id, .. } => match JobReply::deserialize(reply) {
+            Self::JobStop { id, expected, .. } => match JobReply::deserialize(reply) {
                 Ok(JobReply::Stop(Stopped { job, came_to })) => {
                     let confirmed = match came_to {
-                        StopCameTo::Signalled(signal) => signal == "SIGTERM",
-                        StopCameTo::AlreadyEnded(ended) => ended,
-                        StopCameTo::AlreadyStopping(stopping) => stopping,
+                        StopCameTo::Signalled(signal) => signal == "SIGTERM" && job.stopping(),
+                        StopCameTo::AlreadyEnded(ended) => ended && job.confirmed_end(),
+                        StopCameTo::AlreadyStopping(stopping) => stopping && job.stopping(),
                     };
-                    id.as_str() == job.id.as_str() && confirmed
+                    **id == job.id && job.expected().as_ref() == Some(*expected) && confirmed
                 }
                 _ => false,
             },

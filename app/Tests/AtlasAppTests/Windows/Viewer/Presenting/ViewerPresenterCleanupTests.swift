@@ -433,8 +433,8 @@ struct ViewerPresenterCleanupTests {
     #expect(ViewerPresenter.cleanupSteps(mixed) == ["Stops 2 background jobs"])
   }
 
-  @Test("the receipt says which processes left a stopped job and how many collected files are not kept")
-  func theReceiptSaysWhatLeftAJobAndWhatIsNotKept() {
+  @Test("the receipt shows a job's process history and how many collected files are not kept")
+  func theReceiptShowsProcessHistoryAndWhatIsNotKept() {
     let applied = CleanupReply(
       state: .blocked,
       steps: [
@@ -464,7 +464,7 @@ struct ViewerPresenterCleanupTests {
         Fact(name: "Check the collected files", value: "Couldn't: a collected copy is missing or changed. Try again."),
         Fact(name: "Not kept here", value: "2 collected files; the helper keeps them"),
         Fact(name: "Stop the background job web", value: "Done"),
-        Fact(name: "Still running", value: "sleep; Atlas didn't stop it"),
+        Fact(name: "Process history", value: "sleep · current status unknown"),
         Fact(name: "Stop the background job worker", value: "Couldn't: the job is still stopping. Try again."),
         Fact(name: "Stop a background job", value: "Couldn't: the job is no longer the process Atlas started"),
         Fact(name: "Stop a background job", value: "Couldn't: part of the job runs as another account"),
@@ -473,6 +473,45 @@ struct ViewerPresenterCleanupTests {
     )
     #expect(ViewerPresenter.cleanupNotice(applied) == ViewerWords.cleanupOutputsNotKept)
     #expect(!ViewerPresenter.cleanupReceipt(applied).contains { $0.value.contains("/Users/atlas") }, "never a path")
+  }
+
+  @Test("the receipt keeps each observation when one process was recorded in two groups")
+  func theReceiptKeepsEachObservationWhenOneProcessWasRecordedInTwoGroups() throws {
+    let receipt = """
+      {"steps":[{"n":1,"do":"stop-job","state":"done","name":"web","left":[
+        {"name":"sleep","pid":4313,"pgid":4316},
+        {"name":"node","pid":4315,"pgid":4312},
+        {"name":"sleep","pid":4313,"pgid":4314}
+      ]}]}
+      """
+    let reply = try JSONDecoder()
+      .decode(CleanupReply.self, from: Data(receipt.utf8))
+    #expect(
+      ViewerPresenter.cleanupReceipt(reply) == [
+        Fact(name: "Stop the background job web", value: "Done"),
+        Fact(name: "Process history", value: "sleep, node and sleep · current status unknown"),
+      ]
+    )
+  }
+
+  @Test("A partial job list names the check and asks the person to check the helper version")
+  func incompleteBackgroundJobDiscovery() throws {
+    let preview = try JSONDecoder()
+      .decode(CleanupReply.self, from: Data(#"{"steps":[{"n":1,"do":"find-jobs"}]}"#.utf8))
+    #expect(ViewerPresenter.cleanupSteps(preview) == ["Checks for background jobs"])
+    let receipt = """
+      {"steps":[{"n":1,"do":"find-jobs","state":"failed","reason":"daemon","retry":true}]}
+      """
+    let reply = try JSONDecoder()
+      .decode(CleanupReply.self, from: Data(receipt.utf8))
+    #expect(
+      ViewerPresenter.cleanupReceipt(reply) == [
+        Fact(
+          name: "Check for background jobs",
+          value: "Atlas couldn't verify every background job. Check the helper's Atlas version and try again."
+        )
+      ]
+    )
   }
 
   @Test("a cleanup held back by a helper it could not reach says so, apart from a Stop")

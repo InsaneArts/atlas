@@ -64,6 +64,7 @@ struct Fake {
     daemon_jobs: RefCell<Vec<plan::Job>>,
     /// Whether the helper's list of its jobs cannot be read.
     unlisted: Cell<bool>,
+    partial: Cell<bool>,
     /// Whether the helper's records of its copies cannot be read.
     unread_plans: Cell<bool>,
     /// Whether an earlier outcome is unknown.
@@ -197,7 +198,11 @@ impl Hands for Fake {
             .unwrap_or_default()
     }
 
-    async fn job(&self, id: &atlas_core::protocol::JobId) -> Result<atlas_core::protocol::Shown> {
+    async fn job(
+        &self,
+        _: &Key,
+        id: &atlas_core::protocol::JobId,
+    ) -> Result<atlas_core::protocol::Shown> {
         self.job_reads.set(self.job_reads.get() + 1);
         let shown = self
             .jobs
@@ -208,17 +213,24 @@ impl Hands for Fake {
         Ok(serde_json::from_value(shown).unwrap())
     }
 
-    async fn jobs_of(&self, _: &Key, task: Option<&Key>) -> Result<Vec<plan::Job>> {
+    async fn jobs_of(
+        &self,
+        _: &Key,
+        task: Option<&Key>,
+    ) -> Result<crate::jobs::Inventory<plan::Job>> {
         if self.unlisted.get() {
             return Err(Error::new(Code::Transport, "The helper did not answer"));
         }
-        Ok(self
-            .daemon_jobs
-            .borrow()
-            .iter()
-            .filter(|job| task.is_none_or(|task| job.task == *task))
-            .cloned()
-            .collect())
+        Ok(crate::jobs::Inventory {
+            incomplete: self.partial.get().then_some("partial list"),
+            jobs: self
+                .daemon_jobs
+                .borrow()
+                .iter()
+                .filter(|job| task.is_none_or(|task| job.task == *task))
+                .cloned()
+                .collect(),
+        })
     }
 
     async fn stop_job(&self, _: &Key, id: &atlas_core::protocol::JobId) -> Result<run::JobEnd> {

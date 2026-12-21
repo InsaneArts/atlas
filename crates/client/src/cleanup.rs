@@ -170,8 +170,8 @@ async fn observe(hands: &impl Hands, steps: &[Entry]) -> Result<Preview> {
     let installs = run::installs_answer(hands, &bundles).await?;
     let mut jobs = Vec::new();
     for entry in &to_run {
-        if let Step::StopJob { job, .. } = &entry.step {
-            let state = match hands.job(job).await {
+        if let Step::StopJob { job, task, .. } = &entry.step {
+            let state = match hands.job(task, job).await {
                 Ok(Shown::Later(row)) => row["state"].clone(),
                 Ok(shown) => shown
                     .state()
@@ -408,13 +408,15 @@ async fn others(hands: &impl Hands, scope: &Scope, loaded: &Loaded) -> plan::Oth
     let mut others = loaded.others();
     match hands.jobs_of(&scope.session, scope.task.as_ref()).await {
         Ok(listed) => {
-            for job in listed {
+            others.unlisted = listed.incomplete.is_some();
+            for job in listed.jobs {
+                others.running.insert(job.id.clone());
                 if !others.jobs.iter().any(|known| known.id == job.id) {
                     others.jobs.push(job);
                 }
             }
         }
-        Err(error) => others.unlisted = Some(error.error),
+        Err(_) => others.unlisted = true,
     }
     others
 }

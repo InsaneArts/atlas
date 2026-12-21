@@ -38,12 +38,10 @@ const OLDER: &str = "The helper is running an older Atlas that cannot keep backg
 const POLL: Duration = Duration::from_millis(200);
 /// How long a stop waits beyond its grace for the job to end.
 const BEYOND_GRACE: Duration = Duration::from_secs(5);
-/// What a stop says of processes still running.
-const LEFT_RUNNING: &str = "These processes are still running; Atlas did not stop them.";
-/// What a stop says of processes still running once the job's leader was
-/// gone, in its group or out of it.
-const LEADER_GONE: &str =
-    "The job's first process ended, so Atlas did not stop these processes. They are still running.";
+/// A recorded process may have exited since Atlas observed it.
+const LEFT_GROUP: &str = "Processes recorded outside the job's group may still be running.";
+/// The job's group may already have received a signal before its leader exited.
+const LEADER_GONE: &str = "Atlas sent no further signals to the group once its leader was gone. The recorded processes may still be running.";
 
 /// Start `argv` as a background job named `name` (its program's name
 /// unless given) that Atlas stops after `lifetime`. Control is held until
@@ -174,29 +172,60 @@ pub async fn stop(
     let acknowledged = stop_held(client, id, &found.expected, grace).await?;
     drop(ownership);
 
-    Ok(waited_for(client, id, grace, &acknowledged, found).await)
+    waited_for(client, id, grace, &acknowledged, found).await
 }
 
 /// The reply to a stop the helper acknowledged as `acknowledged`, once the
 /// job ended or the wait for it ran out, with no control held: the person,
 /// other agents and a signal all go on meanwhile. How it ended is noted in
-/// the record of the task it belongs to.
+/// the record of the task it belongs to. A refusal to report the job can
+/// clear on the next read, so keep polling without sending another stop.
 async fn waited_for(
     client: &Client,
     id: &JobId,
     grace: Duration,
     acknowledged: &Stopped,
     found: Found,
-) -> Value {
+) -> Result<Value> {
     let started = Instant::now();
     let already_ended = matches!(acknowledged.came_to, StopCameTo::AlreadyEnded(true));
     let mut shown = Shown::Job(Box::new(acknowledged.job.clone()));
+    let mut unobserved = None;
     if !already_ended {
         let until = grace + BEYOND_GRACE;
         while shown.state() != Some(JobState::Ended) && started.elapsed() < until {
             tokio::time::sleep(POLL).await;
-            if let Ok(now) = show(client, id).await {
-                shown = now;
+            match show(client, id).await {
+                Ok(now)
+                    if now.job().is_some_and(|job| {
+                        &job.id != id || job.expected().as_ref() != Some(&found.expected)
+                    }) =>
+                {
+                    unobserved = Some(identity_changed(id));
+                }
+                Ok(now)
+                    if now
+                        .job()
+                        .is_some_and(|job| job.confirmed_end() || job.stopping()) =>
+                {
+                    shown = now;
+                    unobserved = None;
+                }
+                Err(error)
+                    if error.code == Code::Job
+                        && refusal_of(&error) == Some(JobRefusal::Unobserved) =>
+                {
+                    unobserved = Some(error);
+                }
+                _ => {
+                    unobserved.get_or_insert_with(|| {
+                        Error::new(
+                            Code::Job,
+                            "Atlas could not confirm the job's state after the stop",
+                        )
+                        .with("reason", json!(JobRefusal::Unobserved))
+                    });
+                }
             }
         }
     }
@@ -205,6 +234,24 @@ async fn waited_for(
         .job()
         .and_then(entry)
         .map(|entry| note(client, found.owner.as_ref(), entry));
+    if let Some(error) = unobserved {
+        // The mutation was acknowledged. Its last known state cannot tell
+        // us whether the job is still stopping or has already ended.
+        let mut error = error
+            .with("id", json!(id))
+            .with("waitedMs", json!(atlas_core::time::ms(started.elapsed())))
+            .with(
+                "next",
+                json!("The helper acknowledged the stop. Use atlas job list to check whether the job ended."),
+            );
+        if let StopCameTo::Signalled(signal) = &acknowledged.came_to {
+            error = error.with("signal", json!(signal));
+        }
+        if found.checked == Checked::Helper {
+            error = error.with("checkedAgainst", json!("helper"));
+        }
+        return Err(error);
+    }
     let mut reply = stopped(id, &shown, started.elapsed());
     if matches!(noted, Some(Ok(Noted::Disagrees))) {
         reply["mismatch"] = json!(true);
@@ -216,7 +263,7 @@ async fn waited_for(
     if found.checked == Checked::Helper {
         reply["checkedAgainst"] = json!("helper");
     }
-    reply
+    Ok(reply)
 }
 
 /// What a stop checks a job against, and where it notes how it ended.
@@ -237,20 +284,49 @@ enum Checked {
     Helper,
 }
 
+fn listed_job(client: &Client, task: &Key, id: &JobId) -> Option<JobEntry> {
+    Store::at(client.output_dir().ok()?)
+        .load(task)?
+        .job(id)
+        .cloned()
+}
+
+fn identity_changed(id: &JobId) -> Error {
+    Error::new(Code::Job, "The job no longer matches its recorded process")
+        .with("reason", json!(JobRefusal::Identity))
+        .with("id", json!(id))
+}
+
+/// Cleanup may finish an ended job without asking for a stop. Check the
+/// same task's saved identity here too. An unconfirmed start can have
+/// only the helper's record, which must name this task.
+pub(crate) async fn show_for_cleanup(client: &Client, task: &Key, id: &JobId) -> Result<Shown> {
+    let shown = show(client, id).await?;
+    let job = shown.job().ok_or_else(|| identity_changed(id))?;
+    let matches = match listed_job(client, task, id) {
+        Some(saved) => job.expected().as_ref() == Some(&saved.expected),
+        None => job.task.as_ref() == Some(task),
+    };
+    if &job.id != id || !matches {
+        return Err(identity_changed(id));
+    }
+    if job.state == JobState::Ended && !job.confirmed_end() {
+        return Err(
+            Error::new(Code::Job, "The helper did not confirm how the job ended")
+                .with("reason", json!(JobRefusal::Unobserved))
+                .with("id", json!(id)),
+        );
+    }
+    Ok(shown)
+}
+
 /// What job `id` is, as a task's record says (the one `task` names, else
 /// this command's), else as the helper's says when the job is this task's
 /// or no task's; and which task's record to note how it ended in.
 async fn expected_for(client: &Client, id: &JobId, task: Option<&Key>) -> Result<Found> {
-    let store = client.output_dir().ok().map(Store::at);
-    let listed = |key: &Key| {
-        store
-            .as_ref()
-            .and_then(|store| store.load(key))
-            .and_then(|record| record.job(id).cloned())
-    };
     let mine = client.task.as_ref().map(|task| task.key());
     let owner = task.or(mine);
-    if let Some(entry) = owner.and_then(listed) {
+    if let Some(entry) = owner.and_then(|task| listed_job(client, task, id)) {
         return Ok(Found {
             expected: entry.expected,
             owner: owner.cloned(),
@@ -316,7 +392,7 @@ pub(crate) async fn stop_for_cleanup(client: &Client, task: &Key, id: &JobId) ->
         Err(error) => return Err(error),
     };
     let acknowledged = stop_held(client, id, &found.expected, JOB_GRACE).await?;
-    Ok(waited_for(client, id, JOB_GRACE, &acknowledged, found).await)
+    waited_for(client, id, JOB_GRACE, &acknowledged, found).await
 }
 
 /// The refusal of `command` (stop or log) of job `id`, which belongs to
@@ -374,8 +450,8 @@ async fn mutate(client: &Client, mutation: Mutation<'_>) -> Result<Value> {
     }
 }
 
-/// How a stop that was waited for reads: how the job ended and what left
-/// its group, or that it is still stopping. Pure, for tests.
+/// After waiting for a stop, report the job's end and recorded processes
+/// or say that the job is still stopping.
 fn stopped(id: &JobId, shown: &Shown, waited: Duration) -> Value {
     let waited_ms = atlas_core::time::ms(waited);
     let ended = shown
@@ -419,7 +495,7 @@ fn stopped(id: &JobId, shown: &Shown, waited: Duration) -> Value {
         reply["next"] = json!(if how == Some(How::LeaderGone) {
             LEADER_GONE
         } else {
-            LEFT_RUNNING
+            LEFT_GROUP
         });
     }
     reply
@@ -502,8 +578,8 @@ pub const JOB_RUNNING: &str =
 
 /// Refuse while any background job in the helper may still have processes:
 /// one that is starting, running or stopping, one whose record can't be
-/// read or that a later Atlas shows in another shape, and one that ended but
-/// left processes that still run as the helper. The helper's own list is
+/// read or that a later Atlas shows in another shape, and one whose recorded
+/// processes or groups may still run as the helper. The helper's own list is
 /// read, once and bounded; unlike [`list`], a list that can't be read,
 /// decoded or completed refuses, and the task's records never stand in.
 ///
@@ -528,10 +604,11 @@ fn require_idle(client: &Client, inventory: Result<Vec<Shown>>, uid: Option<u32>
         )
         .with_source(cause)
     })?;
-    if jobs.iter().any(|job| {
-        uid.is_some_and(|uid| !job.job().is_some_and(|view| view.ended_in(uid)))
-            || may_run(job, &client.desktop())
-    }) {
+    let busy = match uid {
+        Some(uid) => !verified_idle(&jobs, uid),
+        None => jobs.iter().any(|job| may_run(job, &client.desktop())),
+    };
+    if busy {
         return Err(Error::new(Code::Busy, JOB_RUNNING)
             .held_by(atlas_core::error::Holder::Agent)
             .with("running", json!("job")));
@@ -539,9 +616,16 @@ fn require_idle(client: &Client, inventory: Result<Vec<Shown>>, uid: Option<u32>
     Ok(())
 }
 
-/// Whether the job `shown` may still have processes in `desktop`. Only a
-/// job that ended, with every process it left gone or no longer the
-/// desktop's, has none.
+/// Use a boot change only for a complete inventory of the verified account.
+fn verified_idle(jobs: &[Shown], uid: u32) -> bool {
+    atlas_core::process::boot().is_ok_and(|boot| {
+        jobs.iter()
+            .all(|row| row.job().is_some_and(|job| job.idle_on(uid, &boot)))
+    })
+}
+
+/// An ended job is clear only when none of its recorded processes or
+/// groups can still be running in `desktop`.
 fn may_run(shown: &Shown, desktop: &Desktop) -> bool {
     let Some(job) = shown.job() else {
         return true;
@@ -552,11 +636,9 @@ fn may_run(shown: &Shown, desktop: &Desktop) -> bool {
     }
 }
 
-/// A job as `job list` shows it: always its identity and times; whether
-/// it was adopted, how its stop goes and the last signal sent, when known;
-/// how it ended once its state is ended; and the processes that left its
-/// group or that its leader left behind, which still run and were never
-/// signalled.
+/// A job's identity, times, adoption, stop progress, last signal and outcome.
+/// Preserve every recorded process and group, including earlier groups
+/// for the same PID.
 fn listed_view(shown: &Shown) -> Value {
     let Some(job) = shown.job() else {
         return json!(shown);
@@ -851,6 +933,30 @@ pub(crate) async fn show(client: &Client, id: &JobId) -> Result<Shown> {
     })
 }
 
+/// A partial inventory can authorize a verified stop, never the absence
+/// of other work. Keep its diagnostic when selecting a session or task.
+#[derive(Debug)]
+pub(crate) struct Inventory<T> {
+    pub(crate) jobs: Vec<T>,
+    pub(crate) incomplete: Option<&'static str>,
+}
+
+impl<T> Inventory<T> {
+    pub(crate) fn complete(self) -> Result<Vec<T>> {
+        match self.incomplete {
+            Some(reason) => Err(Error::new(Code::Protocol, reason)),
+            None => Ok(self.jobs),
+        }
+    }
+
+    pub(crate) fn select<U>(self, pick: impl FnMut(T) -> Option<U>) -> Inventory<U> {
+        Inventory {
+            jobs: self.jobs.into_iter().filter_map(pick).collect(),
+            incomplete: self.incomplete,
+        }
+    }
+}
+
 /// The jobs the helper's records give to `task` of host session
 /// `session` (every task of it without one) that may still run, for a
 /// cleanup to stop.
@@ -858,20 +964,28 @@ pub(crate) async fn of_session(
     client: &Client,
     session: &Key,
     task: Option<&Key>,
-) -> Result<Vec<JobView>> {
-    let jobs = shown_all(client).await?;
-    Ok(jobs
-        .iter()
-        .filter_map(Shown::job)
-        .filter(|job| job.state.live())
-        .filter(|job| job.session.as_ref() == Some(session))
-        .filter(|job| {
-            job.task
+) -> Result<Inventory<JobView>> {
+    let mut inventory = inventory_from(&job_inventory(client).await?)?;
+    if inventory.jobs.iter().any(|row| {
+        row.job()
+            .is_none_or(|job| !job.state.live() && !job.confirmed_end())
+    }) {
+        inventory
+            .incomplete
+            .get_or_insert("The helper could not identify every background job");
+    }
+    Ok(inventory.select(|row| {
+        let Shown::Job(job) = row else {
+            return None;
+        };
+        (job.state.live()
+            && job.session.as_ref() == Some(session)
+            && job
+                .task
                 .as_ref()
-                .is_some_and(|theirs| task.is_none_or(|task| task == theirs))
-        })
-        .cloned()
-        .collect())
+                .is_some_and(|owner| task.is_none_or(|task| task == owner)))
+        .then_some(*job)
+    }))
 }
 
 /// Every job as the helper shows it now, or why it cannot say.
@@ -897,30 +1011,38 @@ async fn complete_inventory(client: &Client) -> Result<Vec<Shown>> {
 }
 
 fn complete_from(reply: &Value) -> Result<Vec<Shown>> {
-    let jobs = shown_from(reply)?;
-    if reply["jobs"].as_array().is_none_or(|rows| {
-        rows.iter()
-            .any(|row| row["state"] == "ended" && !row["left"].is_array())
-    }) {
-        return Err(Error::new(
-            Code::Protocol,
-            "The helper's background job inventory is incomplete",
-        ));
-    }
-    Ok(jobs)
+    inventory_from(reply)?.complete()
 }
 
 fn shown_from(reply: &Value) -> Result<Vec<Shown>> {
+    inventory_from(reply).map(|inventory| inventory.jobs)
+}
+
+fn inventory_from(reply: &Value) -> Result<Inventory<Shown>> {
     if reply["ok"] != true {
         return Err(refused(reply));
     }
-    match JobReply::deserialize(reply) {
-        Ok(JobReply::Show(Showing::Every { jobs })) => Ok(jobs),
-        _ => Err(Error::new(
+    let Ok(JobReply::Show(Showing::Every {
+        jobs,
+        checked_supervision,
+    })) = JobReply::deserialize(reply)
+    else {
+        return Err(Error::new(
             Code::Protocol,
             "The helper did not report its background jobs",
-        )),
-    }
+        ));
+    };
+    let incomplete = if !checked_supervision {
+        Some("The helper cannot confirm all supervised jobs. Update Atlas and restart the helper.")
+    } else if reply["jobs"].as_array().is_none_or(|rows| {
+        rows.iter()
+            .any(|row| row["state"] == "ended" && !row["left"].is_array())
+    }) {
+        Some("The helper's background job inventory is incomplete")
+    } else {
+        None
+    };
+    Ok(Inventory { jobs, incomplete })
 }
 
 /// The task's record's entry for a job the helper shows as `job`.
