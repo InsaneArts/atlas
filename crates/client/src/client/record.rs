@@ -323,8 +323,13 @@ impl Client {
 
     /// Record that a command began, so what it does shows while it runs;
     /// the row it ends with stands for it after.
-    pub(super) async fn record_start(&self, request: &Value) -> Result<()> {
-        self.recorded(request, &json!({"ok": null}), Duration::ZERO, Step::Start)
+    pub(super) async fn record_start(&self, request: &Value, exclusive: bool) -> Result<()> {
+        let step = if exclusive {
+            Step::ReservedStart
+        } else {
+            Step::Start
+        };
+        self.recorded(request, &json!({"ok": null}), Duration::ZERO, step)
             .await
     }
 
@@ -444,7 +449,11 @@ impl Client {
             gathering.flush()?;
         }
 
-        activity_log::append(directory, &row)?;
+        if step == Step::ReservedStart {
+            activity_log::try_append_start(directory, &row)?;
+        } else {
+            activity_log::append(directory, &row)?;
+        }
         if let Some(session) = self.host_session.as_ref().filter(|_| row.session.is_some()) {
             note_logged(session.key(), atlas_core::time::now_ms());
         }
@@ -455,7 +464,7 @@ impl Client {
     /// coordinates, window titles, output or image payloads reach it: only
     /// what `Doing` names.
     pub(super) fn row(&self, request: &Value, reply: &Value, elapsed: Duration, step: Step) -> Row {
-        let start = step == Step::Start;
+        let start = step != Step::End;
         let ok = worked(reply);
         let mut row = Row {
             operation: Op::of(request),

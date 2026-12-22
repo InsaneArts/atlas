@@ -593,8 +593,8 @@ pub(super) fn close(value: &Value) -> String {
     line
 }
 
-/// What a close left of Atlas's copies: those another session made, and
-/// those that could not be removed.
+/// What a close left of Atlas's copies: those another session made, those
+/// an app may still use, and those that could not be removed.
 fn copies_left(value: &Value) -> String {
     let copies = |count: u64| text::amount(count, "copy", "copies");
     let mut said = String::new();
@@ -602,6 +602,12 @@ fn copies_left(value: &Value) -> String {
         said.push_str(&style::dim(format!(
             " · kept {} another session made",
             copies(others)
+        )));
+    }
+    if let Some(used) = value["inUse"].as_array().filter(|used| !used.is_empty()) {
+        said.push_str(&style::dim(format!(
+            " · kept {} an app may still use",
+            copies(u64::try_from(used.len()).unwrap_or(u64::MAX))
         )));
     }
     if let Some(failed) = value["failed"]

@@ -884,3 +884,26 @@ async fn every_look_at_the_screen_is_refused_while_the_person_signs_in() {
     client.controller.end_private().unwrap();
     lease.release();
 }
+
+#[tokio::test]
+async fn a_missing_update_override_reaches_the_updaters_own_preflight_and_stays_blocked() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = root.path().join("missing.toml");
+    let command = parse(&["update", "--force", "--allow-unnotarized"])
+        .unwrap()
+        .command
+        .unwrap();
+    let policy = Policy::of(&command);
+    // An early return from the generic Stop gate would propagate this tag.
+    let load = || {
+        atlas_core::config::Config::load(&settings)
+            .and_then(Client::new)
+            .map_err(|error| error.with("fromFactory", json!(true)))
+    };
+    let error = execute_with(&settings, command, &policy, None, &load, true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, atlas_core::error::Code::Config);
+    assert!(!error.details.contains_key("fromFactory"));
+    assert!(!settings.exists());
+}

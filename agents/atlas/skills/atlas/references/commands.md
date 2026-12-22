@@ -959,7 +959,7 @@ Usage: atlas close [OPTIONS] <--app <APP>|--all>
 
 Options:
       --app <APP>
-          The app's name, as `atlas apps` lists it
+          The app's name, as `atlas apps` lists it, its bundle's file name, its bundle ID or the full path it runs from in the helper
 
       --all
           Quit every app left open, another agent's too (not Atlas or macOS's own)
@@ -1085,7 +1085,7 @@ Examples:
 ```text
 Run a command in the helper and print its output.
 
-The command starts in the helper's home and finds programs where readiness looks for them: the helper's .local/bin and .cargo/bin, Homebrew, /usr/local/bin and the system folders. It is stopped after --timeout seconds (20 unless given, at most 600). Other agents may act while it runs; recovery, restart and updates answer busy until it ends. Atlas exits 1 when the command's exit code is not 0 or it was stopped, with the reply still ok. For a server or worker that must keep running, use atlas job start.
+The command starts in the helper's home and finds programs where readiness looks for them: the helper's .local/bin and .cargo/bin, Homebrew, /usr/local/bin and the system folders. It is stopped after --timeout seconds (20 unless given, at most 600). Other commands can act while it runs unless you add --exclusive. Recovery, restart and updates cannot proceed until the command ends. Atlas exits 1 when the command's exit code is not 0 or it was stopped, with the reply still ok. For a server or worker that must keep running, use atlas job start.
 
 Usage: atlas run [OPTIONS] -- <COMMAND>...
 
@@ -1094,6 +1094,9 @@ Arguments:
           The program and its arguments, after `--`
 
 Options:
+      --exclusive
+          Reserve the helper against every other Atlas action, this session's too, until exit. Refuses active commands and jobs. Reads, Take Control and Stop stay available
+
       --timeout <SECONDS>
           Seconds before the command is stopped, 1 to 600
           
@@ -1114,6 +1117,7 @@ Global options:
 
 Examples:
   atlas run -- /bin/sh -c 'ls "$HOME/atlas-work"'
+  atlas run --exclusive --timeout 600 -- ./run-ui-tests.sh
   atlas run --timeout 300 -- xcodebuild test-without-building -xctestrun Tests.xctestrun
 ```
 
@@ -1808,7 +1812,7 @@ Global options:
 ```text
 Update Atlas, checking its signature first.
 
-Verifies the release's checksum, Developer ID signature and version, then moves the helper onto it. Defers while another session or a background job is active; --allow-disrupt permits interrupting it.
+Verifies the release's checksum, Developer ID signature and version, then moves the helper onto it. Before setup, it replaces only the app. Defers while another session or a background job is active; --allow-disrupt permits interrupting it.
 
 Usage: atlas update [OPTIONS]
 

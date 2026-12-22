@@ -1,3 +1,4 @@
+import AsyncSupportTesting
 import Foundation
 import os
 
@@ -29,7 +30,7 @@ nonisolated final class RetriedReleaseProtocol: URLProtocol {
   ///
   /// - Parameter secret: The session's unique path component.
   static func forget(_ secret: String) {
-    scripts.withLock { $0.removeValue(forKey: secret) }
+    _ = scripts.withLock { $0.removeValue(forKey: secret) }
   }
 
   /// Handles every request in this private session.
@@ -38,11 +39,16 @@ nonisolated final class RetriedReleaseProtocol: URLProtocol {
   /// - Returns: True.
   override class func canInit(with request: URLRequest) -> Bool { true }
 
-  /// Keeps the request unchanged.
+  /// A network timeout also calls stopLoading. It must outlast all three waits for the retry,
+  /// the manual clock's sleeper and the cancellation so only the coordinator can pass the test.
   ///
   /// - Parameter request: The request.
-  /// - Returns: The request.
-  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  /// - Returns: The same request with a deadline beyond those waits.
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest {
+    var scripted = request
+    scripted.timeoutInterval = 4 * (Ceiling.work / .seconds(1))
+    return scripted
+  }
 
   /// Refuses the first request; later ones stay unanswered until cancelled.
   override func startLoading() {

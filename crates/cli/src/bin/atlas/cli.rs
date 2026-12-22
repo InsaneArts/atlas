@@ -335,7 +335,8 @@ pub(super) enum Command {
     /// them) stay.
     #[command(group(clap::ArgGroup::new("which").required(true).args(["app", "all"])))]
     Close {
-        /// The app's name, as `atlas apps` lists it.
+        /// The app's name, as `atlas apps` lists it, its bundle's file name, its bundle ID or
+        /// the full path it runs from in the helper.
         #[arg(long)]
         app: Option<String>,
         /// Quit every app left open, another agent's too (not Atlas or macOS's own).
@@ -373,12 +374,12 @@ pub(super) enum Command {
     /// The command starts in the helper's home and finds programs where
     /// readiness looks for them: the helper's .local/bin and .cargo/bin,
     /// Homebrew, /usr/local/bin and the system folders. It is stopped after
-    /// --timeout seconds (20 unless given, at most 600). Other agents may
-    /// act while it runs; recovery, restart and updates answer busy until
-    /// it ends. Atlas exits 1 when the command's exit code is not 0 or it
+    /// --timeout seconds (20 unless given, at most 600). Other commands can
+    /// act while it runs unless you add --exclusive. Recovery, restart and
+    /// updates cannot proceed until the command ends. Atlas exits 1 when the command's exit code is not 0 or it
     /// was stopped, with the reply still ok. For a server or worker that
     /// must keep running, use atlas job start.
-    Run(Run),
+    Run(AgentRun),
     /// Keep a server or worker running in the helper, and stop it.
     ///
     /// A job starts in the helper's home like run, in a session and process
@@ -448,7 +449,7 @@ pub(super) enum Command {
     Switch(Switch),
     /// Update Atlas, checking its signature first.
     ///
-    /// Verifies the release's checksum, Developer ID signature and version, then moves the helper onto it. Defers while another session or a background job is active; --allow-disrupt permits interrupting it.
+    /// Verifies the release's checksum, Developer ID signature and version, then moves the helper onto it. Before setup, it replaces only the app. Defers while another session or a background job is active; --allow-disrupt permits interrupting it.
     Update(Update),
     /// Set Atlas up, step by step (safe to run again).
     ///
@@ -993,6 +994,17 @@ pub(super) struct Update {
     /// Only say whether a newer release is out; install nothing.
     #[arg(long, conflicts_with_all = ["allow_unnotarized", "force"])]
     pub(super) check: bool,
+}
+
+#[derive(clap::Args)]
+pub(super) struct AgentRun {
+    /// Reserve the helper against every other Atlas action, this session's
+    /// too, until exit. Refuses active commands and jobs. Reads, Take Control
+    /// and Stop stay available.
+    #[arg(long)]
+    pub(super) exclusive: bool,
+    #[command(flatten)]
+    pub(super) run: Run,
 }
 
 #[derive(clap::Args)]

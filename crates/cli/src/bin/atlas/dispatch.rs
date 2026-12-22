@@ -210,7 +210,9 @@ async fn execute_with(
 
     // The person's stop refuses an agent's change at its start; one already
     // under way is the input service's to cut off.
-    if policy.changes_helper() {
+    // Update checks Stop on the client it holds through the swap. Before
+    // first setup it can replace the app without a helper to ask.
+    if policy.changes_helper() && !matches!(command, Command::Update(_)) {
         client()?.require_going().await?;
     }
 
@@ -274,7 +276,7 @@ async fn carry_out(
         }
         Command::InputService(args) => input_service(args).await,
         Command::SetupHelper(args) => crate::user::setup::setup_helper(&args),
-        Command::Update(args) => update::run(config, args, host, allow_disrupt).await,
+        Command::Update(args) => update::run(config, args, client, allow_disrupt).await,
         Command::UpdateFinish => update::update_finish(config, host, allow_disrupt).await,
         Command::PictureAfter { before, ended } => {
             client()?.picture_after(&before, ended).await?;
@@ -406,12 +408,16 @@ async fn carry_out(
         Command::Collect { files, max_size } => {
             atlas_client::collect::collect(&client()?, &files, max_size).await
         }
-        // Control is held only while the command starts: other agents may
-        // act while it runs.
-        Command::Run(args) => client()?
-            .run_beside(args.argv, Duration::from_secs(args.timeout))
-            .await
-            .map(with_output),
+        Command::Run(args) => {
+            let client = client()?;
+            let timeout = Duration::from_secs(args.run.timeout);
+            if args.exclusive {
+                client.run_exclusive(args.run.argv, timeout).await
+            } else {
+                client.run_beside(args.run.argv, timeout).await
+            }
+            .map(with_output)
+        }
         Command::Restart => restart(&client()?).await,
         Command::Logout { force, yes } => logout(&client()?, force, yes).await,
     }

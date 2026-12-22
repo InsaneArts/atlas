@@ -27,17 +27,12 @@ pub(super) fn snapshot_expect(pid: i64, starts: &BTreeMap<i64, Start>) -> Result
     Expect::from_instance(Instance::new(pid as i32, start))
 }
 
-/// An app's identity from the helper's app list, when every process of
-/// that name agrees on its bundle. Ambiguous names never borrow an ID.
+/// Resolve a launch by any app alias only when the matching processes
+/// agree on their identity. Input keeps its own target selection below.
 pub(super) fn named_app<'a>(apps: &'a AppList, name: &str) -> Option<&'a AppRow> {
-    let mut named = apps
-        .rows()
-        .iter()
-        .filter(|app| app.name().is_some_and(|app| same_text(app, name)));
+    let mut named = apps.rows().iter().filter(|app| app.answers_to(name));
     let first = named.next()?;
-    named
-        .all(|app| app.bundle_id() == first.bundle_id())
-        .then_some(first)
+    named.all(|app| first.same_app(app)).then_some(first)
 }
 
 /// The app an element command is about: a PID, or a name that must resolve

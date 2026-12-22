@@ -162,9 +162,11 @@ async fn each_stop_cause_preserves_its_reply_and_escalation() {
         (Some(Cancel::Left), false),
         (Some(Cancel::Stopping), false),
         (Some(Cancel::OnConsole), false),
+        (Some(Cancel::Person), false),
         (Some(Cancel::Left), true),
         (Some(Cancel::Stopping), true),
         (Some(Cancel::OnConsole), true),
+        (Some(Cancel::Person), true),
     ] {
         let mut child = Child::new(RUN);
         let argv = child.argv("stubborn");
@@ -236,6 +238,10 @@ async fn each_stop_cause_preserves_its_reply_and_escalation() {
             Some(Cancel::Stopping) => assert_eq!(
                 reply,
                 interrupted(Code::Restart, "The helper stopped while the command ran")
+            ),
+            Some(Cancel::Person) => assert_eq!(
+                reply,
+                interrupted(Code::Stopped, "The person stopped agents")
             ),
             Some(Cancel::OnConsole) => assert_eq!(
                 reply,
@@ -454,7 +460,12 @@ async fn a_child_exit_does_not_imply_its_pipe_closed() {
 
 #[tokio::test]
 async fn cancellation_after_exit_leaves_the_descendant_running() {
-    for reason in [Cancel::Left, Cancel::Stopping, Cancel::OnConsole] {
+    for reason in [
+        Cancel::Left,
+        Cancel::Stopping,
+        Cancel::OnConsole,
+        Cancel::Person,
+    ] {
         let mut child = Child::new(RUN);
         let argv = child.argv("pipe");
         let (sender, mut receiver) = mpsc::channel(EVENTS);
@@ -478,6 +489,7 @@ async fn cancellation_after_exit_leaves_the_descendant_running() {
             .await
             .unwrap();
         let expected = match reason {
+            Cancel::Person => interrupted(Code::Stopped, "The person stopped agents"),
             Cancel::Left => interrupted(Code::Transport, "The client went away"),
             Cancel::Stopping => {
                 interrupted(Code::Restart, "The helper stopped while the command ran")

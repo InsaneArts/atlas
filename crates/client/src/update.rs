@@ -205,18 +205,18 @@ fn private_folder(path: &Path) -> std::io::Result<()> {
         .create(path)
 }
 
-/// One update at a time on this account, held until dropped. Updates share
-/// a scratch folder and sweep each other's staging copies otherwise.
+/// One update or helper selection at a time on this account, held until
+/// dropped. Setup must not publish a new helper during app replacement.
 #[derive(Debug)]
 pub struct Exclusive {
     _lock: atlas_core::files::LockFile,
 }
 
-/// Take the update lock, or say another update is running.
+/// Take the update lock without waiting for another update or setup.
 ///
 /// # Errors
 ///
-/// Returns update-lock storage failures or refuses a concurrent update owner.
+/// Returns update-lock storage failures or refuses a concurrent owner.
 pub fn exclusive() -> Result<Exclusive> {
     exclusive_in(&caches()?)
 }
@@ -231,7 +231,8 @@ fn exclusive_in(directory: &Path) -> Result<Exclusive> {
         open_lock_file(&path, LockOpen::ReadWrite).map_err(|error| Error::writing(&path, error))?;
 
     lock.try_lock_exclusive().map_err(|error| {
-        problem("Another atlas update is running. Wait for it to finish.").with_source(error)
+        problem("Another atlas update or setup is running. Wait for it to finish.")
+            .with_source(error)
     })?;
 
     Ok(Exclusive {

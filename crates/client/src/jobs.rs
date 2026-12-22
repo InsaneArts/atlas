@@ -592,6 +592,11 @@ pub async fn require_none(client: &Client) -> Result<()> {
     require_idle(client, shown_all(client).await, None)
 }
 
+/// An exclusive run needs a complete inventory from the verified account.
+pub(crate) async fn require_quiet(client: &Client, uid: u32) -> Result<()> {
+    require_idle(client, complete_inventory(client).await, Some(uid))
+}
+
 /// Require a complete inventory from the verified account before inferring
 /// that no other task's command could act. A job this command's own task
 /// started, such as the server whose page it opens, is no one else's.

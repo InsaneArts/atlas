@@ -50,10 +50,15 @@ fn window_snapshot_identities_are_read_but_never_appear_in_the_public_window_row
 fn an_app_row_is_named_by_its_shown_or_file_name() {
     let row = app_row(json!({
         "name": "Éditeur de texte",
+        "bundleId": "com.apple.TextEdit",
         "executable": "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit",
     }));
     assert!(app_named(&row, "éditeur de texte"));
     assert!(app_named(&row, "TextEdit"));
+    assert!(
+        !app_named(&row, "com.apple.TextEdit"),
+        "an alias for close never redirects input"
+    );
     assert!(
         !app_named(&row, "Contents"),
         "a folder on the way is not a name"
@@ -124,6 +129,27 @@ fn an_app_name_keeps_its_identity_only_when_its_processes_agree() {
         )
         .is_none()
     );
+}
+
+#[test]
+fn launch_aliases_preserve_the_display_name_and_ambiguous_aliases_have_no_identity() {
+    let app = json!({"pid": 10, "name": "Éditeur de texte", "bundleId": "com.apple.TextEdit",
+        "executable": "/System/Applications/TextEdit.app/Contents/MacOS/TextEdit"});
+    let apps = AppList::decode(json!({"ok": true, "apps": [app]})).unwrap();
+    for alias in [
+        "TextEdit.app",
+        "TEXTEDIT",
+        "éditeur de texte",
+        "com.apple.textedit",
+    ] {
+        let found = named_app(&apps, alias).unwrap();
+        assert_eq!(found.name(), Some("Éditeur de texte"), "{alias}");
+        assert_eq!(found.bundle_id(), Some("com.apple.TextEdit"));
+    }
+    let other = json!({"pid": 11, "name": "TextEdit", "bundleId": "dev.example.other"});
+    let apps = AppList::decode(json!({"ok": true, "apps": [app, other]})).unwrap();
+    assert!(named_app(&apps, "TextEdit").is_none());
+    assert_eq!(named_app(&apps, "com.apple.TextEdit").unwrap().pid(), 10);
 }
 
 fn app_row(mut fields: Value) -> crate::client::AppRow {

@@ -103,6 +103,7 @@ pub(super) fn hello(
 
     let mut capabilities = vec![
         SESSION_PIN,
+        atlas_core::protocol::EXCLUSIVE_RUN,
         APP_PARTS,
         READ,
         RGB_STREAM,

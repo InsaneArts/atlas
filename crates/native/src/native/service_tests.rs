@@ -44,6 +44,15 @@ async fn run(
         .map_err(|failure| failure.reply())
 }
 
+/// [`super::reply`] to a client that has gone. A child another test is
+/// starting can hold a copy of the client's end for a moment, so this end
+/// stops sending first and the reply always fails.
+async fn reply_to_none(stream: &mut UnixStream, result: Result<Value>) -> Result<()> {
+    // Already not connected is as good.
+    let _ = stream.shutdown().await;
+    super::reply(stream, result).await
+}
+
 fn service(marker: &std::path::Path) -> super::Service {
     let epoch = atlas_core::session::InputEpoch {
         uid: 0,
@@ -1333,7 +1342,7 @@ async fn an_abandoned_read_does_not_degrade_the_service() {
                 }
                 Err(error) => Err(error),
             };
-            super::reply(&mut server, result).await
+            reply_to_none(&mut server, result).await
         });
         operations
             .connections
@@ -1373,7 +1382,7 @@ async fn a_failed_refusal_reply_does_not_degrade_the_service()
         assert_eq!(error.error, "Hold requires a boolean on");
         assert!(!error.uncertain);
         assert!(matches!(*phase.borrow(), super::ConnectionPhase::Refusal));
-        super::reply(&mut server, refusal).await
+        reply_to_none(&mut server, refusal).await
     });
     service
         .operations
@@ -1429,7 +1438,7 @@ async fn an_abandoned_ownership_refusal_keeps_the_current_controller_healthy() {
             // The refusal is answered only once its client has gone.
             decided.send(()).unwrap();
             leaving.await.unwrap();
-            super::reply(&mut server, Err(refusal)).await
+            reply_to_none(&mut server, Err(refusal)).await
         });
         operations
             .connections
@@ -1517,7 +1526,7 @@ async fn a_lost_mutation_reply_keeps_recovery_pending() {
         work.await.unwrap();
         effect.send(()).unwrap();
         delivery.await.unwrap();
-        super::reply(&mut server, Ok(json!({"ok": true, "performed": 1}))).await
+        reply_to_none(&mut server, Ok(json!({"ok": true, "performed": 1}))).await
     });
     operations
         .connections
@@ -1592,7 +1601,7 @@ async fn reset_settles_completed_connections_without_hiding_later_failures() {
                     effect.send(()).unwrap();
                     delivery.await.unwrap();
                     assert!(!panic, "private connection failure");
-                    super::reply(&mut server, Ok(json!({"ok": true, "performed": 1}))).await
+                    reply_to_none(&mut server, Ok(json!({"ok": true, "performed": 1}))).await
                 });
                 operations
                     .connections

@@ -108,6 +108,7 @@ fn requests_parse_into_operations() {
     assert_eq!(
         parse(br#"{"op":"run","argv":["/bin/echo","hi"],"timeoutMs":3000}"#),
         Ok(Request::Run {
+            exclusive: false,
             argv: vec!["/bin/echo".into(), "hi".into()],
             timeout: Duration::from_millis(3000),
             pin: None
@@ -817,4 +818,13 @@ fn a_sound_request_reads_or_sets_whether_the_helper_is_muted() {
         refused(r#"{"op":"sound","muted":"yes"}"#)["error"],
         "\"muted\" must be true or false"
     );
+}
+
+#[test]
+fn exclusive_commands_require_a_valid_session_pin() {
+    let invalid = parse(br#"{"op":"run","argv":[],"session":0}"#).unwrap_err();
+    assert_eq!(invalid["error"], r#"run requires a non-empty "argv" array"#);
+    assert!(parse(br#"{"op":"run","argv":["true"],"exclusive":true}"#).is_err());
+    assert!(parse(br#"{"op":"run","argv":["true"],"exclusive":1}"#).is_err());
+    assert!(matches!(parse(br#"{"op":"run","argv":["true"],"session":{"securitySessionId":42,"displayId":7},"exclusive":true}"#),Ok(Request::Run{exclusive:true,pin:Some(_),..})));
 }

@@ -122,6 +122,8 @@ pub const APP_PARTS: &str = "app-parts";
 /// The daemon capability to refuse a request meant for another session of
 /// the helper, as its hello lists it.
 pub const SESSION_PIN: &str = "session-pin";
+/// The helper stops an exclusive command even if its client is suspended.
+pub const EXCLUSIVE_RUN: &str = "exclusive-run";
 
 /// The helper session a request was verified in: the daemon refuses it in
 /// any other, so a helper that logged in again is never read as the one
@@ -324,19 +326,25 @@ requests! { request =>
         crop: crop(request)?,
     }),
     "run" Run {
+        exclusive: bool,
         argv: Vec<String>,
         timeout: Duration,
         pin: Option<SessionPin>,
-    } = Ok(Request::Run {
-        argv: argv(request, "run")?,
-        timeout: millis(
+    } = {
+        let argv = argv(request, "run")?;
+        let timeout = millis(
             request,
             "timeoutMs",
             Duration::from_millis(1)..=RUN_TIMEOUT_MAX,
             Some(RUN_TIMEOUT),
-        )?,
-        pin: pin(request)?,
-    }),
+        )?;
+        let pin = pin(request)?;
+        let exclusive = boolean(request, "exclusive")?;
+        if exclusive && pin.is_none() {
+            return Err(bad("An exclusive run requires its verified session"));
+        }
+        Ok(Request::Run { argv, timeout, pin, exclusive })
+    },
     /// Background jobs: start, stop, stop every one, show, read a log.
     "job" Job(JobRequest) = job(request).map(Request::Job),
     /// Part of a file in the helper, or its digest.

@@ -231,28 +231,33 @@ pub(super) fn update(value: &Value) -> Rendered {
 
     let to = version(value["to"].as_str().unwrap_or(""));
 
+    let done = if value["resumed"] == true {
+        format!("{} Finished the earlier update", style::ok())
+    } else {
+        format!("{} Updated Atlas to {to}", style::ok())
+    };
+
     // Nothing was set up yet, so there was no helper to move.
     if helper["next"] == "atlas init" {
+        let reopen = if value["reopen"] == true {
+            "\n  Quit and open Atlas again: its window still runs the old version."
+        } else {
+            ""
+        };
         return Rendered::out(format!(
-            "{} Updated Atlas to {to}\n  Run {} to set up the helper.",
-            style::ok(),
+            "{done}{reopen}\n  Run {} to set up the helper.",
             style::cmd("atlas init")
         ));
     }
 
-    let mut lines = vec![if value["resumed"] == true {
-        format!("{} Finished the earlier update", style::ok())
-    } else {
-        format!("{} Updated Atlas to {to}", style::ok())
-    }];
+    let mut lines = vec![done];
 
-    let refreshed = helper["agents"]["refreshed"]
+    let refreshed = helper["agents"]["agents"]
         .as_array()
-        .map(Vec::len)
-        .unwrap_or(0);
+        .is_some_and(|agents| agents.iter().any(|agent| agent["ok"] == true));
     let mut facts = vec!["the helper runs it now".to_owned()];
 
-    if refreshed > 0 {
+    if refreshed {
         facts.push("agent plugins refreshed".to_owned());
     }
 
