@@ -149,7 +149,7 @@ tools! { none;
     SendInput => ("send_input", "Send input", "Send the person's clicks, scrolls and keys to the helper while they have control.", Views, Change, json!({"type": "object", "properties": {"frame": {"type": "string"}, "actions": {"type": "array", "items": {"type": "object"}, "maxItems": ACTIONS}}, "required": ["frame", "actions"], "additionalProperties": false}), App),
     Activity => ("activity", "Activity", "Everything done in the helper lately, newest first, with the pictures taken around it: every session's, or one session's by its key (empty for Terminal's).", Views, Read, json!({"type": "object", "properties": {"session": {"type": "string"}}, "additionalProperties": false}), App),
     Picture => ("picture", "Picture", "One picture from the activity: a screenshot an agent took, or the screen just before an agent's step; as a thumbnail, or full size as the tiles that changed since the picture named by since.", Views, Read, json!({"type": "object", "properties": {"name": {"type": "string"}, "full": {"type": "boolean"}, "since": {"type": "string"}}, "required": ["name"], "additionalProperties": false}), App),
-    SwitchHelper => ("switch_helper", "Switch to the Helper", "Lock the screen so the person can log in to the helper.", Views, Change, none, App),
+    SwitchHelper => ("switch_helper", "Switch to the Helper", "Show the login window so the person can log in to the helper.", Views, Change, none, App),
     LogOutHelper => ("log_out_helper", "Log Out the Helper", "Log the helper out; its apps quit.", Views, Change, none, App),
     CloseView => ("view_close", "", "Close this Atlas view's private context.", ViewContexts, Change, none, Context),
 }

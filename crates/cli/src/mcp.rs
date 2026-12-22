@@ -470,8 +470,8 @@ impl Server {
         self.status_result().await
     }
 
-    /// Lock the person's screen so they can log in to the helper there;
-    /// refused (`not-ready`), with nothing locked, while a new login could
+    /// Show the login window so the person can log in to the helper there;
+    /// refused (`not-ready`), with nothing shown, while a new login could
     /// hang.
     async fn switch_helper(&self) -> Result<Value> {
         match self.client.desktop().kind() {

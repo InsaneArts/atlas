@@ -1477,7 +1477,7 @@ const KEPT: &[(&str, &str, &str)] = &[
     (
         "crates/cli/src/mcp/resources.rs",
         "tools! #1",
-        "switching to the helper is offered as locking this Mac's screen, here and in the view's script",
+        "switching to the helper is offered as showing this Mac's login window, here and in the view's script",
     ),
     (
         "crates/cli/src/ui/render/act.rs",
@@ -1487,7 +1487,7 @@ const KEPT: &[(&str, &str, &str)] = &[
     (
         "crates/cli/src/ui/render/manage.rs",
         "switch",
-        "a switch is told as this Mac's screen locked",
+        "a switch is told as this Mac's login window shown, or its screen locked",
     ),
     (
         "crates/cli/src/viewer/app.rs",

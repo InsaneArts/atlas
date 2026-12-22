@@ -1637,15 +1637,15 @@ Global options:
 ## atlas switch
 
 ```text
-Lock the screen so you can switch to the helper.
+Show the login window so you can switch to the helper.
 
-You log in on the lock screen; Atlas never sees a password.
+You log in there; Atlas never sees a password. If only your own account shows, move the pointer over it to see the others.
 
 Usage: atlas switch [OPTIONS] [ACCOUNT]
 
 Arguments:
   [ACCOUNT]
-          The account you will choose on the lock screen (the helper by default)
+          The account you will choose at the login window (the helper by default)
 
 Options:
       --lock
@@ -1655,7 +1655,7 @@ Options:
           List the accounts you can switch to
 
       --yes
-          Lock without asking first
+          Go ahead without asking first
 
   -h, --help
           Print help (see a summary with '-h')

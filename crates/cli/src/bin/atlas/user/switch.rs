@@ -1,6 +1,7 @@
 //! Switching this Mac to the user desktop: its login window, with the
-//! helper's account to choose.
+//! helper's account to choose, or any account where none is known.
 use crate::{cli, prompt};
+use atlas_cli::ui::progress::say;
 use atlas_core::error::{Code, Error, Result};
 use serde_json::{Value, json};
 
@@ -35,11 +36,22 @@ pub(crate) fn switch_on_this_mac(
 
     if !args.yes {
         let question = match &target {
-            Some(account) => format!(
-                "Lock the screen so you can switch to {}?",
-                account.real_name.as_deref().unwrap_or(&account.name)
-            ),
-            None => "Lock the screen now?".to_owned(),
+            Some(account) => {
+                let name = account.real_name.as_deref().unwrap_or(&account.name);
+                if atlas_cli::ui::interactive() {
+                    say(&atlas_client::user::switch::where_to_find(name));
+                }
+
+                format!("Show the login window so you can switch to {name}?")
+            }
+            None if args.lock => "Lock the screen now?".to_owned(),
+            None => {
+                if atlas_cli::ui::interactive() {
+                    say(atlas_client::user::switch::WHERE_TO_FIND_ANY);
+                }
+
+                "Show the login window so you can switch accounts?".to_owned()
+            }
         };
 
         if !prompt::confirm(&question, true, "pass --yes")? {
@@ -49,6 +61,7 @@ pub(crate) fn switch_on_this_mac(
 
     match target {
         Some(account) => atlas_client::user::switch::to(&account),
-        None => atlas_client::user::switch::lock_screen(),
+        None if args.lock => atlas_client::user::switch::lock_screen(),
+        None => atlas_client::user::switch::to_any(),
     }
 }

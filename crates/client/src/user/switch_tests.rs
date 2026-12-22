@@ -107,6 +107,142 @@ fn an_on_console_session_is_checked_before_locking_and_success_requires_confirma
 }
 
 #[test]
+fn the_login_window_is_asked_for_only_from_this_logins_own_screen() {
+    for state in [json!(false), Value::Null] {
+        let mut proof = console_proof();
+        proof["onConsole"] = state;
+        let error = show_login_window_using(
+            503,
+            || Ok(proof),
+            Some(|| -> i32 { panic!("an off-console session must never switch") }),
+            || panic!("a refused switch must never be awaited"),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, Code::NotReady);
+    }
+    let mut other = console_proof();
+    other["uid"] = json!(501);
+    let error = show_login_window_using(
+        503,
+        || Ok(other),
+        Some(|| -> i32 { panic!("an unverified session must never switch") }),
+        || panic!("a refused switch must never be awaited"),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, Code::Identity);
+}
+
+#[test]
+fn the_login_window_counts_only_once_this_login_has_left_the_screen() {
+    for (status, left, shown) in [(0, true, LoginWindow::Shown), (0, false, LoginWindow::Late)] {
+        let waited = std::cell::Cell::new(false);
+        let result = show_login_window_using(
+            503,
+            || Ok(console_proof()),
+            Some(|| status),
+            || {
+                waited.set(true);
+                left
+            },
+        );
+        assert_eq!(result.unwrap(), shown);
+        assert!(waited.get());
+    }
+    assert_eq!(
+        show_login_window_using(
+            503,
+            || Ok(console_proof()),
+            Some(|| 22),
+            || panic!("a refused call is not awaited"),
+        )
+        .unwrap(),
+        LoginWindow::Refused
+    );
+    assert_eq!(
+        show_login_window_using(
+            503,
+            || Ok(console_proof()),
+            None::<fn() -> i32>,
+            || panic!("a missing call is not awaited"),
+        )
+        .unwrap(),
+        LoginWindow::Refused
+    );
+}
+
+#[test]
+fn the_screen_locks_only_where_the_login_window_did_not_come_up() {
+    let locked = || Ok(json!({"ok": true, "locked": true}));
+    let refused = || Err(off_screen());
+    let never = || -> bool { panic!("a lock that held settles the switch") };
+
+    assert!(
+        hand_over(
+            LoginWindow::Shown,
+            || panic!("a shown login window is never locked over"),
+            never,
+        )
+        .unwrap()
+    );
+    assert!(!hand_over(LoginWindow::Refused, locked, never).unwrap());
+    assert_eq!(
+        hand_over(LoginWindow::Refused, refused, || {
+            panic!("a refused call cannot have shown the login window")
+        })
+        .unwrap_err()
+        .code,
+        Code::NotReady
+    );
+    assert!(!hand_over(LoginWindow::Late, locked, never).unwrap());
+    // The login window arriving late is what makes the lock fail.
+    assert!(hand_over(LoginWindow::Late, refused, || true).unwrap());
+    assert_eq!(
+        hand_over(LoginWindow::Late, refused, || false)
+            .unwrap_err()
+            .code,
+        Code::NotReady
+    );
+}
+
+#[test]
+fn a_switch_says_where_the_person_chooses_the_account() {
+    assert_eq!(
+        handed_over("Atlas", true),
+        json!({
+            "ok": true,
+            "loginWindow": true,
+            "choose": "Atlas",
+            "next": "At the login window, choose Atlas and log in. If only your own account shows there, move the pointer over it to see Atlas.",
+        })
+    );
+    assert_eq!(
+        handed_over("Atlas", false),
+        json!({
+            "ok": true,
+            "locked": true,
+            "choose": "Atlas",
+            "next": "On the lock screen, click Switch User, choose Atlas and log in.",
+        })
+    );
+    assert_eq!(
+        handed_over_to_any(true),
+        json!({
+            "ok": true,
+            "loginWindow": true,
+            "next": "At the login window, choose the account and log in. If only one account shows there, move the pointer over it to see the others.",
+        })
+    );
+    assert_eq!(
+        handed_over_to_any(false),
+        json!({
+            "ok": true,
+            "locked": true,
+            "next": "On the lock screen, click Switch User, choose the account and log in.",
+        })
+    );
+}
+
+#[test]
 fn only_ordinary_logins_are_offered() {
     let listing =
         "_spotlight 89\nroot 0\ndaemon 1\n_unknown 99\natlastest 502\ntheiskaa 501\nnobody -2\n";

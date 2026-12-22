@@ -111,7 +111,7 @@ Installing requires an agent session or `ATLAS_SESSION`. Use the bundle filename
 
 | Command       | Use it to                                                                                      |
 | ------------- | ---------------------------------------------------------------------------------------------- |
-| `switch`      | Lock the screen so you can choose another login. `--list` only lists accounts.                 |
+| `switch`      | Show the login window so you can choose another login. `--list` only lists accounts.           |
 | `monitor`     | Open Atlas's native viewer, or use `--terminal` for a Kitty graphics terminal pane.            |
 | `restart`     | Recover the helper and confirm a new hidden session before clearing an unknown action outcome. |
 | `logout`      | Log the helper out. Apps quit and you must log in again before using it.                       |

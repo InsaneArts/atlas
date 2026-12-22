@@ -389,7 +389,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Lock the screen so the person can log in to the helper.",
+    "description": "Show the login window so the person can log in to the helper.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {},

@@ -13,7 +13,7 @@ nonisolated enum HelperWords {
   /// The menu item that asks to switch this Mac's screen to the helper.
   static let switchItem = "Switch to the Helper…"
   /// Switch to the Helper…'s tooltip, in the panel and Settings.
-  static let switchHelp = "Lock your screen so you can log in to the helper"
+  static let switchHelp = "Open the login window so you can log in to the helper"
   /// The menu item that asks to log the helper out.
   static let logOutItem = "Log Out the Helper…"
   /// Recover refused while a viewer or an agent's work holds the helper.

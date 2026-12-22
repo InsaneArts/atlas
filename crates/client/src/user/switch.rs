@@ -1,10 +1,12 @@
 //! `atlas switch`: switching to another login, such as the helper. It
-//! locks the screen; the person picks the account on the lock screen and
-//! types its password there. Nothing here sees or stores a password.
+//! shows the login window; the person picks the account there and types
+//! its password. Nothing here sees or stores a password.
 //!
 //! The login framework's per-account switch takes an undocumented
-//! dictionary, and its login-window call does nothing from a command-line
-//! process, so the screen lock (confirmed by the window server) is used.
+//! dictionary, so its login-window call is used, which shows every account
+//! and leaves this login running. A lock screen may offer no way to another
+//! account, so the screen is locked only where the login window did not
+//! come up.
 use atlas_core::error::{Code, Error, Result};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -121,7 +123,12 @@ fn login_symbol(symbol: &std::ffi::CStr) -> Result<extern "C" fn() -> i32> {
     const FRAMEWORK: &std::ffi::CStr =
         c"/System/Library/PrivateFrameworks/login.framework/Versions/A/login";
 
-    let unavailable = || Error::new(Code::Switch, "This macOS cannot lock the screen from here");
+    let unavailable = || {
+        Error::new(
+            Code::Switch,
+            "This macOS cannot lock the screen or show the login window from here",
+        )
+    };
 
     // SAFETY: a NUL-terminated path; the handle stays open for the process.
     let handle = unsafe { libc::dlopen(FRAMEWORK.as_ptr(), libc::RTLD_LAZY) };
@@ -195,9 +202,7 @@ fn lock_screen_using(
 ) -> Result<Value> {
     // Read this process's graphical session immediately before the call.
     if !on_screen(uid, session)? {
-        return Err(not_ready(
-            "this login must be on screen at the Mac to switch accounts or lock the screen.",
-        ));
+        return Err(off_screen());
     }
     lock();
 
@@ -209,6 +214,97 @@ fn lock_screen_using(
     }
 
     Ok(json!({"ok": true, "locked": true}))
+}
+
+/// Whether this login, `uid`'s, is known to be off the Mac's screen now.
+fn left(uid: u32) -> bool {
+    on_screen(uid, atlas_native::native::session_info).is_ok_and(|on| !on)
+}
+
+/// Wait up to `seconds` for this login, `uid`'s, to leave the screen.
+fn left_within(uid: u32, seconds: u64) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    while std::time::Instant::now() < deadline {
+        if left(uid) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+
+    false
+}
+
+/// What asking macOS for the login window came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginWindow {
+    /// It took the screen: this login is behind it.
+    Shown,
+    /// This macOS has no such call, or refused it.
+    Refused,
+    /// macOS accepted the call, and this login is still on screen.
+    Late,
+}
+
+/// Show the login window with its account list, leaving this login running
+/// behind it; confirmed by this login leaving the screen, not assumed. The
+/// caller must be on the console.
+fn show_login_window(uid: u32) -> Result<LoginWindow> {
+    show_login_window_using(
+        uid,
+        atlas_native::native::session_info,
+        login_symbol(c"SACSwitchToLoginWindow")
+            .ok()
+            .map(|show| move || show()),
+        || left_within(uid, 10),
+    )
+}
+
+fn show_login_window_using(
+    uid: u32,
+    session: impl FnOnce() -> Result<Value>,
+    show: Option<impl FnOnce() -> i32>,
+    left: impl FnOnce() -> bool,
+) -> Result<LoginWindow> {
+    // Read this process's graphical session immediately before the call.
+    if !on_screen(uid, session)? {
+        return Err(off_screen());
+    }
+    // The call answers at once, and refuses outside a graphical login.
+    if show.is_none_or(|show| show() != 0) {
+        return Ok(LoginWindow::Refused);
+    }
+
+    Ok(if left() {
+        LoginWindow::Shown
+    } else {
+        LoginWindow::Late
+    })
+}
+
+/// Hand the screen over for a switch: to the login window, else to the lock
+/// screen. Whether the login window is what the person now sees.
+///
+/// A lock that fails after macOS accepted the login window is no failure
+/// once this login has `left` the screen: the login window came up late.
+fn hand_over(
+    window: LoginWindow,
+    lock: impl FnOnce() -> Result<Value>,
+    left: impl FnOnce() -> bool,
+) -> Result<bool> {
+    match window {
+        LoginWindow::Shown => Ok(true),
+        LoginWindow::Refused => lock().map(|_| false),
+        LoginWindow::Late => match lock() {
+            Ok(_) => Ok(false),
+            Err(_) if left() => Ok(true),
+            Err(error) => Err(error),
+        },
+    }
+}
+
+/// The refusal for a login that is not on the Mac's screen.
+fn off_screen() -> Error {
+    not_ready("this login must be on screen at the Mac to switch accounts or lock the screen.")
 }
 
 /// How far apart two looks must both find the person using this login
@@ -424,8 +520,9 @@ pub fn check(account: &Account) -> Result<()> {
     ready_to_switch(&target(account), blockers.as_deref())
 }
 
-/// Lock the screen so the person can switch to `account` from it, once
-/// [`check`] lets the switch go ahead.
+/// Show the login window so the person can switch to `account` there, once
+/// [`check`] lets the switch go ahead. Where macOS does not show it, the
+/// screen is locked instead, for the person to switch from the lock screen.
 ///
 /// # Errors
 ///
@@ -433,17 +530,84 @@ pub fn check(account: &Account) -> Result<()> {
 /// the physical switch with the person.
 pub fn to(account: &Account) -> Result<Value> {
     check(account)?;
-    let mut reply = lock_screen()?;
+    let shown = leave()?;
     if account.helper {
         atlas_core::user::login_log::mark(&format!("switch.locked helper={}", account.uid));
     }
-    let name = account.real_name.as_deref().unwrap_or(&account.name);
-    reply["choose"] = json!(name);
-    reply["next"] = json!(format!(
-        "On the lock screen, click Switch User, choose {name} and log in."
-    ));
 
-    Ok(reply)
+    Ok(handed_over(
+        account.real_name.as_deref().unwrap_or(&account.name),
+        shown,
+    ))
+}
+
+/// Show the login window for the person to choose any account there, as
+/// where no settings say which one is the helper. Where macOS does not show
+/// it, the screen is locked instead.
+///
+/// # Errors
+///
+/// Returns macOS switch-request failures. The caller must coordinate the
+/// physical switch with the person.
+pub fn to_any() -> Result<Value> {
+    Ok(handed_over_to_any(leave()?))
+}
+
+/// Hand the screen over now. Whether the login window is what the person
+/// sees, else the lock screen.
+fn leave() -> Result<bool> {
+    let uid = nix::unistd::getuid().as_raw();
+    hand_over(show_login_window(uid)?, lock_screen, || left(uid))
+}
+
+/// Where the person finds `name` at the login window, which can open with
+/// only their own account in view.
+pub fn where_to_find(name: &str) -> String {
+    format!("If only your own account shows there, move the pointer over it to see {name}.")
+}
+
+/// [`where_to_find`] where the account to choose is not known.
+pub const WHERE_TO_FIND_ANY: &str =
+    "If only one account shows there, move the pointer over it to see the others.";
+
+/// What a switch to no account in particular reports, as [`handed_over`].
+fn handed_over_to_any(shown: bool) -> Value {
+    if shown {
+        json!({
+            "ok": true,
+            "loginWindow": true,
+            "next": format!("At the login window, choose the account and log in. {WHERE_TO_FIND_ANY}"),
+        })
+    } else {
+        json!({
+            "ok": true,
+            "locked": true,
+            "next": "On the lock screen, click Switch User, choose the account and log in.",
+        })
+    }
+}
+
+/// What a switch to the account people know as `name` reports: the login
+/// window was `shown`, else the screen locked.
+fn handed_over(name: &str, shown: bool) -> Value {
+    if shown {
+        json!({
+            "ok": true,
+            "loginWindow": true,
+            "choose": name,
+            "next": format!(
+                "At the login window, choose {name} and log in. {}",
+                where_to_find(name)
+            ),
+        })
+    } else {
+        json!({
+            "ok": true,
+            "locked": true,
+            "choose": name,
+            "next": format!("On the lock screen, click Switch User, choose {name} and log in."),
+        })
+    }
 }
 
 #[cfg(test)]

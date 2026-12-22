@@ -250,9 +250,9 @@ fn ready() {
     }
 }
 
-/// Lock the screen for the person, if they want, so they can switch to
-/// the helper `name` (user ID `uid`); otherwise say how. Refused with
-/// `not-ready`, and nothing locked, while a new login could hang.
+/// Show the login window for the person, if they want, so they can switch
+/// to the helper `name` (user ID `uid`); otherwise say how. Refused with
+/// `not-ready`, and nothing shown, while a new login could hang.
 fn offer_lock(name: &str, uid: u32) -> Result<()> {
     let account = atlas_client::user::switch::Account {
         name: name.to_owned(),
@@ -263,36 +263,44 @@ fn offer_lock(name: &str, uid: u32) -> Result<()> {
     // Checked before asking: a new login waits while another could hang it.
     atlas_client::user::switch::check(&account)?;
 
+    say(&format!(
+        "  {}",
+        atlas_client::user::switch::where_to_find(name)
+    ));
     if prompt::confirm(
-        &format!("Lock the screen now so you can switch to {name}?"),
+        &format!("Show the login window now so you can switch to {name}?"),
         true,
         "switch accounts yourself",
     )? {
         match atlas_client::user::switch::to(&account) {
-            Ok(_) => {
+            Ok(reply) => {
                 let _ = LOCKED.set(std::time::Instant::now());
-                done(
-                    "Screen locked",
-                    &format!("click Switch User and choose {name}"),
-                );
+                if reply["loginWindow"] == true {
+                    done("Login window shown", &format!("choose {name} and log in"));
+                } else {
+                    done(
+                        "Screen locked",
+                        &format!("click Switch User and choose {name}"),
+                    );
+                }
             }
             Err(error) if error.code == Code::NotReady => return Err(error),
-            Err(error) => skipped("Screen not locked", &error.error),
+            Err(error) => skipped("Login window not shown", &error.error),
         }
     } else {
         say(&format!(
-            "  To switch: Apple menu › Lock Screen, then Switch User and choose {name}."
+            "  To switch later, run atlas switch and choose {name}."
         ));
     }
 
     Ok(())
 }
 
-/// When init locked the screen for the person to switch to the helper.
+/// When init handed the screen over for the person to switch to the helper.
 static LOCKED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Note in the login timing that the helper reached `step` (`answering`,
-/// `hidden`) this long after init locked the screen for it.
+/// `hidden`) this long after init handed the screen over for it.
 fn mark_since_lock(step: &str) {
     if let Some(locked) = LOCKED.get() {
         atlas_core::user::login_log::mark(&format!(
@@ -543,7 +551,7 @@ async fn start_helper(
     Ok(())
 }
 
-/// Have the person log in to the helper, offering to lock the screen so
+/// Have the person log in to the helper, offering the login window so
 /// they can switch to it, and wait until they have.
 async fn log_in_once(
     client: &Client,

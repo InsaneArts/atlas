@@ -18,7 +18,7 @@ enum NoticeAlert {
   /// - Parameters:
   ///   - title: The notice's title.
   ///   - message: What it says.
-  ///   - switchBack: The account Switch Back locks the screen for, or nil for OK alone.
+  ///   - switchBack: The account Switch Back shows the login window for, or nil for OK alone.
   ///   - commands: The `atlas` Switch Back runs.
   /// - Returns: Never; the process exits.
   static func show(title: String, message: String, switchBack: String?, commands: Commands) -> Never {
