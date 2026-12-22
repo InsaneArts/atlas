@@ -39,7 +39,9 @@ fn attended(program: &str, args: &[&str], why: &str) -> Result<()> {
 
 /// Choose an existing standard account, or (only when asked for, and
 /// confirmed) create one.
-fn choose_helper() -> Result<(account::Account, Identity)> {
+fn choose_helper(
+    exclusion: &atlas_client::update::Exclusive,
+) -> Result<(account::Account, Identity)> {
     let candidates = atlas_client::user::switch::standard_accounts()?;
     let mut items: Vec<String> = candidates
         .iter()
@@ -91,7 +93,7 @@ fn choose_helper() -> Result<(account::Account, Identity)> {
 
     say("macOS asks for your administrator password, then a password for the new account.");
     selected(atlas_cli::user::onboarding::create_helper(
-        &name, FULL_NAME,
+        exclusion, &name, FULL_NAME,
     )?)
 }
 
@@ -318,6 +320,9 @@ pub(crate) async fn run(config_path: &Path, allow_disrupt: bool) -> Result<Value
     ));
     say("");
 
+    // A helper chosen through any settings path affects the same app.
+    // Publish its identity, configuration and shared executable together.
+    let exclusion = atlas_client::update::exclusive()?;
     let linked = setup::installed_app::link_installed_command()?;
     done(
         "Atlas.app",
@@ -326,7 +331,7 @@ pub(crate) async fn run(config_path: &Path, allow_disrupt: bool) -> Result<Value
     done_steps.push(json!({"step": "app", "command": linked}));
     // Kept fresh for this run only, however often it asks.
     let mut rights = setup::AdministratorRights::default();
-    let (config, helper, expected) = helper_step(config_path, &mut rights)?;
+    let (config, helper, expected) = helper_step(&exclusion, config_path, &mut rights)?;
     let name = helper.name.clone();
     // Whether an earlier run already finished setup (decides the first-run steps).
     let settled_before = atlas_client::user::setup::migrate::settled(helper.uid);
@@ -335,6 +340,7 @@ pub(crate) async fn run(config_path: &Path, allow_disrupt: bool) -> Result<Value
     client.allow_disrupt = allow_disrupt;
 
     client.bootstrap_probe()?;
+    drop(exclusion);
 
     // Only a helper that answers in the background with Accessibility can
     // be recovered now; otherwise the steps below start it first.
@@ -408,12 +414,14 @@ pub(crate) async fn run(config_path: &Path, allow_disrupt: bool) -> Result<Value
 
 /// Adapt the account choice and configuration operation to terminal progress.
 fn helper_step(
+    exclusion: &atlas_client::update::Exclusive,
     config_path: &Path,
     rights: &mut setup::AdministratorRights,
 ) -> Result<(Config, account::Account, Identity)> {
     let (config, helper, identity) = atlas_client::user::setup::configuration::configure_helper(
+        exclusion,
         config_path,
-        choose_helper,
+        || choose_helper(exclusion),
         say,
     )?;
     if atlas_cli::user::onboarding::close_attended(helper.uid, Some(&identity), || {

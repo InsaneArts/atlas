@@ -1,4 +1,5 @@
 use super::*;
+use std::fs;
 
 fn temporary_client(config: Config) -> Result<Client> {
     let controller = atlas_control::Controller::at(
@@ -15,6 +16,11 @@ async fn a_waiter_arriving_during_download_refuses_the_swap_under_ownership() {
     use atlas_core::host::Host;
 
     let directory = tempfile::tempdir().unwrap();
+    let request = directory.path().join("onboarding.json");
+    let paths = SetupPaths {
+        home: directory.path(),
+        request: Some(&request),
+    };
     let settings = directory.path().join("config.toml");
     std::fs::write(
         &settings,
@@ -28,8 +34,8 @@ async fn a_waiter_arriving_during_download_refuses_the_swap_under_ownership() {
     let ownership = client.service_change(false).await.unwrap();
     preflight(
         &settings,
-        &directory.path().join("new-atlas"),
-        Some(&client),
+        paths,
+        Some((&client, &directory.path().join("new-atlas"))),
     )
     .await
     .unwrap();
@@ -41,8 +47,8 @@ async fn a_waiter_arriving_during_download_refuses_the_swap_under_ownership() {
         std::time::Duration::from_secs(1),
         preflight(
             &settings,
-            &directory.path().join("new-atlas"),
-            Some(&client),
+            paths,
+            Some((&client, &directory.path().join("new-atlas"))),
         ),
     )
     .await
@@ -94,7 +100,17 @@ async fn updates_and_handover_refuse_active_work_before_replacing_anything() {
     for force in [false, true] {
         let error = tokio::time::timeout(
             Duration::from_secs(1),
-            update_using(&settings, false, force, None, None, false, temporary_client),
+            run(
+                &settings,
+                crate::cli::Update {
+                    allow_unnotarized: false,
+                    force,
+                    version: None,
+                    check: false,
+                },
+                &|| temporary_client(Config::load(&settings)?),
+                false,
+            ),
         )
         .await
         .unwrap()
@@ -141,17 +157,208 @@ fn setup_detection_propagates_broken_configuration_paths() {
     }
 }
 
+#[tokio::test]
+async fn only_a_missing_installed_configuration_allows_an_update_before_first_setup() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let request = home.join("onboarding.json");
+    let paths = SetupPaths {
+        home,
+        request: Some(&request),
+    };
+    let settings = home.join(atlas_core::config::SETTINGS);
+    let load = |path: &Path| Config::load(path).and_then(temporary_client);
+    assert!(
+        admit(&settings, paths, load(&settings))
+            .await
+            .unwrap()
+            .is_none()
+    );
+    preflight(&settings, paths, None).await.unwrap();
+    let other = home.join("missing.toml");
+    assert!(admit(&other, paths, load(&other)).await.is_err());
+
+    let folder = settings.parent().unwrap();
+    symlink(home.join("absent"), folder).unwrap();
+    assert!(admit(&settings, paths, load(&settings)).await.is_err());
+    fs::remove_file(folder).unwrap();
+    fs::create_dir(folder).unwrap();
+    symlink(home.join("absent"), &settings).unwrap();
+    assert!(admit(&settings, paths, load(&settings)).await.is_err());
+    fs::remove_file(&settings).unwrap();
+    fs::write(&settings, "helper_uid = [").unwrap();
+    assert!(admit(&settings, paths, load(&settings)).await.is_err());
+    fs::write(
+        &settings,
+        include_str!("../../../../../examples/config.toml"),
+    )
+    .unwrap();
+    assert_eq!(
+        preflight(&settings, paths, None).await.unwrap_err().code,
+        Code::Update
+    );
+    assert!(admit(&other, paths, load(&other)).await.is_err());
+}
+
+#[tokio::test]
+async fn an_update_before_setup_refuses_live_records_ownership_and_pending_changes() {
+    use atlas_control::Controller;
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let request = home.join("onboarding.json");
+    let paths = SetupPaths {
+        home,
+        request: Some(&request),
+    };
+    let settings = home.join(atlas_core::config::SETTINGS);
+    let data = home.join("Library/Application Support/Atlas");
+    fs::create_dir_all(&data).unwrap();
+    fs::write(data.join("setup-503.123.uninstalled.json"), "archive").unwrap();
+    let check = async || preflight(&settings, paths, None).await;
+    check().await.unwrap();
+    fs::write(data.join("setup-503.json"), "unreadable").unwrap();
+    assert!(check().await.is_err());
+    fs::rename(
+        data.join("setup-503.json"),
+        data.join("setup-503.124.uninstalled.json"),
+    )
+    .unwrap();
+    let control = Controller::at(60001, &home.join("Library/Caches/Atlas"));
+    let held = control.acquire(false).unwrap();
+    assert!(check().await.is_err());
+    drop(held);
+    let guard = check().await.unwrap();
+    assert_eq!(control.acquire(false).unwrap_err().code, Code::Busy);
+    drop(guard);
+    drop(control.acquire(false).unwrap());
+    control.note_stop(true).unwrap();
+    assert!(check().await.is_err());
+    control.note_stop(false).unwrap();
+    let claim = control.quarantine().unwrap();
+    let generation = claim.generation().to_owned();
+    drop(claim);
+    assert!(check().await.is_err());
+    assert_eq!(control.pending().unwrap(), [generation]);
+}
+
+#[tokio::test]
+async fn stopped_or_reconfigured_helpers_refuse_even_a_forced_update() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let request = home.join("onboarding.json");
+    let paths = SetupPaths {
+        home,
+        request: Some(&request),
+    };
+    let settings = home.join("settings.toml");
+    let stage = home.join("new-atlas");
+    let write = |uid| {
+        let fixture = format!(
+            "helper_uid = {uid}\nsocket_path = \"helper/missing.sock\"\n\
+            identity_probe = \"atlas\"\ninput_socket = \"input.sock\"\noutput_dir = \"runs\"\n",
+        );
+        fs::write(&settings, fixture).unwrap()
+    };
+    write(60001);
+    let client = temporary_client(Config::load(&settings).unwrap()).unwrap();
+    client.controller.note_stop(true).unwrap();
+    let args = crate::cli::Update {
+        allow_unnotarized: false,
+        force: true,
+        version: None,
+        check: false,
+    };
+    let error = run(&settings, args, &|| Ok(client.clone()), true)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, Code::Stopped);
+    assert_eq!(
+        preflight(&settings, paths, Some((&client, &stage)))
+            .await
+            .unwrap_err()
+            .code,
+        Code::Stopped
+    );
+    client.controller.note_stop(false).unwrap();
+    write(60002);
+    assert_eq!(
+        preflight(&settings, paths, Some((&client, &stage)))
+            .await
+            .unwrap_err()
+            .code,
+        Code::Update
+    );
+    fs::remove_file(&settings).unwrap();
+    assert_eq!(
+        preflight(&settings, paths, Some((&client, &stage)))
+            .await
+            .unwrap_err()
+            .code,
+        Code::Update
+    );
+}
+
+#[tokio::test]
+async fn settings_changed_while_checking_stop_refuse_the_swap() {
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        net::UnixListener,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let request = home.join("onboarding.json");
+    let paths = SetupPaths {
+        home,
+        request: Some(&request),
+    };
+    let settings = home.join("settings.toml");
+    let stage = home.join("new-atlas");
+    fs::write(
+        &settings,
+        "helper_uid = 60001\nsocket_path = \"helper/missing.sock\"\n\
+         identity_probe = \"atlas\"\ninput_socket = \"input.sock\"\noutput_dir = \"runs\"\n",
+    )
+    .unwrap();
+    let mut client = temporary_client(Config::load(&settings).unwrap()).unwrap();
+    client.input_peer_uid = Some(nix::unistd::getuid().as_raw());
+    let input = UnixListener::bind(&client.config.input_socket).unwrap();
+    let answer = async {
+        let (peer, _) = input.accept().await.unwrap();
+        let mut peer = BufReader::new(peer);
+        let mut line = String::new();
+        peer.read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["op"], "hello");
+        let mut changed = client.config.clone();
+        changed.output_dir = home.join("other-runs");
+        fs::write(&settings, changed.to_toml().unwrap()).unwrap();
+        peer.get_mut()
+            .write_all(b"{\"ok\":true,\"held\":false}\n")
+            .await
+            .unwrap();
+    };
+    let check = preflight(&settings, paths, Some((&client, &stage)));
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(check, answer)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result.unwrap_err().code, Code::Update);
+}
+
 /// Only missing settings mean "not set up"; a broken file is an error.
 #[tokio::test]
 async fn finishing_an_update_needs_settings_that_load() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("config.toml");
-    let finished = update_finish(&missing, None, false).await.unwrap();
+    let finish = async |settings| update_finish_using(settings, None, false, Client::new).await;
+    let finished = finish(&missing).await.unwrap();
     assert_eq!(finished, json!({"ok": true, "next": "atlas init"}));
 
     let broken = dir.path().join("broken.toml");
     std::fs::write(&broken, "helper_uid = [").unwrap();
-    let error = update_finish(&broken, None, false).await.unwrap_err();
+    let error = finish(&broken).await.unwrap_err();
     assert_eq!(error.code, "config-invalid", "{}", error.error);
 }
 
@@ -261,8 +468,12 @@ fn an_update_stops_when_a_child_does_not_acknowledge_success() {
 
 #[test]
 fn an_update_that_cant_stop_the_menu_bar_says_so_and_keeps_the_previous_app() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = root.path().join("missing.toml");
     let mut report = json!({"ok": true});
     let error = retire_previous(
+        &settings,
+        None,
         &mut report,
         || {
             Err(Error::new(
@@ -287,11 +498,48 @@ fn an_update_that_cant_stop_the_menu_bar_says_so_and_keeps_the_previous_app() {
 
     for running in [Some(8123), None] {
         let mut report = json!({"ok": true});
-        let port =
-            retire_previous(&mut report, || Ok(running), || Ok(json!({"removed": true}))).unwrap();
+        let port = retire_previous(
+            &settings,
+            None,
+            &mut report,
+            || Ok(running),
+            || Ok(json!({"removed": true})),
+        )
+        .unwrap();
         assert_eq!(port, running, "restarted only where it ran");
         assert_eq!(report["previous"], json!({"removed": true}));
     }
+}
+
+#[test]
+fn changed_settings_keep_the_previous_app_and_handover_record() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = root.path().join("settings.toml");
+    let mut report = json!({"ok":true});
+    let result = retire_previous(
+        &settings,
+        None,
+        &mut report,
+        || {
+            fs::write(
+                &settings,
+                include_str!("../../../../../examples/config.toml"),
+            )
+            .unwrap();
+            Ok(None)
+        },
+        || panic!("the previous app and handover record were removed"),
+    );
+    assert_eq!(result.unwrap_err().code, Code::Update);
+    assert!(report.get("previous").is_none());
+    let result = retire_previous(
+        &settings,
+        None,
+        &mut report,
+        || panic!("the new configuration's menu bar was stopped"),
+        || panic!("the previous app and handover record were removed"),
+    );
+    assert_eq!(result.unwrap_err().code, Code::Update);
 }
 
 #[test]
@@ -341,6 +589,36 @@ fn finishing_an_update_moves_the_menu_bar_onto_the_new_version_or_keeps_the_prev
 }
 
 #[test]
+fn only_a_window_left_open_before_setup_must_be_opened_again() {
+    let fresh = json!({"helper": {"next": "atlas init"}});
+    assert!(left_open(&fresh, || true));
+    assert!(!left_open(&fresh, || false));
+    let restarted = json!({"helper": {"next": "atlas init"}, "menubarRestarted": true});
+    assert!(!left_open(&restarted, || true));
+    assert!(!left_open(&json!({"helper": {"ok": true}}), || true));
+}
+
+#[test]
+fn what_the_activity_keeps_may_change_during_an_update_but_not_the_helper() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = root.path().join("settings.toml");
+    let example = include_str!("../../../../../examples/config.toml");
+    fs::write(&settings, example).unwrap();
+    let mut expected = Config::load(&settings).unwrap();
+    require_settings(&settings, Some(&expected)).unwrap();
+
+    expected.activity.keep_days += 1;
+    require_settings(&settings, Some(&expected)).unwrap();
+    assert!(require_settings(&settings, None).is_err());
+
+    let mut moved = expected.clone();
+    moved.output_dir = root.path().join("elsewhere");
+    assert!(require_settings(&settings, Some(&moved)).is_err());
+    expected.helper_uid += 1;
+    assert!(require_settings(&settings, Some(&expected)).is_err());
+}
+
+#[test]
 fn an_update_does_not_take_unloadable_settings_for_no_menu_bar() {
     use atlas_core::test_support::{TestChild, message, permitted};
     if std::env::var_os("ATLAS_ANOTHER_ATLAS").is_some() {
@@ -365,7 +643,10 @@ fn an_update_does_not_take_unloadable_settings_for_no_menu_bar() {
     );
     other.expect("running");
     let running = stop_menubar(&broken);
+    // Before setup it is another command, such as the setup window's.
+    let fresh = stop_menubar(&dir.path().join("missing.toml"));
     other.permit("done");
+    assert_eq!(fresh.unwrap(), None);
     assert!(other.wait().success());
     let error = running.expect_err("where the menu bar keeps its records is unknown");
     assert_eq!(error.code, Code::Menubar);

@@ -45,6 +45,8 @@ release information and does not need the helper to be idle.
 
 The normal update verifies the archive checksum, Developer ID signature, notarization and bundle version. It replaces the app by swapping the complete bundle, then moves the helper's executable and services onto the new version. It also refreshes the bundled integrations. Restart or refresh your agent host as described in [Agent connections](agents.md).
 
+Before Atlas is set up, `atlas update` replaces only the app. If its window is open, quit and open Atlas again to use the new version. An update refuses while a helper is being chosen, or when setup stopped before it saved its settings: finish it with `atlas init`, then update.
+
 After an update completes, check:
 
 ```sh

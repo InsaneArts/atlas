@@ -217,6 +217,9 @@ fn choosable(name: &str, controller: u32) -> Result<account::Account> {
 pub fn choose(config_path: &Path, name: &str) -> Result<Value> {
     let uid = this_account()?.uid;
     let helper = choosable(name, uid)?;
+    // Take the per-account update lock before approval or any side effect,
+    // and retain it through pairing and settings publication.
+    let exclusion = atlas_client::update::exclusive()?;
     ready_to_choose(config_path, uid, Some(helper.uid))?;
 
     let expected = atlas_daemon::user::setup::identity::current(&helper)
@@ -245,14 +248,19 @@ pub fn choose(config_path: &Path, name: &str) -> Result<Value> {
         }
     }
 
-    let mut chosen = use_helper(config_path, &helper, &expected)?;
+    let mut chosen = use_helper(&exclusion, config_path, &helper, &expected)?;
     chosen["readied"] = json!(readied);
     Ok(chosen)
 }
 
 /// Make `helper` the helper: the shared executable, the request Atlas in
 /// the helper reads, and the settings.
-fn use_helper(config_path: &Path, helper: &account::Account, expected: &Identity) -> Result<Value> {
+fn use_helper(
+    exclusion: &atlas_client::update::Exclusive,
+    config_path: &Path,
+    helper: &account::Account,
+    expected: &Identity,
+) -> Result<Value> {
     let me = this_account()?;
     let executable = signed_executable()?;
     let previous = settings(config_path)?;
@@ -304,14 +312,13 @@ fn use_helper(config_path: &Path, helper: &account::Account, expected: &Identity
         },
     )?;
 
-    match previous {
-        Some(previous) if previous == config => {}
-        Some(previous) => atlas_client::user::setup::configuration::replace_config(
+    if previous.as_ref() != Some(&config) {
+        atlas_client::user::setup::configuration::publish_config(
+            exclusion,
             config_path,
-            &previous,
+            previous.as_ref(),
             &config,
-        )?,
-        None => atlas_client::user::setup::configuration::write_config(config_path, &config)?,
+        )?;
     }
 
     Ok(json!({
@@ -513,7 +520,11 @@ fn controller_of(uid: u32) -> Result<Controller> {
 ///
 /// Rejects an invalid or conflicting account name and returns privilege, account-creation
 /// or verification failures. Never retries an unknown creation outcome blindly.
-pub fn create_helper(name: &str, full_name: &str) -> Result<account::Account> {
+pub fn create_helper(
+    _exclusion: &atlas_client::update::Exclusive,
+    name: &str,
+    full_name: &str,
+) -> Result<account::Account> {
     let orphans = atlas_core::user::logins::sessions(None)
         .map(|sessions| sessions.leftover_uids(atlas_core::user::logins::Kind::Orphan))
         .ok_or_else(|| init_problem("macOS could not list its logins, so no account was made"))?;
@@ -879,6 +890,8 @@ pub fn create(config_path: &Path, name: &str, full_name: &str) -> Result<Value> 
     // Choosing it checks these too, but only once macOS has made the
     // account: a refusal then would leave an account nothing uses.
     let uid = this_account()?.uid;
+    // Creation must not leave a new account behind on update contention.
+    let exclusion = atlas_client::update::exclusive()?;
     ready_to_choose(config_path, uid, None)?;
 
     let password = Secret(read_secret(std::io::stdin())?);
@@ -929,7 +942,7 @@ pub fn create(config_path: &Path, name: &str, full_name: &str) -> Result<Value> 
     let account = choosable(&account.name, uid)?;
     let expected = atlas_daemon::user::setup::identity::current(&account)
         .ok_or_else(|| problem("macOS could not identify the new account"))?;
-    let chosen = use_helper(config_path, &account, &expected)?;
+    let chosen = use_helper(&exclusion, config_path, &account, &expected)?;
     Ok(json!({
         "ok": true,
         "created": {"name": account.name, "uid": account.uid},

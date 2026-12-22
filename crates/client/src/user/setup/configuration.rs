@@ -53,13 +53,33 @@ pub fn absent(path: &Path) -> bool {
     )
 }
 
+/// Publish a helper selection under the same exclusion as the account
+/// choice and pairing, regardless of the spelling of the settings path.
+///
+/// # Errors
+///
+/// Refuses a changed selection and propagates settings write failures.
+pub fn publish_config(
+    _exclusion: &crate::update::Exclusive,
+    path: &Path,
+    previous: Option<&Config>,
+    config: &Config,
+) -> Result<()> {
+    // A replacement can reuse both UID and home. Even equal settings
+    // must still be checked against the file that named the old account.
+    match previous {
+        Some(before) => replace_config(path, before, config),
+        None => write_config(path, config),
+    }
+}
+
 /// Write a new configuration atomically, readable only by this account.
 ///
 /// # Errors
 ///
 /// Returns the failure to make the folder or write the file, including when one
 /// is already there.
-pub fn write_config(path: &Path, config: &Config) -> Result<()> {
+fn write_config(path: &Path, config: &Config) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| problem("The configuration needs a directory"))?;
@@ -85,7 +105,7 @@ pub fn write_config(path: &Path, config: &Config) -> Result<()> {
 ///
 /// Returns the failure to write the file, or a refusal when it no longer names
 /// `previous`.
-pub fn replace_config(path: &Path, previous: &Config, config: &Config) -> Result<()> {
+fn replace_config(path: &Path, previous: &Config, config: &Config) -> Result<()> {
     // Replacing a link would leave the file it points to unchanged.
     if fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return Err(problem(format!(
@@ -141,6 +161,7 @@ fn record_selected(
 /// Propagates account-choice, configuration, identity-record and filesystem failures.
 /// Configuration written earlier in the workflow can remain for supported recovery.
 pub fn configure_helper(
+    exclusion: &crate::update::Exclusive,
     config_path: &Path,
     mut choose_helper: impl FnMut() -> Result<(account::Account, Identity)>,
     say: impl Fn(&str),
@@ -155,7 +176,7 @@ pub fn configure_helper(
         let (helper, identity) = choose_helper()?;
         let config = proposed(&helper)?;
         choice = Some((helper, identity));
-        write_config(config_path, &config)?;
+        publish_config(exclusion, config_path, None, &config)?;
         config
     } else {
         Config::load(config_path)?
@@ -186,7 +207,7 @@ pub fn configure_helper(
 
         let (helper, identity) = choose_helper()?;
         let replacement = proposed(&helper)?;
-        replace_config(config_path, &config, &replacement)?;
+        publish_config(exclusion, config_path, Some(&config), &replacement)?;
         config = replacement;
         choice = Some((helper, identity));
     }
@@ -219,7 +240,7 @@ pub fn configure_helper(
     // Keep the socket paths in the selected account's home.
     let homed = in_home(&config, &helper);
     if homed != config {
-        replace_config(config_path, &config, &homed)?;
+        publish_config(exclusion, config_path, Some(&config), &homed)?;
         config = homed;
     }
 

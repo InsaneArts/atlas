@@ -994,3 +994,45 @@ fn a_poll_is_about_a_tenth_of_a_second_and_never_past_the_wait() {
         );
     }
 }
+
+#[test]
+fn a_buffered_lock_listing_cannot_hide_a_new_pending_change_from_an_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let controller = Controller::at(60001, dir.path());
+    let owner = controller.acquire(false).unwrap();
+    let buffered = fs::read_dir(dir.path()).unwrap().collect::<Vec<_>>();
+    let pending = controller.quarantine().unwrap();
+    let token = pending.generation().to_owned();
+    drop(pending);
+    drop(owner);
+    let result = Controller::exclude_listed(dir.path(), buffered.into_iter());
+    assert_eq!(result.unwrap_err().code, Code::Busy);
+    assert_eq!(controller.pending().unwrap(), [token]);
+}
+
+#[test]
+fn an_update_refuses_a_controller_lock_created_after_its_first_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let buffered = fs::read_dir(dir.path()).unwrap().collect::<Vec<_>>();
+    let controller = Controller::at(60001, dir.path());
+    let _owner = controller.acquire(false).unwrap();
+    let result = Controller::exclude_listed(dir.path(), buffered.into_iter());
+    assert_eq!(result.unwrap_err().code, Code::Busy);
+}
+
+#[test]
+fn an_update_recognizes_retained_locks_and_pending_markers_regardless_of_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let check = || Controller::exclude_previous(dir.path());
+    let update = File::create(dir.path().join("UPDATE.LOCK")).unwrap();
+    FileExt::try_lock_exclusive(&update).unwrap();
+    assert!(check().unwrap().is_empty());
+
+    let controller = File::create(dir.path().join("helper-60001.LOCK")).unwrap();
+    FileExt::try_lock_exclusive(&controller).unwrap();
+    assert_eq!(check().unwrap_err().code, Code::Busy);
+    FileExt::unlock(&controller).unwrap();
+    assert_eq!(check().unwrap().len(), 1);
+    fs::write(dir.path().join("helper-60001.UNCERTAIN.JSON"), "pending").unwrap();
+    assert_eq!(check().unwrap_err().code, Code::Busy);
+}
