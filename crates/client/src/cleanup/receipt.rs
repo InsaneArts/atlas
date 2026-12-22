@@ -271,6 +271,8 @@ pub(super) enum Reason {
     Replaced,
     /// Kept: another session made it.
     AnotherSession,
+    /// Kept: the person or another task may be using this browser window.
+    SharedWindow,
     /// Kept: whose it is cannot be read.
     LabelUnreadable,
     /// Kept: undoing a copy left files the helper changed since.
@@ -282,8 +284,16 @@ pub(super) enum Reason {
     Unreadable,
     /// Failed: what it waited for did not end in time.
     Timeout,
+    /// Failed: a window was still open when the wait for it to close ran
+    /// out, as when it asks something first.
+    StillOpen,
+    /// Failed: a window is open but not on screen (minimized, hidden or on
+    /// another Space), so its close button was not pressed.
+    NotShown,
     /// Failed: something still runs from it.
     InUse,
+    /// Failed: quitting a browser could also close unrelated windows.
+    BrowserInUse,
     /// Failed: the file system refused.
     Io,
     /// Failed: the helper could not do it.
@@ -314,7 +324,10 @@ impl Reason {
     fn retried(self) -> bool {
         match self {
             Self::Timeout
+            | Self::StillOpen
+            | Self::NotShown
             | Self::InUse
+            | Self::BrowserInUse
             | Self::Io
             | Self::Helper
             | Self::Daemon
@@ -325,6 +338,7 @@ impl Reason {
             Self::Changed
             | Self::Replaced
             | Self::AnotherSession
+            | Self::SharedWindow
             | Self::LabelUnreadable
             | Self::KeptTargets
             | Self::OtherVolume

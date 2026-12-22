@@ -1,15 +1,15 @@
-//! A cleanup's hands in the real helper: its app list, Atlas's own quit
-//! script, the environment worker, and the copy root, under the control
-//! the cleanup holds.
+//! A cleanup's hands in the real helper: its app list and window list,
+//! Atlas's own quit script, a window's close button, the environment
+//! worker, and the copy root, under the control the cleanup holds.
 use super::{
     plan::{Collection, Job},
-    run::{Hands, JobEnd, Quitted},
+    run::{Closed, Hands, JobEnd, Quitted, Where},
     targets::{still_in_installs, still_running},
 };
 use crate::{
     agent::{self, Quitting},
     app_selection::Process,
-    client::{Actor, AppList, Client},
+    client::{Actor, AppList, Client, Verified, WINDOW_LOOKUP},
     collect::{self, Intact},
     environment::{self, InstallState, PlanState, RemovalReply, Undone},
     handoff::Copies,
@@ -19,9 +19,24 @@ use atlas_control::Ownership;
 use atlas_core::{
     error::{Code, Error, Result},
     files::Token,
+    process::Start,
     protocol::{JobId, Shown},
 };
 use std::time::{Duration, Instant};
+
+/// How long a closed window is waited for to leave the helper's window
+/// list.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+
+/// How often the helper's windows are read while a cleanup waits.
+const POLL: Duration = Duration::from_millis(200);
+
+fn unknown_process() -> Error {
+    Error::new(
+        Code::Windows,
+        "The helper could not verify which process owns the window. Try cleanup again.",
+    )
+}
 
 pub(super) struct Live<'a> {
     client: &'a Client,
@@ -57,6 +72,61 @@ impl<'a> Live<'a> {
         self.ownership
             .ok_or_else(|| Error::new(Code::State, "A cleanup preview changes nothing"))
     }
+
+    fn check_stop(&self) -> Result<()> {
+        self.client.controller.interrupt().check()?;
+        if self.stopped() {
+            return Err(Error::stopped());
+        }
+        Ok(())
+    }
+
+    /// Where window `number` of process `pid` that started at `start` is
+    /// in the helper `verified`: read in every ordinary window of the
+    /// helper, on screen or not, then in those on screen.
+    async fn whereabouts_in(
+        &self,
+        verified: &Verified,
+        app: &str,
+        pid: i64,
+        start: Start,
+        number: i64,
+    ) -> Result<Where> {
+        if !self.open_in(verified, pid, start, number).await? {
+            return Ok(Where::Gone);
+        }
+        if self.ownership.is_some() {
+            self.check_stop()?;
+        }
+        if !agent::browser_owns(&self.client.apps_in(verified).await?, app, pid, start) {
+            return Err(unknown_process());
+        }
+        let shown = self
+            .client
+            .windows_in(Some(verified), false, WINDOW_LOOKUP)
+            .await?;
+        match shown.visible(pid, start, number) {
+            Some(true) => Ok(Where::Shown),
+            Some(false) => Ok(Where::OffScreen),
+            None => Err(unknown_process()),
+        }
+    }
+
+    /// Whether the helper `verified` has window `number` of process `pid`
+    /// that started at `start` open, on screen or not.
+    async fn open_in(
+        &self,
+        verified: &Verified,
+        pid: i64,
+        start: Start,
+        number: i64,
+    ) -> Result<bool> {
+        self.client
+            .ordinary_windows_in(verified, WINDOW_LOOKUP)
+            .await?
+            .holds(pid, start, number)
+            .ok_or_else(unknown_process)
+    }
 }
 
 impl Hands for Live<'_> {
@@ -73,7 +143,7 @@ impl Hands for Live<'_> {
     }
 
     async fn installs(&self, ids: &[Token]) -> Result<Vec<InstallState>> {
-        environment::install_states(self.client, ids).await
+        environment::install_states(self.client, ids, None).await
     }
 
     async fn quit(
@@ -108,7 +178,7 @@ impl Hands for Live<'_> {
         // Processes that are not apps, such as helpers running from an
         // install, are seen only by the helper's own process list.
         loop {
-            let answer = environment::install_states(self.client, installs).await?;
+            let answer = environment::install_states(self.client, installs, None).await?;
             let still = still_in_installs(&answer);
             if still == 0 {
                 return Ok(Quitted::Gone);
@@ -120,8 +190,62 @@ impl Hands for Live<'_> {
                     agent::QUIT_WAIT.as_secs()
                 )));
             }
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            tokio::time::sleep(POLL).await;
         }
+    }
+
+    async fn whereabouts(&self, app: &str, pid: i64, start: Start, window: i64) -> Result<Where> {
+        let verified = self.client.verify().await?;
+        self.whereabouts_in(&verified, app, pid, start, window)
+            .await
+    }
+
+    async fn close_window(&self, app: &str, pid: i64, start: Start, window: i64) -> Result<Closed> {
+        let ownership = self.held()?;
+        self.check_stop()?;
+        let verified = self.client.verify().await?;
+        match self
+            .whereabouts_in(&verified, app, pid, start, window)
+            .await?
+        {
+            Where::Gone => return Ok(Closed::AlreadyGone),
+            Where::OffScreen => {
+                return Ok(Closed::NotShown(format!(
+                    "Window {window} of {app} is open but not on screen (minimized, hidden or on \
+                     another Space), so its close button was not pressed"
+                )));
+            }
+            Where::Shown => {}
+        }
+        self.check_stop()?;
+        // Even when initiated by the person, this is policy-checked
+        // automation, never input under a viewer lease. The receipt
+        // retains the actual requester.
+        let mut automated = self.client.clone();
+        automated.actor = Actor::Agent;
+        automated.doing = Some(crate::doing::Doing::new("cleanup"));
+        agent::press_close(&automated, ownership, &verified, pid, start, window).await?;
+
+        // Only the read-only polling can be dropped at this deadline. The
+        // press above must finish, including the release of its input grant.
+        let wait = async {
+            loop {
+                self.check_stop()?;
+                if !self.open_in(&verified, pid, start, window).await? {
+                    return Ok(Closed::Gone);
+                }
+                tokio::time::sleep(POLL).await;
+            }
+        };
+        if let Ok(result) = tokio::time::timeout(CLOSE_WAIT, wait).await {
+            return result;
+        }
+        self.check_stop()?;
+        Ok(Closed::StillOpen(format!(
+            "Window {window} of {app} was not confirmed closed {} seconds after its close button \
+             was pressed. It may be asking something first.",
+            CLOSE_WAIT.as_secs()
+        )))
     }
 
     async fn undo_plan(&self, plan: &Token) -> Result<Undone> {

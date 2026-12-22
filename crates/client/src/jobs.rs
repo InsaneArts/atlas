@@ -84,6 +84,7 @@ pub async fn start(
     }
     let ownership = client.controller.acquire_beside_commands()?;
     let verified = client.verify_offering(JOBS, OLDER).await?;
+    crate::task::WindowUse::Open(None).protect(client).await?;
     let started = started(client, verified.pin()?, argv, lifetime, name).await;
     drop(ownership);
     started
@@ -594,6 +595,18 @@ pub async fn require_none(client: &Client) -> Result<()> {
 /// An exclusive run needs a complete inventory from the verified account.
 pub(crate) async fn require_quiet(client: &Client, uid: u32) -> Result<()> {
     require_idle(client, complete_inventory(client).await, Some(uid))
+}
+
+/// Require a complete inventory from the verified account before inferring
+/// that no other task's command could act. A job this command's own task
+/// started, such as the server whose page it opens, is no one else's.
+pub(crate) async fn require_quiet_beside_own(client: &Client, uid: u32) -> Result<()> {
+    let own = client.task.as_ref().map(|task| task.key());
+    let others = complete_inventory(client).await.map(|mut jobs| {
+        jobs.retain(|row| own.is_none() || row.job().is_none_or(|job| job.task.as_ref() != own));
+        jobs
+    });
+    require_idle(client, others, Some(uid))
 }
 
 fn require_idle(client: &Client, inventory: Result<Vec<Shown>>, uid: Option<u32>) -> Result<()> {

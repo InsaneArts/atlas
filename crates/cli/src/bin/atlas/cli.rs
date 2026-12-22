@@ -358,12 +358,14 @@ pub(super) enum Command {
     /// See what this task left in the helper, and clean it up with --apply.
     ///
     /// Lists the copies into the helper this task applied, the apps it
-    /// installed, the copies it opened and the apps running from them. With
-    /// --apply it quits those apps, rolls the copies into the helper back
-    /// newest first, moves the installs aside in the helper (held, and removed
-    /// after 7 days), removes the copies, and reports what it kept and why.
-    /// Run it again to finish what is left. Apps opened by name that still run
-    /// are listed, not quit.
+    /// installed, the copies it opened and the apps running from them, and the
+    /// browser windows atlas open claimed for this task. With --apply it
+    /// quits those apps, closes verified windows still exclusive to the
+    /// task, rolls the copies into the
+    /// helper back newest first, moves the installs aside in the helper (held,
+    /// and removed after 7 days), removes the copies, and reports what it kept
+    /// and why. Run it again to finish what is left. Apps opened by name that
+    /// still run are listed, not quit.
     Cleanup(Cleanup),
     /// Wait for a window to appear (or, with --gone, to close).
     Wait(Wait),

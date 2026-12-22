@@ -1240,7 +1240,7 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
     ),
     (
         "crates/cli/src/ui/render/act.rs",
-        &["opened"],
+        &["copied_notice"],
         "exception: the link: copies are made on a shared disk, and these words name its folder",
     ),
     (
@@ -1481,7 +1481,7 @@ const KEPT: &[(&str, &str, &str)] = &[
     ),
     (
         "crates/cli/src/ui/render/act.rs",
-        "opened",
+        "copied_notice",
         "the link: copies are made on a shared disk, and these words name its folder",
     ),
     (

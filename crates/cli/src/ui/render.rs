@@ -234,14 +234,15 @@ fn failed(value: &Value) -> Option<Rendered> {
 
 /// An error as a person reads it.
 pub fn error(error: &Error) -> String {
+    let copied = act::copied_notice(error.details.get("copied").unwrap_or(&Value::Null));
     if error.code == Code::Cancelled {
-        return format!("{} {}", style::unknown(), error.error);
+        return format!("{} {}{copied}", style::unknown(), error.error);
     }
 
     let shown = advised_card(&error.error, &serde_json::json!(error));
     let shown = with_sessions(shown, &Value::Object(error.details.clone()));
     let candidates = error.details.get("candidates").unwrap_or(&Value::Null);
-    with_candidates(shown, candidates)
+    with_candidates(shown, candidates) + &copied
 }
 
 /// A card followed by the agent session a refusal names, when it names

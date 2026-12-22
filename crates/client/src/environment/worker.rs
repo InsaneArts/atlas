@@ -55,9 +55,13 @@ pub fn worker(path: &Path, apply: bool) -> Result<Value> {
         Request::RemoveApp { id } => {
             installs::remove(&home, &id, &guard, &installs::Looks::system())
         }
-        Request::Installs { ids } => {
-            installs::states(&home, &ids, &guard, &installs::Looks::system())
-        }
+        Request::Installs { ids, launch } => installs::states(
+            &home,
+            &ids,
+            launch.as_deref(),
+            &guard,
+            &installs::Looks::system(),
+        ),
     }
 }
 

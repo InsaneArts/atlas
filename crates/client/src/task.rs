@@ -5,6 +5,8 @@
 pub(crate) mod prune;
 pub mod record;
 pub mod store;
+mod windows;
+pub(crate) use windows::WindowUse;
 
 pub use record::{Owned, State};
 
@@ -20,6 +22,7 @@ use atlas_core::{
     error::{Code, Error, Result},
     files::Token,
     name::name_type,
+    screen::windows::Shown,
     time::now_ms,
 };
 use std::{ffi::OsStr, path::Path};
@@ -161,6 +164,12 @@ impl Claims {
         }
     }
 
+    /// Whether claims are written anywhere: not for a command without a
+    /// task, or whose output folder is unknown.
+    pub(crate) fn recording(&self) -> bool {
+        self.task.is_some()
+    }
+
     /// The claims of `task`, kept in `store`: written there or refused,
     /// never dropped for want of a task.
     pub(crate) fn in_store(store: Store, task: Task) -> Self {
@@ -194,7 +203,15 @@ impl Claims {
                 .try_for_each(|owned| record.claim(owned, state, now));
             Ok(())
         })?;
-        result
+        result?;
+        if state == State::Made
+            && owned
+                .iter()
+                .any(|item| matches!(item, Owned::Window { .. }))
+        {
+            windows::grant(&store.output, task.key(), owned, now)?;
+        }
+        Ok(())
     }
 
     /// Record what became of each of `settled`, which this task claimed, in
@@ -210,6 +227,29 @@ impl Claims {
             }
             Ok(())
         })
+    }
+
+    /// Note as gone each window this task claimed and has not settled that
+    /// `open`, a list of every ordinary window of the helper, on screen or
+    /// not, no longer holds in the process that showed it: the agent closed
+    /// it, or its browser quit. A record that cannot be read or written
+    /// changes nothing.
+    pub(crate) fn settle_closed_windows(&self, open: &Shown) {
+        let Some((task, store)) = &self.task else {
+            return;
+        };
+        let closed: Vec<(Owned, State)> = store
+            .load(task.key())
+            .iter()
+            .flat_map(record::Record::claims)
+            .filter(|(owned, state)| {
+                state.live()
+                    && matches!(owned, Owned::Window { pid, start, number, .. }
+                        if open.holds(*pid, *start, *number) == Some(false))
+            })
+            .map(|(owned, _)| (owned, State::Gone))
+            .collect();
+        let _ = self.settle_all(&closed);
     }
 }
 

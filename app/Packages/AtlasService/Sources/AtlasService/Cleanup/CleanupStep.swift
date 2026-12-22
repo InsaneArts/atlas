@@ -7,8 +7,12 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
   public var kind: CleanupStepKind
   /// The apps a quit step quits, by name, in the service's order; none for every other kind.
   public var apps: [String]
-  /// The app an install or a copy belongs to; nil when the service names none.
+  /// The app an install, a copy or a window belongs to; nil when the service names none.
   public var app: String?
+  /// The number of the window a close-window step closes, as `atlas windows` lists it; nil for every other kind.
+  public var window: Int?
+  /// Why a preview leaves a window open or defers a step, or that it could not check the window. The receipt reports the actual outcome separately.
+  public var keep: Reason?
   /// How far it got; nil for a step that has not run.
   public var state: CleanupStepState?
   /// Why it was kept, failed or did not run; nil for none.
@@ -39,7 +43,9 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
   ///   - number: Its place among the steps, from 1.
   ///   - kind: What it does.
   ///   - apps: The apps a quit step quits; none by default.
-  ///   - app: The app an install or a copy belongs to; none by default.
+  ///   - app: The app an install, a copy or a window belongs to; none by default.
+  ///   - window: The number of the window a close-window step closes; none by default.
+  ///   - keep: Why the preview leaves a window open, defers a step or could not check it, if known.
   ///   - state: How far it got; nil, not run, by default.
   ///   - reason: Why it was kept, failed or did not run; none by default.
   ///   - retry: Whether running again may get it done; not by default.
@@ -55,6 +61,8 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
     kind: CleanupStepKind,
     apps: [String] = [],
     app: String? = nil,
+    window: Int? = nil,
+    keep: Reason? = nil,
     state: CleanupStepState? = nil,
     reason: Reason? = nil,
     retry: Bool = false,
@@ -70,6 +78,8 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
     self.kind = kind
     self.apps = apps
     self.app = app
+    self.window = window
+    self.keep = keep
     self.state = state
     self.reason = reason
     self.retry = retry
@@ -89,7 +99,9 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
     /// What it does, which the service writes as `do`.
     case kind = "do"
     /// Each other field by the name the service writes.
-    case apps, app, state, reason, retry, alreadyGone, held, unchanged, name, left, notKept
+    case apps, app, window, state, reason, retry, alreadyGone, held, unchanged, name, left, notKept
+    /// The window's status at preview time.
+    case present, shown, keep
     /// The job a stop-job step stops, which the service writes as `id`.
     case job = "id"
   }
@@ -106,10 +118,20 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
     kind = CleanupStepKind(word: container.lenientText(.kind))
     apps = container.lenientAppNames(.apps)
     app = container.lenientText(.app)
+    window = try? container.decodeIfPresent(Int.self, forKey: .window)
     state = CleanupStepState(word: container.lenientText(.state))
     reason = Reason(word: container.lenientText(.reason))
     retry = container.lenientFlag(.retry)
-    alreadyGone = container.lenientFlag(.alreadyGone)
+    alreadyGone =
+      container.lenientFlag(.alreadyGone) || (kind == .closeWindow && container.lenientBool(.present) == false)
+    keep = Reason(word: container.lenientText(.keep))
+    if kind == .closeWindow && !alreadyGone && keep == nil {
+      if container.lenientBool(.shown) == false {
+        keep = .notShown
+      } else if container.lenientBool(.present) != true || container.lenientBool(.shown) != true {
+        keep = .unchecked
+      }
+    }
     held = container.lenientText(.held)
     unchanged = container.lenientBool(.unchanged)
     job = container.lenientText(.job)

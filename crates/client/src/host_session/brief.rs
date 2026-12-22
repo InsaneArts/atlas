@@ -1,7 +1,7 @@
 //! What a session start says of a host session's own work in the helper:
 //! one sentence when it, or the session before its `/clear`, left copies,
-//! plans or unknown actions there, and nothing otherwise. It reads the
-//! records, copy folders and marker only.
+//! plans, installs, browser windows or unknown actions there, and nothing
+//! otherwise. It reads the records, copy folders and marker only.
 use super::{
     HostSession,
     record::{Leftovers, Record},
@@ -19,9 +19,10 @@ pub fn leftovers(client: &Client, session: &HostSession) -> Option<String> {
     let records = store.all();
     let own = records.iter().find(|record| record.key == *session.key());
 
-    let tasks = crate::task::store::Store::at(output).of_session(session.key());
+    let store_tasks = crate::task::store::Store::at(output);
+    let tasks = store_tasks.of_session(session.key());
     let unfinished = crate::task::record::unfinished_cleanup_of(&tasks, session.key()).is_some();
-    let installed = crate::task::record::installs_of(&tasks, session.key()).len();
+    let made = Made::of(&tasks, session.key());
     let cleanup = if unfinished {
         " Its cleanup is unfinished: atlas cleanup shows what is left."
     } else {
@@ -30,11 +31,11 @@ pub fn leftovers(client: &Client, session: &HostSession) -> Option<String> {
 
     if let Some(own) = own {
         let left = store.leftovers(own, &causes);
-        if !left.is_empty() || installed > 0 {
+        if !left.is_empty() || made.any() {
             return Some(format!(
                 "This session left {} in the helper; atlas activity lists {}.{cleanup}",
-                said(&left, installed),
-                them(&left, installed)
+                said(&left, &made),
+                them(&left, &made)
             ));
         }
         if unfinished {
@@ -46,12 +47,13 @@ pub fn leftovers(client: &Client, session: &HostSession) -> Option<String> {
 
     let before = before_clear(&records, own, session)?;
     let left = store.leftovers(before, &causes);
-    (!left.is_empty()).then(|| {
+    let made = Made::of(&store_tasks.of_session(&before.key), &before.key);
+    (!left.is_empty() || made.any()).then(|| {
         format!(
             "The session before /clear left {} in the helper; atlas activity --session {} lists {}.",
-            said(&left, 0),
+            said(&left, &made),
             before.key,
-            them(&left, 0)
+            them(&left, &made)
         )
     })
 }
@@ -72,9 +74,31 @@ fn before_clear<'a>(
         .find(|record| record.key != *session.key() && record.host_process == Some(process))
 }
 
-/// What was left, `installed` apps among it, in words: "1 open copy and 1
-/// applied environment plan".
-fn said(left: &Leftovers, installed: usize) -> String {
+/// What a session's tasks made in the helper that may still be there.
+#[derive(Default)]
+struct Made {
+    /// Apps installed.
+    installs: usize,
+    /// Browser windows opened for web pages.
+    windows: usize,
+}
+
+impl Made {
+    fn of(tasks: &[crate::task::record::Record], session: &crate::host_session::Key) -> Self {
+        Self {
+            installs: crate::task::record::installs_of(tasks, session).len(),
+            windows: crate::task::record::windows_of(tasks, session),
+        }
+    }
+
+    fn any(&self) -> bool {
+        self.installs + self.windows > 0
+    }
+}
+
+/// What was left, what its tasks `made` among it, in words: "1 open copy
+/// and 1 applied environment plan".
+fn said(left: &Leftovers, made: &Made) -> String {
     let parts: Vec<String> = [
         (left.copies.len(), "open copy", "open copies"),
         (
@@ -82,7 +106,8 @@ fn said(left: &Leftovers, installed: usize) -> String {
             "applied environment plan",
             "applied environment plans",
         ),
-        (installed, "installed app", "installed apps"),
+        (made.installs, "installed app", "installed apps"),
+        (made.windows, "browser window", "browser windows"),
         (left.uncertain, "unknown action", "unknown actions"),
     ]
     .into_iter()
@@ -97,8 +122,8 @@ fn said(left: &Leftovers, installed: usize) -> String {
 }
 
 /// "it" for one thing left, "them" for more.
-fn them(left: &Leftovers, installed: usize) -> &'static str {
-    if left.copies.len() + left.plans + installed + left.uncertain == 1 {
+fn them(left: &Leftovers, made: &Made) -> &'static str {
+    if left.copies.len() + left.plans + made.installs + made.windows + left.uncertain == 1 {
         "it"
     } else {
         "them"

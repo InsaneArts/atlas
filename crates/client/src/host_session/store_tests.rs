@@ -1512,3 +1512,32 @@ fn entry_attachment_does_not_wait_for_a_held_marker_lock_or_lose_pending_attribu
     assert_eq!(causes[0].generation, generation);
     assert_eq!(causes[0].session, Some(session("owner").key().clone()));
 }
+
+#[test]
+fn a_lost_open_reply_keeps_only_valid_handoff_tokens_in_the_session() {
+    let directory = tempfile::tempdir().unwrap();
+    let client = client(directory.path());
+    let session = session("lost-open");
+    let token = Token::new();
+    let items = json!([
+        {"to":format!("{}/{token}/note.txt", crate::user::copies::ROOT)},
+        {"to":format!("/tmp/{}/note.txt", Token::new())}
+    ]);
+    let lost = Err(Error::new(Code::Transport, "lost reply")
+        .uncertain()
+        .with("copied", items));
+    let copies = Copies::in_shared_folder();
+    let facts = ReplyFacts::new(Kind::Open, &lost, &copies);
+    note_facts(
+        &client,
+        &session,
+        Some(&Doing::open(Some("Probe"), &[])),
+        &facts,
+    )
+    .unwrap();
+    assert_eq!(store(&client).read(session.key()).unwrap().copies, [token]);
+    assert!(matches!(
+        ReplyFacts::new(Kind::Other, &lost, &copies).left,
+        Left::None
+    ));
+}

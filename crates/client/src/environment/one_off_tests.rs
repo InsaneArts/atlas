@@ -14,7 +14,7 @@ async fn sixty_five_installs_are_asked_about_once_each_within_the_workers_limit(
     let twice: Vec<Token> = ids.iter().chain(ids.iter().take(10)).cloned().collect();
 
     let answer = helper
-        .serve(install_states(&client, &twice), |request| {
+        .serve(install_states(&client, &twice, None), |request| {
             let packet: Value =
                 serde_json::from_slice(&fs::read(request["argv"][2].as_str()?).ok()?).ok()?;
             let batch = packet["request"]["ids"].as_array()?.clone();

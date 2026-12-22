@@ -37,11 +37,7 @@ impl Homes {
 
     /// Where install `id` of Probe.app is held once taken away.
     fn held(&self, id: &str) -> PathBuf {
-        self.home
-            .join(INSTALLS)
-            .join(HELD)
-            .join(id)
-            .join("Probe.app")
+        self.home.join(INSTALLS).join(HELD).join(id).join("bundle")
     }
 
     fn store(&self) -> Store {
@@ -62,7 +58,7 @@ impl Homes {
     }
 
     fn remove(&self, id: &str) -> Value {
-        remove(&self.home, id, &|| Ok(()), &looks(&|| Ok(Vec::new()))).unwrap()
+        self.remove_with(id, &move_between)
     }
 
     /// [`Homes::remove`], moving with `mover`.
@@ -73,6 +69,17 @@ impl Homes {
     /// [`Homes::remove`], moving with `mover` and telling volumes apart
     /// by `volume`.
     fn remove_on(&self, id: &str, mover: Mover, volume: Volume) -> Value {
+        self.remove_unregistering(id, mover, volume, &|_| true)
+    }
+
+    /// [`Homes::remove_on`], unregistering with `unregistrar`.
+    fn remove_unregistering(
+        &self,
+        id: &str,
+        mover: Mover,
+        volume: Volume,
+        unregistrar: Registrar,
+    ) -> Value {
         remove_moving(
             &self.home,
             id,
@@ -80,6 +87,7 @@ impl Homes {
             &looks(&|| Ok(Vec::new())),
             mover,
             volume,
+            unregistrar,
         )
         .unwrap()
     }
@@ -88,7 +96,7 @@ impl Homes {
     /// it.
     fn cut(&self, id: &str, phase: InstallPhase) {
         let mut record = self.record(id);
-        record.phase = phase;
+        record.set_phase(phase);
         self.store().save(&record).unwrap();
     }
 
@@ -263,6 +271,9 @@ fn an_unchanged_install_is_moved_aside_whole_in_the_helper_and_nothing_is_delete
     }
     let record = homes.record(&id);
     assert_eq!(record.phase, InstallPhase::Held);
+    assert_eq!(record.version, 2);
+    assert_eq!(record.name, "Probe.app");
+    assert!(held.extension().is_none());
     assert!(record.held_at.is_some_and(|at| now_ms() - at < 60_000));
     let again = homes.remove(&id);
     assert_eq!(
@@ -551,6 +562,198 @@ fn a_move_aside_not_written_through_is_found_held_next_time() {
 }
 
 #[test]
+fn inaccessible_moves_stay_pending_until_their_folders_can_be_checked() {
+    for phase in [InstallPhase::Placing, InstallPhase::Holding] {
+        let homes = Homes::new();
+        let id = id();
+        homes.install(&id, "Probe.app").unwrap();
+        homes.cut(&id, phase);
+        let before = homes.record(&id);
+        let parent = if phase == InstallPhase::Holding {
+            let folder = homes.hold_folder(&id);
+            fs::rename(homes.destination("Probe.app"), homes.held(&id)).unwrap();
+            folder
+        } else {
+            homes.home.join(APPLICATIONS)
+        };
+        let parked = parent.with_file_name("parked");
+        fs::rename(&parent, &parked).unwrap();
+        symlink(&parent, &parent).unwrap();
+        let reply = remove_moving(
+            &homes.home,
+            &id,
+            &|| Ok(()),
+            &looks(&|| Ok(Vec::new())),
+            &move_between,
+            &volume,
+            &|_| panic!("unregistered without evidence"),
+        );
+        assert!(reply.is_err());
+        assert_eq!(homes.record(&id), before);
+        fs::remove_file(&parent).unwrap();
+        fs::rename(parked, parent).unwrap();
+        assert_eq!(homes.remove(&id)["outcome"], "held");
+        assert!(homes.held(&id).exists());
+    }
+}
+
+#[test]
+fn pruning_ignores_a_record_with_a_malformed_folder_id() {
+    let homes = Homes::new();
+    let id = id();
+    homes.install(&id, "Probe.app").unwrap();
+    homes.remove(&id);
+    let mut malformed = homes.record(&id);
+    malformed.id = ".".to_owned();
+    malformed.held_at = Some(0);
+    let misplaced = homes.home.join(INSTALLS).join(HELD).join("bundle");
+    fs::rename(homes.held(&id), &misplaced).unwrap();
+    let store = homes.store();
+    store.save(&malformed).unwrap();
+    store.prune(now_ms());
+    assert!(misplaced.join("Contents/MacOS/Probe").exists());
+}
+
+#[test]
+fn a_version_one_move_finishes_and_prunes_only_the_original_app_name() {
+    let homes = Homes::new();
+    let id = id();
+    homes.install(&id, "Probe.app").unwrap();
+    let legacy = homes.hold_folder(&id).join("Probe.app");
+    let mut record = homes.record(&id);
+    assert_eq!(record.version, 1);
+    record.phase = InstallPhase::Holding;
+    homes.store().save(&record).unwrap();
+    fs::rename(homes.destination("Probe.app"), &legacy).unwrap();
+    let neighbor = bundle(&homes.held(&id));
+    let reply = homes.remove_unregistering(&id, &move_between, &volume, &|path| {
+        assert_eq!(path, legacy);
+        true
+    });
+    assert_eq!(reply["heldPath"], json!(legacy));
+    assert_eq!(homes.record(&id).version, 1);
+    assert_eq!(homes.remove(&id)["heldPath"], json!(legacy));
+    homes.held_days_ago(&id, 8);
+    homes.store().prune(now_ms());
+    assert_eq!(homes.record(&id).phase, InstallPhase::Removed);
+    assert!(!legacy.exists());
+    assert!(neighbor.exists());
+}
+
+#[test]
+fn an_install_moved_aside_is_unregistered_where_it_is_held() {
+    let homes = Homes::new();
+    let id = id();
+    homes.install(&id, "Probe.app").unwrap();
+    let unregistered = std::cell::RefCell::new(Vec::new());
+
+    let unregistrar = |path: &Path| {
+        unregistered.borrow_mut().push(path.to_owned());
+        false
+    };
+
+    let reply = homes.remove_unregistering(&id, &move_between, &volume, &unregistrar);
+    assert_eq!(
+        reply["outcome"], "held",
+        "held, whether or not it was taken"
+    );
+    assert_eq!(unregistered.borrow().as_slice(), [homes.held(&id)]);
+
+    let again = homes.remove_unregistering(&id, &move_between, &volume, &unregistrar);
+    assert_eq!(again["outcome"], "held");
+    assert_eq!(
+        unregistered.into_inner(),
+        [homes.held(&id), homes.held(&id)],
+        "asked again, it is unregistered again"
+    );
+}
+
+#[test]
+fn a_move_aside_cut_short_is_unregistered_once_it_is_found_held() {
+    let homes = Homes::new();
+    let id = id();
+    homes.install(&id, "Probe.app").unwrap();
+    let unsynced = |from: &fs::File, a: &FileName, to: &fs::File, b: &FileName| {
+        moved(from, a, to, b).map(|_| Moved::Unsynced(std::io::Error::other("no sync")))
+    };
+    let unregistered = std::cell::RefCell::new(Vec::new());
+    let unregistrar = |path: &Path| {
+        unregistered.borrow_mut().push(path.to_owned());
+        true
+    };
+
+    homes.remove_unregistering(&id, &unsynced, &volume, &unregistrar);
+    assert!(unregistered.borrow().is_empty(), "not held yet");
+    homes.remove_unregistering(&id, &move_between, &volume, &unregistrar);
+
+    assert_eq!(unregistered.into_inner(), [homes.held(&id)]);
+}
+
+#[test]
+fn a_replacement_at_the_held_path_is_never_unregistered() {
+    let homes = Homes::new();
+    let id = id();
+    homes.install(&id, "Probe.app").unwrap();
+    assert_eq!(homes.remove(&id)["outcome"], "held");
+    let held = homes.held(&id);
+    fs::rename(&held, held.with_file_name("Previous.app")).unwrap();
+    bundle(&held);
+
+    let reply = homes.remove_unregistering(&id, &move_between, &volume, &|_| {
+        panic!("unregistered a different bundle")
+    });
+    assert_eq!(reply["outcome"], "kept");
+    assert_eq!(reply["reason"], "replaced");
+    assert_eq!(homes.record(&id).phase, InstallPhase::Kept);
+    assert!(held.exists());
+}
+
+#[test]
+fn losing_the_guard_after_a_move_defers_unregistration_until_recovery() {
+    let homes = Homes::new();
+    let id = id();
+    homes.install(&id, "Probe.app").unwrap();
+    let guard = || {
+        if homes.held(&id).exists() {
+            Err(problem("Guard lost after the move"))
+        } else {
+            Ok(())
+        }
+    };
+    let reply = remove_moving(
+        &homes.home,
+        &id,
+        &guard,
+        &looks(&|| Ok(Vec::new())),
+        &move_between,
+        &volume,
+        &|_| panic!("unregistered without the guard"),
+    )
+    .unwrap();
+    assert_eq!(reply["ok"], false);
+    assert_eq!(homes.record(&id).phase, InstallPhase::Holding);
+    assert_eq!(homes.remove(&id)["outcome"], "held");
+}
+
+#[test]
+fn an_install_record_naming_a_bundle_outside_its_folder_is_unreadable() {
+    let homes = Homes::new();
+    let id = id();
+    homes.install(&id, "Probe.app").unwrap();
+    let mut record = homes.record(&id);
+    record.name = homes.destination("Probe.app").to_str().unwrap().to_owned();
+    record.phase = InstallPhase::Held;
+    homes.store().save(&record).unwrap();
+
+    let reply = homes.remove_unregistering(&id, &move_between, &volume, &|_| {
+        panic!("unregistered a bundle outside the holding folder")
+    });
+    assert_eq!(reply["outcome"], "kept");
+    assert_eq!(reply["reason"], "unreadable");
+    assert!(homes.destination("Probe.app").exists());
+}
+
+#[test]
 fn an_install_whose_holding_folder_is_on_another_volume_is_kept_never_copied() {
     // The volume says so before anything moves.
     let homes = Homes::new();
@@ -738,6 +941,7 @@ fn a_record_atlas_cannot_read_is_kept_untouched_and_never_acted_on() {
     let listed = states(
         &homes.home,
         std::slice::from_ref(&id),
+        None,
         &|| Ok(()),
         &looks(&|| Ok(Vec::new())),
     )
@@ -763,6 +967,7 @@ fn a_bundle_a_process_runs_from_is_not_taken() {
     let listed = states(
         &homes.home,
         std::slice::from_ref(&id),
+        None,
         &|| Ok(()),
         &looks(&processes),
     )
@@ -798,7 +1003,14 @@ fn a_translocated_process_keeps_the_install_and_is_never_signalled() {
     ] {
         let reply = remove(&homes.home, &id, &|| Ok(()), &looks).unwrap();
         assert_eq!(reply["outcome"], "inUse");
-        let listed = states(&homes.home, std::slice::from_ref(&id), &|| Ok(()), &looks).unwrap();
+        let listed = states(
+            &homes.home,
+            std::slice::from_ref(&id),
+            None,
+            &|| Ok(()),
+            &looks,
+        )
+        .unwrap();
         assert_eq!(
             listed["installs"][0]["processes"],
             json!([]),
@@ -922,6 +1134,30 @@ fn an_install_that_cannot_be_copied_leaves_nothing_but_a_removed_record() {
 }
 
 #[test]
+fn a_link_to_the_original_applications_folder_cannot_verify_an_install() {
+    let homes = Homes::new();
+    let id = id();
+    homes.install(&id, "Probe.app").unwrap();
+    let applications = homes.home.join(APPLICATIONS);
+    let moved = homes.home.join("Previous");
+    fs::rename(&applications, &moved).unwrap();
+    symlink(&moved, &applications).unwrap();
+    assert!(homes.destination("Probe.app").exists());
+
+    let listed = states(
+        &homes.home,
+        &[id],
+        None,
+        &|| Ok(()),
+        &looks(&|| Ok(Vec::new())),
+    )
+    .unwrap();
+    let entry = &listed["installs"][0];
+    assert_eq!(entry["verified"], false);
+    assert!(entry.get("path").is_none(), "{entry}");
+}
+
+#[test]
 fn an_install_read_says_where_it_is_only_while_its_own_folder_is_there() {
     let homes = Homes::new();
     let id = id();
@@ -933,6 +1169,7 @@ fn an_install_read_says_where_it_is_only_while_its_own_folder_is_there() {
         states(
             &homes.home,
             std::slice::from_ref(&id),
+            None,
             &|| Ok(()),
             &looks(&processes),
         )
@@ -991,6 +1228,7 @@ fn the_install_replies_keep_their_wire_shape() {
     let read = states(
         &homes.home,
         &[id.clone(), missing.clone()],
+        None,
         &|| Ok(()),
         &seen,
     )
@@ -1004,7 +1242,14 @@ fn the_install_replies_keep_their_wire_shape() {
     fs::create_dir_all(preferences.parent().unwrap()).unwrap();
     fs::write(&preferences, "written by the app").unwrap();
     said.push(shape(&homes.remove(&id), &homes, &id, None));
-    let read = states(&homes.home, std::slice::from_ref(&id), &|| Ok(()), &seen).unwrap();
+    let read = states(
+        &homes.home,
+        std::slice::from_ref(&id),
+        None,
+        &|| Ok(()),
+        &seen,
+    )
+    .unwrap();
     said.push(shape(&read, &homes, &id, None));
     said.push(shape(&homes.remove(&missing), &homes, &missing, None));
 
@@ -1044,7 +1289,14 @@ fn the_install_replies_keep_their_wire_shape() {
     let path = homes.store().folder(&id).join("record.json");
     fs::write(&path, b"{\"version\": 2}").unwrap();
     said.push(shape(&homes.remove(&id), &homes, &id, None));
-    let read = states(&homes.home, std::slice::from_ref(&id), &|| Ok(()), &seen).unwrap();
+    let read = states(
+        &homes.home,
+        std::slice::from_ref(&id),
+        None,
+        &|| Ok(()),
+        &seen,
+    )
+    .unwrap();
     said.push(shape(&read, &homes, &id, None));
 
     let homes = Homes::new();
@@ -1069,9 +1321,9 @@ fn the_install_replies_keep_their_wire_shape() {
         said,
         [
             r#"{"app":"Probe","bundleId":"test.atlas.install-probe","installId":"ID","installed":true,"ok":true,"path":"HOME/Applications/Probe.app","registered":true,"version":"1.0 (1)"}"#,
-            r#"{"installs":[{"app":"Probe","bundleId":"test.atlas.install-probe","installId":"ID","path":"HOME/Applications/Probe.app","phase":"installed","present":true,"processes":[{"executable":"HOME/Applications/Probe.app/Contents/MacOS/Probe","pid":812}],"root":"ROOT","unchanged":true,"unproven":[{"executable":"/private/var/folders/x/T/AppTranslocation/1F2E/d/Probe.app/Contents/MacOS/Probe","pid":900}],"verified":true},{"installId":"MISSING","phase":"missing"}],"ok":true}"#,
+            r#"{"installs":[{"app":"Probe","bundleId":"test.atlas.install-probe","executable":"Probe","installId":"ID","path":"HOME/Applications/Probe.app","phase":"installed","present":true,"processes":[{"executable":"HOME/Applications/Probe.app/Contents/MacOS/Probe","pid":812}],"root":"ROOT","unchanged":true,"unproven":[{"executable":"/private/var/folders/x/T/AppTranslocation/1F2E/d/Probe.app/Contents/MacOS/Probe","pid":900}],"verified":true},{"installId":"MISSING","phase":"missing"}],"ok":true}"#,
             r#"{"app":"Probe","installId":"ID","ok":true,"outcome":"inUse","sideEffects":{"kept":[]}}"#,
-            r#"{"app":"Probe","heldPath":"HOME/.config/atlas/installs/held/ID/Probe.app","installId":"ID","ok":true,"outcome":"held","sideEffects":{"kept":[{"existedBefore":false,"path":"Library/Preferences/test.atlas.install-probe.plist"}]}}"#,
+            r#"{"app":"Probe","heldPath":"HOME/.config/atlas/installs/held/ID/bundle","installId":"ID","ok":true,"outcome":"held","sideEffects":{"kept":[{"existedBefore":false,"path":"Library/Preferences/test.atlas.install-probe.plist"}]}}"#,
             r#"{"installs":[{"app":"Probe","bundleId":"test.atlas.install-probe","installId":"ID","phase":"held","verified":false}],"ok":true}"#,
             r#"{"installId":"ID","ok":true,"outcome":"alreadyGone"}"#,
             r#"{"app":"Probe","installId":"ID","ok":true,"outcome":"kept","reason":"changed","sideEffects":{"kept":[]}}"#,
@@ -1084,4 +1336,116 @@ fn the_install_replies_keep_their_wire_shape() {
             r#"{"error":"no sync","installId":"ID","ok":false,"phase":"placing"}"#,
         ]
     );
+}
+
+#[test]
+fn a_guard_lost_after_placement_prevents_registration_without_forgetting_the_install() {
+    let homes = Homes::new();
+    let id = id();
+    let source = homes.app("Probe.app");
+    let guard = || {
+        if homes.destination("Probe.app").exists() {
+            Err(problem("Changed session"))
+        } else {
+            Ok(())
+        }
+    };
+    let reply = install_moving(
+        &homes.home,
+        &id,
+        &source,
+        "Probe.app",
+        &guard,
+        &move_between,
+        &|_| panic!("registration without a guard"),
+    )
+    .unwrap();
+    assert_eq!(reply["installed"], true);
+    assert_eq!(reply["registered"], false);
+    assert_eq!(homes.record(&id).phase, InstallPhase::Installed);
+}
+
+#[test]
+fn an_install_answers_to_its_names_even_changed_or_moved_but_then_never_opens() {
+    let homes = Homes::new();
+    let id = id();
+    let source = homes.app("Probe.app.app");
+    let info = source.join("Contents/Info.plist");
+    let original = fs::read_to_string(&info).unwrap();
+    fs::write(&info, original.replace("</dict>", "<key>CFBundleName</key><string>Bundle</string><key>CFBundleDisplayName</key><string>Shown</string></dict>")).unwrap();
+    install_unregistered(&homes.home, &id, &source, "Probe.app.app").unwrap();
+    let record = json!(homes.record(&id));
+    assert_eq!(record["version"], 1);
+    assert!(
+        record.get("names").is_none(),
+        "earlier builds still read it"
+    );
+    assert_eq!(homes.store().names(&id).unwrap(), ["Bundle", "Shown"]);
+    let read = |name: &str| {
+        let listed = states(
+            &homes.home,
+            std::slice::from_ref(&id),
+            Some(name),
+            &|| Ok(()),
+            &looks(&|| Ok(Vec::new())),
+        )
+        .unwrap();
+        serde_json::from_value::<InstallState>(listed["installs"][0].clone()).unwrap()
+    };
+    let destination = homes.destination("Probe.app.app");
+    for name in [
+        "Bundle",
+        "Shown",
+        "Shown.App",
+        "Probe.app",
+        "Probe.app.app",
+        BUNDLE_ID,
+    ] {
+        let state = read(name);
+        assert_eq!(
+            state.launch_path(&homes.home),
+            destination.to_str(),
+            "{name}"
+        );
+    }
+    let other = read("Other");
+    assert!(!other.matches("Other"));
+    assert!(
+        other.placed.is_none(),
+        "no full print for unrelated launches"
+    );
+    fs::set_permissions(
+        homes.home.join(APPLICATIONS),
+        fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
+    assert!(!read("Bundle").verified());
+    fs::set_permissions(
+        homes.home.join(APPLICATIONS),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    let placed = destination.join("Contents/Info.plist");
+    let updated = fs::read_to_string(&placed).unwrap() + "\n";
+    fs::write(&placed, updated).unwrap();
+    let known = |name: &str| {
+        let state = read(name);
+        assert!(state.launch_path(&homes.home).is_none(), "{name}");
+        state.matches(name)
+    };
+    assert!(known("Shown"), "an update keeps its names");
+    let renamed = original.replace(
+        "</dict>",
+        "<key>CFBundleName</key><string>Renamed</string></dict>",
+    );
+    fs::write(&placed, renamed).unwrap();
+    assert!(known("Shown") && known("Renamed") && !known("Other"));
+    fs::remove_file(&placed).unwrap();
+    assert!(known("Shown") && !known("Renamed"));
+    fs::write(&placed, original).unwrap();
+    let moved = destination.with_extension("moved");
+    fs::rename(&destination, &moved).unwrap();
+    assert!(known("Shown") && known("Bundle") && !known("Other"));
+    fs::rename(&moved, &destination).unwrap();
+    assert!(read("Probe.app.app").launch_path(&homes.home).is_none());
 }

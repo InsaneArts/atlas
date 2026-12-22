@@ -80,6 +80,8 @@ pub(crate) enum Request {
     },
     Installs {
         ids: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<String>,
     },
 }
 

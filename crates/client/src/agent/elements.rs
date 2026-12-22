@@ -9,10 +9,13 @@ use super::{
     target::{Target, target_expect},
 };
 use crate::client::{Client, Run, Seen, Verified, WINDOW_LOOKUP, require_looks};
+use atlas_control::Ownership;
+use atlas_core::screen::elements::Scope;
 use atlas_core::{
-    actions::{Action, Batch, Button},
+    actions::{Action, Batch, Button, Expect},
     desktop::Kind,
     error::{Code, Error, Result},
+    process::{Instance, Start},
     protocol::{Crop, Part, Region},
     screen::{
         elements::{
@@ -362,7 +365,8 @@ pub async fn elements(client: &Client, target: &Target, asked: &Asked) -> Result
     let expect = target_expect(client, &verified, target).await?;
     let (scanned, seen) = client
         .look_seeing(&verified, window.is_some(), async {
-            let scanned = Scanned::from_reply(client.look_at(&verified, &expect).await?)?;
+            let scanned =
+                Scanned::from_reply(client.look_at(&verified, &expect, Scope::Full).await?)?;
             match scanned.look {
                 Some(_) => Ok(scanned),
                 None => Err(Error::new(
@@ -514,15 +518,194 @@ async fn referenced(client: &Client, target: Option<&Target>, action: &Value) ->
         None => None,
     };
 
+    send_one(client, &ownership, &verified, check, action).await
+}
+
+/// Send `action` as a batch of its own under `ownership`, in the epoch
+/// `verified` describes, checked against `check` when there is one.
+async fn send_one(
+    client: &Client,
+    ownership: &Ownership,
+    verified: &Verified,
+    check: Option<Expect>,
+    action: &Value,
+) -> Result<Value> {
     let actions = json!([action]);
     client
         .input_owned(
-            &ownership,
+            ownership,
             Batch::decode(&actions),
             Some((&verified.session().epoch, Instant::now())),
             check,
         )
         .await
+}
+
+/// Press the close button of window `number` of the app whose process
+/// `pid` started at `start`, through Accessibility alone, under
+/// `ownership`, which the caller holds: that very process is looked at as
+/// `elements` looks, the button found among what the look saw of that
+/// window, and pressed by its reference, checked to be in that window of
+/// that process. No key or pointer event is sent and nothing is asked to
+/// take focus.
+///
+/// The look reads the app's windows and their direct children. It must
+/// cover all their title bar controls without traversing web page content.
+///
+/// # Errors
+///
+/// Refuses, with nothing sent, a window not on screen or whose elements
+/// cannot be told from another's, windows that moved while they were read,
+/// and a window that shows no one close button. Identity, ownership and the
+/// press's own refusals propagate, as does a process that is not the one
+/// that started at `start`; a press the app did not acknowledge is uncertain
+/// and stays pending, as any action's.
+pub(crate) async fn press_close(
+    client: &Client,
+    ownership: &Ownership,
+    verified: &Verified,
+    pid: i64,
+    start: Start,
+    number: i64,
+) -> Result<()> {
+    require_looks(verified)?;
+    let process = i32::try_from(pid)
+        .map_err(|_| Error::new(Code::BadRequest, "A process ID is out of range"))?;
+    let expect = Expect::from_instance(Instance::new(process, start))?;
+    let all_before = client.ordinary_windows_in(verified, WINDOW_LOOKUP).await?;
+    let (before, scanned, after) = client
+        .bracket_look(verified, false, async {
+            Scanned::from_reply(
+                client
+                    .look_at(verified, &expect, Scope::WindowControls)
+                    .await?,
+            )
+        })
+        .await?;
+    let all_after = client.ordinary_windows_in(verified, WINDOW_LOOKUP).await?;
+    if !atlas_core::screen::windows::same_routing(&before.windows, &after.windows)
+        // Accessibility uses frames even for transparent and hidden peers.
+        || !all_before.windows.iter().filter(|window| window.pid == pid)
+            .map(|window| (window.number, &window.bounds))
+            .eq(all_after.windows.iter().filter(|window| window.pid == pid)
+                .map(|window| (window.number, &window.bounds)))
+    {
+        return Err(Error::new(
+            Code::Elements,
+            "The app's windows moved while it was read, so its window's close button cannot be \
+             told: try again",
+        ));
+    }
+    let Some(look) = scanned.look else {
+        return Err(Error::new(
+            Code::Elements,
+            "The input service named no look",
+        ));
+    };
+    if !scanned.coverage_told
+        || scanned.incomplete
+        || scanned
+            .elements
+            .iter()
+            .enumerate()
+            .any(|(index, element)| element.index != index)
+    {
+        return Err(Error::new(
+            Code::Elements,
+            "The accessibility scan was incomplete, so no close button was pressed",
+        ));
+    }
+    if [&before, &after]
+        .iter()
+        .any(|shown| shown.visible(pid, start, number) != Some(true))
+        || [&all_before, &all_after]
+            .iter()
+            .any(|shown| shown.holds(pid, start, number) != Some(true))
+    {
+        return Err(Error::new(
+            Code::NoWindow,
+            format!(
+                "Window {number} could not be verified in the same process, so nothing was pressed"
+            ),
+        ));
+    }
+    let frame = |list: &[Window]| {
+        list.iter()
+            .find(|window| window.pid == pid && window.number == number)
+            .map(|window| window.bounds.clone())
+    };
+    if frame(&after.windows) != frame(&all_after.windows) {
+        return Err(Error::new(
+            Code::Elements,
+            "The window moved during cleanup. Try again.",
+        ));
+    }
+    let scanned = scanned
+        .in_window(&all_after.windows, pid, number)
+        .and_then(|scan| scan.in_window(&before.windows, pid, number))
+        .and_then(|scan| scan.in_window(&after.windows, pid, number))
+        .map_err(|_| {
+            Error::new(
+                Code::Elements,
+                format!(
+                    "Another window of the app has window {number}'s frame, so its close button \
+                 cannot be told from theirs; nothing was pressed"
+                ),
+            )
+        })?;
+    let Some(index) = close_button(&scanned.elements) else {
+        return Err(Error::new(
+            Code::Elements,
+            "The window shows no close button that Accessibility can press; nothing was pressed",
+        ));
+    };
+
+    client.controller.interrupt().check()?;
+    if client.actor == crate::client::Actor::Agent && client.stop_marked() {
+        return Err(Error::stopped());
+    }
+    let action = json!({"type": "press", "ref": Reference { look, index }.to_string()});
+    let reply = send_one(
+        client,
+        ownership,
+        verified,
+        Some(expect.in_window(number)?),
+        &action,
+    )
+    .await?;
+    if reply["ok"] != true && reply["ask"].is_object() && reply["uncertain"] != true {
+        return Err(Error::new(
+            Code::Denied,
+            "Closing this window requires permission. No button was pressed.",
+        )
+        .certain());
+    }
+    if reply["ok"] != true || reply["uncertain"] == true {
+        let why = reply["error"].as_str().unwrap_or("no reason given");
+        let error = Error::new(
+            Code::of_reply(&reply, Code::Input),
+            format!("The press of the window's close button was not confirmed: {why}"),
+        );
+        return Err(if reply["uncertain"] == true {
+            error.uncertain()
+        } else {
+            error
+        });
+    }
+    Ok(())
+}
+
+/// The index of the one close button in a window's title bar among
+/// `elements`, a scan of that window alone: a button right under the
+/// window that Accessibility calls its close button.
+pub(super) fn close_button(elements: &[Element]) -> Option<usize> {
+    let mut buttons = elements.iter().filter(|element| {
+        element.depth == 1
+            && element.role.as_deref() == Some("AXButton")
+            && element.subrole.as_deref() == Some("AXCloseButton")
+    });
+    let button = buttons.next()?;
+    buttons.next().is_none().then_some(button.index)
 }
 
 /// Save a screenshot of the whole display, of `target`'s windows, of

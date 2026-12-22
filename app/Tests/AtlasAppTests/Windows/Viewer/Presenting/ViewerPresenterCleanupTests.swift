@@ -120,6 +120,91 @@ struct ViewerPresenterCleanupTests {
     #expect(ViewerPresenter.cleanupSteps(one) == ["Removes 1 copy"])
   }
 
+  @Test("a running browser defers dependent steps and still permits individual window cleanup")
+  func runningBrowserDefersBundleRemoval() {
+    let preview = CleanupReply(
+      preview: true,
+      steps: [
+        CleanupStep(number: 1, kind: .quit, keep: .browserInUse),
+        CleanupStep(number: 2, kind: .closeWindow, window: 8),
+        CleanupStep(number: 3, kind: .undoPlan, keep: .needsStep),
+        CleanupStep(number: 4, kind: .removeInstall, app: "Probe", keep: .needsStep),
+        CleanupStep(number: 5, kind: .removeCopy, keep: .needsStep),
+      ]
+    )
+    let message = "Leaves the browser running. Retry cleanup after it quits."
+    #expect(ViewerPresenter.cleanupSteps(preview) == [message, "Closes 1 browser window it opened"])
+    let quit = CleanupStep(number: 1, kind: .quit, state: .failed, reason: .browserInUse, retry: true)
+    #expect(ViewerPresenter.cleanupOutcome(quit) == message)
+    let undo = CleanupStep(number: 3, kind: .undoPlan, state: .failed, reason: .browserInUse, retry: true)
+    #expect(ViewerPresenter.cleanupOutcome(undo) == message)
+  }
+
+  @Test("browser windows the session opened are counted in the confirmation and named in the receipt")
+  func browserWindowsAreCountedAndNamed() {
+    let preview = CleanupReply(
+      preview: true,
+      steps: [
+        CleanupStep(number: 1, kind: .closeWindow, app: "Google Chrome", window: 7),
+        CleanupStep(number: 2, kind: .closeWindow, app: "Google Chrome", window: 9),
+      ]
+    )
+    #expect(ViewerPresenter.cleanupSteps(preview) == ["Closes 2 browser windows it opened"])
+    let mixed = CleanupReply(
+      preview: true,
+      steps: [
+        CleanupStep(number: 1, kind: .closeWindow, window: 7, alreadyGone: true),
+        CleanupStep(number: 2, kind: .closeWindow, window: 8, keep: .sharedWindow),
+        CleanupStep(number: 3, kind: .closeWindow, window: 9),
+        CleanupStep(number: 4, kind: .closeWindow, window: 10, keep: .unchecked),
+      ]
+    )
+    #expect(
+      ViewerPresenter.cleanupSteps(mixed) == [
+        "Closes 1 browser window it opened",
+        "Leaves window 8 open because someone else may be using the window",
+        "Closes window 10 if it is still open",
+        "Clears records of browser windows that already closed",
+      ]
+    )
+    let applied = CleanupReply(
+      state: .incomplete,
+      steps: [
+        CleanupStep(number: 1, kind: .closeWindow, app: "Google Chrome", window: 7, state: .done),
+        CleanupStep(
+          number: 2,
+          kind: .closeWindow,
+          app: "Google Chrome",
+          window: 9,
+          state: .failed,
+          reason: .stillOpen,
+          retry: true
+        ),
+        CleanupStep(
+          number: 3,
+          kind: .closeWindow,
+          app: "Google Chrome",
+          window: 11,
+          state: .failed,
+          reason: .notShown,
+          retry: true
+        ),
+        CleanupStep(number: 4, kind: .closeWindow, state: .pending),
+      ]
+    )
+    #expect(
+      ViewerPresenter.cleanupReceipt(applied) == [
+        Fact(name: "Close window 7 of Google Chrome", value: "Done"),
+        Fact(name: "Close window 9 of Google Chrome", value: "Couldn't: the window is still open. Try again."),
+        Fact(
+          name: "Close window 11 of Google Chrome",
+          value: "Couldn't: the window is minimized, hidden or on another Space. Try again."
+        ),
+        Fact(name: "Close a window", value: "Didn't run"),
+      ]
+    )
+  }
+
   @Test("an uncertain or blocked cleanup says so on its own")
   func anUncertainOrBlockedCleanupSaysSoOnItsOwn() {
     let uncertain = CleanupReply(

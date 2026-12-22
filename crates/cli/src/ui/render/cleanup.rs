@@ -23,7 +23,7 @@ pub(super) fn cleanup(value: &Value) -> Rendered {
         } else if value["ok"] == true {
             lines.push(format!("{} Cleaned up", style::ok()));
         }
-        lines.extend(steps.iter().map(step));
+        lines.extend(steps.iter().map(|entry| step(entry, preview)));
     }
 
     let left: Vec<String> = items(&value["left"])
@@ -32,7 +32,7 @@ pub(super) fn cleanup(value: &Value) -> Rendered {
         .collect();
     if !left.is_empty() {
         lines.push(style::dim(format!(
-            "Opened by name, so not quit: {}. Close them with atlas close --app NAME.",
+            "Apps Atlas did not quit: {}.",
             left.join(", ")
         )));
     }
@@ -64,8 +64,17 @@ pub(super) fn install_app(value: &Value) -> String {
 }
 
 /// One step: its number, what it does and to what, and how far it got.
-fn step(step: &Value) -> String {
+fn step(step: &Value, preview: bool) -> String {
     let n = step["n"].as_u64().unwrap_or(0);
+    if preview {
+        match step["keep"].as_str() {
+            Some("browser-in-use") => {
+                return format!("  {n}. Wait for the browser to quit · its windows may be in use");
+            }
+            Some("needs-step") => return format!("  {n}. Wait for the earlier step to finish"),
+            _ => {}
+        }
+    }
     let what = match step["do"].as_str() {
         Some("quit") => {
             let apps: Vec<String> = items(&step["apps"])
@@ -81,6 +90,27 @@ fn step(step: &Value) -> String {
                 "Quit what runs from this task's copies".to_owned()
             } else {
                 format!("Quit {}", apps.join(", "))
+            }
+        }
+        Some("close-window") => {
+            let app = text::printable(step["app"].as_str().unwrap_or("the app"));
+            let target = match step["window"].as_i64() {
+                Some(window) => format!("window {window} of {app}"),
+                None => format!("a window of {app}"),
+            };
+            if preview && step["present"] == false {
+                format!("Already closed · {target}")
+            } else if preview && let Some(keep) = step["keep"].as_str() {
+                format!("Keep {target} · {}", reason(keep))
+            } else if preview && step["shown"] == false {
+                format!("Leave {target} open · {}", reason("not-shown"))
+            } else if preview
+                && !matches!(step["state"].as_str(), Some("done" | "kept"))
+                && (step["present"] != true || step["shown"] != true)
+            {
+                format!("Check {target} · its status is unknown")
+            } else {
+                format!("Close {target}")
             }
         }
         Some("undo-plan") => {
@@ -173,7 +203,11 @@ fn reason(reason: &str) -> &str {
         "other-volume" => "it could not be moved aside without copying",
         "unreadable" => "Atlas cannot read its record of it",
         "timeout" => "it did not quit in time",
+        "still-open" => "the window is still open",
+        "shared-window" => "someone else may be using the window",
+        "not-shown" => "the window is minimized, hidden or on another Space",
         "in-use" => "still in use",
+        "browser-in-use" => "a browser may have windows in use",
         "io" => "the file system refused",
         "helper" => "the helper could not do it",
         "needs-step" => "a step before it is not done",

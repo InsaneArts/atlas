@@ -1365,16 +1365,6 @@ fn ended(left: Value) -> Value {
 }
 
 #[test]
-fn an_exclusive_command_refuses_a_survivor_count_that_disagrees_with_the_job_list() {
-    let mut row = ended(json!([{"pid": 4313, "pgid":4312, "name":"sleep"}]));
-    row["pgid"] = json!(4312);
-    row["remaining"] = json!(1);
-    assert!(viewed(&row).ended_in(60001));
-    row["remaining"] = json!(2);
-    assert!(!viewed(&row).ended_in(60001));
-}
-
-#[test]
 fn a_verified_previous_boot_never_assigns_a_reused_pid_to_an_old_job() {
     let uid = nix::unistd::getuid().as_raw();
     let pid = nix::unistd::getpid().as_raw();
@@ -1402,6 +1392,16 @@ fn an_ended_job_needs_a_canonical_boot_identity() {
 }
 
 #[test]
+fn a_strict_inventory_refuses_a_survivor_count_that_disagrees_with_the_job_list() {
+    let mut row = ended(json!([{"pid": 4313, "pgid":4312, "name":"sleep"}]));
+    row["pgid"] = json!(4312);
+    row["remaining"] = json!(1);
+    assert!(viewed(&row).ended_in(60001));
+    row["remaining"] = json!(2);
+    assert!(!viewed(&row).ended_in(60001));
+}
+
+#[test]
 fn an_older_daemons_empty_list_cannot_prove_idleness() {
     let mut reply = json!({"ok":true,"op":"job","action":"show","jobs":[]});
     assert!(shown_from(&reply).unwrap().is_empty());
@@ -1415,7 +1415,7 @@ fn an_older_daemons_empty_list_cannot_prove_idleness() {
 }
 
 #[test]
-fn an_exclusive_command_needs_an_explicit_list_of_survivors_even_for_an_ended_job() {
+fn a_strict_inventory_needs_an_explicit_list_of_survivors_even_for_an_ended_job() {
     let mut reply = json!({"ok": true, "op":"job", "action": "show", "jobs": [ended(json!([]))]});
     reply["checkedSupervision"] = json!(true);
     assert_eq!(complete_from(&reply).unwrap().len(), 1);

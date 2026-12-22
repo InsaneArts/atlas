@@ -230,6 +230,7 @@ impl Daemon {
                 capture,
                 raw_capture: capture::main_display_rgb,
                 windows: windows::windows,
+                ordinary_windows: windows::ordinary_windows,
                 bundle_id: apps::bundle_id,
                 dock: |windows| {
                     atlas_native::native::ax::dock(windows, atlas_native::native::ax::DOCK_TIMEOUT)
@@ -832,7 +833,9 @@ pub(crate) async fn handle(
             Ok(Err(error)) => json!(error),
             Err(_) => failure(Code::Apps, "Running applications could not be listed"),
         },
-        Request::Windows { dock, .. } => serve_windows(daemon.clone(), dock, policy).await,
+        Request::Windows {
+            dock, off_screen, ..
+        } => serve_windows(daemon.clone(), dock, off_screen, policy).await,
         Request::Screenshot {
             max_dimension,
             per_point,
@@ -1011,23 +1014,28 @@ async fn acknowledge(
 
 /// Retain the daemon while the window worker checks admission and reads its
 /// snapshot, even if the connection disappears before the worker finishes.
-async fn serve_windows(daemon: Arc<Daemon>, dock: bool, policy: Policy) -> Value {
+/// With `off_screen`, every ordinary window is read, on screen or not.
+async fn serve_windows(daemon: Arc<Daemon>, dock: bool, off_screen: bool, policy: Policy) -> Value {
     tokio::task::spawn_blocking(move || {
         let guard = || policy.check(daemon.screen.on_console, daemon.screen.session);
         if let Some(refusal) = guard() {
             return refusal;
         }
-        let reply =
-            match atlas_native::native::processes::snapshot(daemon.screen.windows, |w| w.pid) {
-                Ok((windows, starts)) => {
-                    let mut reply = json!({"ok": true, "windows": windows, "starts": starts});
-                    if dock {
-                        reply["dock"] = json!((daemon.screen.dock)(&windows));
-                    }
-                    reply
+        let read = if off_screen {
+            daemon.screen.ordinary_windows
+        } else {
+            daemon.screen.windows
+        };
+        let reply = match atlas_native::native::processes::snapshot(read, |w| w.pid) {
+            Ok((windows, starts)) => {
+                let mut reply = json!({"ok": true, "windows": windows, "starts": starts});
+                if dock {
+                    reply["dock"] = json!((daemon.screen.dock)(&windows));
                 }
-                Err(error) => json!(error),
-            };
+                reply
+            }
+            Err(error) => json!(error),
+        };
         guard().unwrap_or(reply)
     })
     .await

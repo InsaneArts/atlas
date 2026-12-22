@@ -2749,6 +2749,7 @@ fn a_look_request_keeps_its_epoch_and_app_refusals_for_their_guards() {
     let body =
         format!(r#"{{"op":"elements","epoch":{epoch},"expect":{{"pid":812,"start":[123,456]}}}}"#);
     let Ok(Request::Elements {
+        scope: super::Scope::Full,
         epoch: Ok(_),
         expect: Ok(Some(expect)),
     }) = Request::decode(body.as_bytes())
@@ -2756,6 +2757,15 @@ fn a_look_request_keeps_its_epoch_and_app_refusals_for_their_guards() {
         panic!("expected a typed look");
     };
     assert_eq!(expect.pid(), 812);
+    let mut controls: Value = serde_json::from_str(&body).unwrap();
+    controls["windowControls"] = json!(true);
+    assert!(matches!(
+        Request::decode(&serde_json::to_vec(&controls).unwrap()),
+        Ok(Request::Elements {
+            scope: super::Scope::WindowControls,
+            ..
+        })
+    ));
 
     for body in [
         r#"{"op":"elements","epoch":null,"expect":{"pid":812}}"#.to_owned(),
@@ -2787,6 +2797,7 @@ async fn a_look_for_another_epoch_is_refused_before_anything_is_read() {
     let mut stale = json!(service.epoch().unwrap());
     stale["displayId"] = json!(9);
     let request = Request::Elements {
+        scope: super::Scope::WindowControls,
         epoch: Ok(atlas_core::session::InputEpoch::deserialize(stale).unwrap()),
         expect: Ok(Some(Expect::new(812).unwrap())),
     };

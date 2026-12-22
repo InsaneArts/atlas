@@ -88,6 +88,15 @@ pub struct Snapshot {
     pub errors: std::collections::BTreeMap<String, usize>,
 }
 
+/// The part of an application's Accessibility tree a look must cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// All elements, including open menus and page content.
+    Full,
+    /// Windows and their immediate children, including title bar controls.
+    WindowControls,
+}
+
 /// Bounds on one traversal.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {

@@ -78,9 +78,14 @@ pub(crate) async fn remove_app(
 }
 
 /// How each of `ids` stands, read without control: each asked once, in as
-/// many reads as the worker's limit needs, their answers in one list. An
-/// answer this build cannot read is left out, as one never given.
-pub(crate) async fn install_states(client: &Client, ids: &[Token]) -> Result<Vec<InstallState>> {
+/// many reads as the worker's limit needs. A named launch needs verified
+/// aliases and full fingerprints only for matching installs. Cleanup
+/// needs a full report for every claim.
+pub(crate) async fn install_states(
+    client: &Client,
+    ids: &[Token],
+    launch: Option<&str>,
+) -> Result<Vec<InstallState>> {
     let mut unique: Vec<String> = Vec::new();
     for id in ids {
         if !unique.iter().any(|known| known == id.as_str()) {
@@ -92,7 +97,7 @@ pub(crate) async fn install_states(client: &Client, ids: &[Token]) -> Result<Vec
     }
     match client.desktop().kind() {
         Kind::User(login) => {
-            crate::user::environment::install_states_in(client, login, &unique).await
+            crate::user::environment::install_states_in(client, login, &unique, launch).await
         }
     }
 }

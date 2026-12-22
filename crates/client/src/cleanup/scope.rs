@@ -221,7 +221,10 @@ impl Loaded {
                         .find(|plan| plan.plan_id == *id)
                         .map(|plan| plan.at)
                 }),
-                Owned::Copy { .. } | Owned::Install { .. } | Owned::Launch { .. } => None,
+                Owned::Copy { .. }
+                | Owned::Install { .. }
+                | Owned::Launch { .. }
+                | Owned::Window { .. } => None,
             })
             .unwrap_or(0)
     }
@@ -234,7 +237,7 @@ impl Loaded {
                 && work.state == State::Made
                 && !apps
                     .iter()
-                    .any(|known| atlas_core::name::same_text(known, app))
+                    .any(|known| crate::agent::same_browser(known, app))
             {
                 apps.push(app);
             }
@@ -248,11 +251,13 @@ impl Loaded {
     pub(super) fn left(&self, running: Option<&AppList>) -> Vec<Value> {
         let runs = |app: &str| {
             running.is_none_or(|listed| {
-                listed
-                    .rows()
-                    .iter()
-                    .filter_map(|listed| listed.name())
-                    .any(|name| atlas_core::name::same_text(name, app))
+                listed.rows().iter().any(|row| {
+                    row.name()
+                        .is_some_and(|name| crate::agent::same_browser(name, app))
+                        || row
+                            .bundle_id()
+                            .is_some_and(|id| crate::agent::same_browser(id, app))
+                })
             })
         };
         self.opened_by_name()

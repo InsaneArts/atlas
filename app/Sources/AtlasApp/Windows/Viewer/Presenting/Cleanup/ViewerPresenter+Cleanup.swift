@@ -3,9 +3,9 @@ import AtlasUI
 
 extension ViewerPresenter {
   /// Clean Up This Session's Work… in a session's menu and the Session menu, while the session left something to clean
-  /// up (a copy, a plan, an installed app, or a cleanup that did not finish) or a cleanup from this window has
-  /// something to say: it waits while one is read, runs or may still run, as one whose reply never came may, and keeps
-  /// what the last one did once it ran.
+  /// up (a copy, a plan, an installed app, a browser window, or a cleanup that did not finish) or a cleanup from this
+  /// window has something to say: it waits while one is read, runs or may still run, as one whose reply never came may,
+  /// and keeps what the last one did once it ran.
   ///
   /// - Parameters:
   ///   - record: The session, as the list has it.
@@ -54,15 +54,24 @@ extension ViewerPresenter {
   static func cleanupSteps(_ preview: CleanupReply) -> [String] {
     let open = preview.openSteps
     guard !open.isEmpty else { return preview.isEmpty ? [] : [ViewerWords.finishLastCleanup] }
-    let kinds = { (kind: CleanupStepKind) in open.filter { $0.kind == kind } }
+    let available = open.filter { $0.kind == .closeWindow || $0.keep == nil }
+    let kinds = { (kind: CleanupStepKind) in available.filter { $0.kind == kind } }
     var lines: [String] = []
     if !kinds(.checkOutputs).isEmpty { lines.append(ViewerWords.checksOutputs) }
+    if open.contains(where: { $0.keep == .browserInUse }) { lines.append(ViewerWords.waitsForBrowser) }
     let quits = kinds(.quit)
     if !quits.isEmpty {
       var apps: [String] = []
       for app in quits.flatMap(\.apps) where !apps.contains(app) { apps.append(app) }
       lines.append(ViewerWords.quits(apps))
     }
+    let windows = kinds(.closeWindow)
+    let closing = windows.filter { !$0.alreadyGone && $0.keep == nil }.count
+    if closing > 0 { lines.append(ViewerWords.closesWindows(closing)) }
+    for window in windows where !window.alreadyGone {
+      if let reason = window.keep { lines.append(ViewerWords.windowPreview(window.window, reason: reason)) }
+    }
+    if windows.contains(where: \.alreadyGone) { lines.append(ViewerWords.windowsAlreadyClosed) }
     if !kinds(.findJobs).isEmpty { lines.append(ViewerWords.checksJobs) }
     let jobs = kinds(.stopJob)
     if !jobs.isEmpty { lines.append(ViewerWords.stopsJobs(jobs.map(\.name))) }
@@ -115,6 +124,7 @@ extension ViewerPresenter {
     switch step.kind {
     case .checkOutputs: ViewerWords.checkOutputs
     case .quit: ViewerWords.quit(step.apps)
+    case .closeWindow: ViewerWords.closeWindow(step.window, of: step.app)
     case .findJobs: ViewerWords.checkJobs
     case .stopJob: ViewerWords.stopJob(step.name)
     case .undoPlan: ViewerWords.undoChange
@@ -136,6 +146,7 @@ extension ViewerPresenter {
       ViewerWords.stepHeld
     case .done: ViewerWords.stepDone
     case .kept: ViewerWords.stepKept(step.reason)
+    case .failed where step.reason == .browserInUse: ViewerWords.waitsForBrowser
     case .failed where step.kind == .findJobs && step.reason == .daemon: ViewerWords.incompleteJobs
     case .failed: ViewerWords.stepFailed(step.reason, retry: step.retry)
     case .blocked: ViewerWords.stepBlocked(step.reason)

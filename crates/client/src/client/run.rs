@@ -209,6 +209,14 @@ impl Client {
                 None
             }
         };
+        // A free-form command can reuse a browser window without sending
+        // Atlas input. Internal probes and policy-checked opens are separate.
+        match run.mode {
+            Mode::Beside | Mode::Exclusive => {
+                crate::task::WindowUse::Open(None).protect(self).await?
+            }
+            Mode::Held | Mode::Owned | Mode::Pending | Mode::Inspect => {}
+        }
         let mutation = Mutation::Run {
             exclusive,
             argv,
@@ -284,19 +292,17 @@ impl Client {
         argv: Vec<String>,
         limit: usize,
     ) -> Result<Finished> {
-        self.run_finished_under(ownership, None, argv, limit).await
+        self.run_finished_under(Run::owned(ownership), argv, limit)
+            .await
     }
 
-    /// [`Client::run_finished`], sent only while `lease` still holds, when
-    /// it names the person's lease and its token.
+    /// Decode a completed command with the caller's verified session or lease.
     pub(crate) async fn run_finished_under(
         &self,
-        ownership: &Ownership,
-        lease: Option<(&SharedLease, &str)>,
+        run: Run<'_>,
         argv: Vec<String>,
         limit: usize,
     ) -> Result<Finished> {
-        let run = Run::owned(ownership).leased(lease);
         let reply = accepted(self.run(argv, run).await?)?;
         Ok(Finished::decode(&reply, limit))
     }

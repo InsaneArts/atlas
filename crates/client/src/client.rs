@@ -66,9 +66,24 @@ pub(crate) struct Verified {
 }
 
 impl Verified {
+    /// The home directory reported by this verified helper.
+    pub(crate) fn helper_home(&self) -> Result<&std::path::Path> {
+        self.observation.helper_home()
+    }
+
     /// The session as it was verified.
     pub(crate) fn session(&self) -> &Session {
         &self.session
+    }
+
+    /// Refuse, with `older`, a helper daemon that does not offer
+    /// `capability`; `older` says what it cannot do and how to bring it up
+    /// to date.
+    pub(crate) fn offering(&self, capability: &str, older: &'static str) -> Result<()> {
+        if !self.observation.has_capability(capability) {
+            return Err(Error::new(Code::Daemon, older));
+        }
+        Ok(())
     }
 
     /// Whether the input service that answered this verification offers
@@ -395,9 +410,7 @@ impl Client {
         older: &'static str,
     ) -> Result<Verified> {
         let verified = self.verify().await?;
-        if !verified.observation.has_capability(capability) {
-            return Err(Error::new(Code::Daemon, older));
-        }
+        verified.offering(capability, older)?;
         Ok(verified)
     }
 

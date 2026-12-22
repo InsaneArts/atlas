@@ -60,6 +60,9 @@ extension ViewerWords {
     return lines.isEmpty ? warning : "\(lines)\n\n\(warning)"
   }
 
+  /// The browser may still hold another task's windows.
+  static let waitsForBrowser = "Leaves the browser running. Retry cleanup after it quits."
+
   /// The alert's line for quitting apps.
   ///
   /// - Parameter apps: The apps it quits, by name; none when the service names none.
@@ -98,6 +101,41 @@ extension ViewerWords {
   /// - Returns: "Removes 1 copy".
   static func removesCopies(_ count: Int) -> String {
     "Removes \(copies(count))"
+  }
+
+  /// The alert's line for closing the browser windows the session's `open` made.
+  ///
+  /// - Parameter count: How many it closes.
+  /// - Returns: "Closes 1 browser window it opened".
+  static func closesWindows(_ count: Int) -> String {
+    "Closes \(count == 1 ? "1 browser window" : "\(count) browser windows") it opened"
+  }
+
+  /// A preview includes at least one window that has already closed.
+  static let windowsAlreadyClosed = "Clears records of browser windows that already closed"
+
+  /// The preview's explanation for leaving a browser window open, or for closing it only if it still is.
+  ///
+  /// - Parameters:
+  ///   - number: The window's number, if known.
+  ///   - reason: Why Atlas keeps it, or that it could not check it.
+  /// - Returns: The line for the confirmation.
+  static func windowPreview(_ number: Int?, reason: CleanupStep.Reason) -> String {
+    let window = number.map { "window \($0)" } ?? "a browser window"
+    if reason == .unchecked { return "Closes \(window) if it is still open" }
+    let why = stepReason(reason) ?? "Atlas cannot confirm ownership"
+    return "Leaves \(window) open because \(why)"
+  }
+
+  /// What a window's step did, in the receipt.
+  ///
+  /// - Parameters:
+  ///   - number: The window's number; nil when the service gives none.
+  ///   - app: The app it belongs to; nil when the service names none.
+  /// - Returns: "Close window 7 of Google Chrome", or "Close a window".
+  static func closeWindow(_ number: Int?, of app: String?) -> String {
+    let window = number.map { "window \($0)" } ?? "a window"
+    return app.map { "Close \(window) of \($0)" } ?? "Close \(window)"
   }
 
   /// The alert's line for checking the files the session collected out of the helper.
@@ -242,7 +280,11 @@ extension ViewerWords {
     case .labelUnreadable: "Atlas can't tell whose it is"
     case .keptTargets: "the helper changed some of its files since"
     case .timeout: "it didn't quit in time"
+    case .stillOpen: "the window is still open"
+    case .notShown: "the window is minimized, hidden or on another Space"
+    case .sharedWindow: "someone else may be using the window"
     case .inUse: "still in use"
+    case .browserInUse: "a browser may have windows in use"
     case .io: "the file system refused"
     case .helper: "the helper couldn't do it"
     case .needsStep: "a step before it isn't done"
@@ -255,7 +297,7 @@ extension ViewerWords {
     case .otherAccount: "part of the job runs as another account"
     case .daemon: "Atlas couldn't reach the helper"
     case .leaderGone: "the job's first process is gone"
-    case .uncertain, .unknown, nil: nil
+    case .uncertain, .unchecked, .unknown, nil: nil
     }
   }
 

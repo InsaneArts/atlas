@@ -625,6 +625,9 @@ pub(super) async fn dispatch_as(
         .then(|| client.controller.acquire(false))
         .transpose()?;
     let ownership = held.filter(|_| mutating).or(taken.as_ref());
+    if matches!(request, Request::Run { .. }) {
+        crate::task::WindowUse::Open(None).protect(client).await?;
+    }
     let packet = Packet {
         version: 1,
         expected: Identity::from_epoch(&client.identity().await?.epoch),

@@ -98,12 +98,12 @@ async fn a_cleanup_cut_between_steps_resumes_from_its_receipt_without_listing_an
         .join("TextEdit.app/Contents/MacOS/TextEdit");
     first.running(812, "TextEdit", &executable.to_string_lossy());
     let scope = own(&key);
-    let cut = tokio::time::timeout(
-        std::time::Duration::from_millis(200),
-        place.apply(&first, &scope),
-    )
-    .await;
-    assert!(cut.is_err(), "the run was dropped while it waited");
+    // Drop the cleanup while undo is awaiting the helper. A fixed delay
+    // could instead interrupt an earlier inventory read on a busy Mac.
+    tokio::select! {
+        () = first.undo_started.notified() => {}
+        reply = place.apply(&first, &scope) => panic!("cleanup finished before the cut: {reply}"),
+    }
 
     let note = Tasks::at(&place.output)
         .load(task.key())
@@ -684,10 +684,13 @@ async fn describing_a_preview_uses_the_copy_observed_before_description() {
     let loaded = place.loaded(&scope);
     let mut steps = Vec::new();
     plan::merge(&mut steps, &loaded.undoable());
-    let observed = observe(&fake, &steps).await.unwrap();
+    let protected = crate::cleanup::windows::protected(&place.output, &scope, &steps)
+        .await
+        .unwrap();
+    let observed = observe(&fake, &steps, &scope, &protected).await.unwrap();
     let shown: Vec<_> = steps
         .iter()
-        .map(|entry| observed.step(&fake, &scope, entry).0)
+        .map(|entry| observed.step(&fake, entry).0)
         .collect();
     fs::remove_dir_all(place.folder(&copy)).unwrap();
     let removed = shown

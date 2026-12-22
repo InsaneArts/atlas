@@ -129,13 +129,9 @@ pub(super) fn run(value: &Value) -> Rendered {
     rendered
 }
 
-/// What was opened. The copies made for it are said either way: a failed
-/// launch leaves them where close removes them.
-pub(super) fn opened(what: &str, value: &Value) -> Rendered {
-    let copied = if value["copied"]
-        .as_array()
-        .is_some_and(|copied| !copied.is_empty())
-    {
+/// Copies stay readable in the helper even on a lost launch reply.
+pub(super) fn copied_notice(copied: &Value) -> String {
+    if copied.as_array().is_some_and(|copied| !copied.is_empty()) {
         format!(
             "\n  {}",
             style::dim(format!(
@@ -145,15 +141,30 @@ pub(super) fn opened(what: &str, value: &Value) -> Rendered {
         )
     } else {
         String::new()
-    };
+    }
+}
 
+/// What was opened. The copies made for it are said either way: a failed
+/// launch leaves them where close removes them.
+pub(super) fn opened(what: &str, value: &Value) -> Rendered {
+    let copied = copied_notice(&value["copied"]);
     match failed(value) {
         Some(failure) => Rendered::err(format!("{}{copied}", failure.err)),
-        None => Rendered::out(format!(
-            "{} Opened {}{copied}",
-            style::ok(),
-            text::printable(what)
-        )),
+        None => {
+            let path = value["path"]
+                .as_str()
+                .map(|path| format!(" from {}", text::printable(path)))
+                .unwrap_or_default();
+            let window = value["window"]
+                .as_i64()
+                .map(|window| format!(" in window {window}"))
+                .unwrap_or_default();
+            Rendered::out(format!(
+                "{} Opened {}{path}{window}{copied}",
+                style::ok(),
+                text::printable(what)
+            ))
+        }
     }
 }
 

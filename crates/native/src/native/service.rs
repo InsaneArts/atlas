@@ -9,6 +9,7 @@ use super::{
     lease::{Gate, Grant, Who, busy},
     session_info,
 };
+use atlas_core::screen::elements::Scope;
 use atlas_core::{
     actions::{self, Action, Expect},
     error::{Code, Error, Holder, Result},
@@ -196,7 +197,11 @@ impl Service {
                 self.input_asking(owner, epoch, actions, expect, app, asking, phase)
                     .await
             }
-            Request::Elements { epoch, expect } => self.look(epoch, expect).await,
+            Request::Elements {
+                epoch,
+                expect,
+                scope,
+            } => self.look(epoch, expect, scope).await,
             Request::Outcome { change } => Ok(self.outcomes.of(&change?).answer()),
         }
     }
@@ -250,6 +255,7 @@ impl Service {
         &self,
         expected: Result<InputEpoch>,
         expect: Result<Option<Expect>>,
+        scope: Scope,
     ) -> Result<Value> {
         let epoch = proven(expected?)?;
         let expect =
@@ -257,7 +263,7 @@ impl Service {
         let activity = self.activity.clone();
         let read = tokio::task::spawn_blocking(move || {
             let _acting = super::activity::acting(&activity);
-            super::ax::read(&expect)
+            super::ax::read(&expect, scope)
         })
         .await
         .map_err(|cause| {
