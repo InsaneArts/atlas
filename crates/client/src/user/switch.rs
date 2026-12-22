@@ -530,8 +530,7 @@ pub fn check(account: &Account) -> Result<()> {
 /// the physical switch with the person.
 pub fn to(account: &Account) -> Result<Value> {
     check(account)?;
-    let uid = nix::unistd::getuid().as_raw();
-    let shown = hand_over(show_login_window(uid)?, lock_screen, || left(uid))?;
+    let shown = leave()?;
     if account.helper {
         atlas_core::user::login_log::mark(&format!("switch.locked helper={}", account.uid));
     }
@@ -542,10 +541,50 @@ pub fn to(account: &Account) -> Result<Value> {
     ))
 }
 
+/// Show the login window for the person to choose any account there, as
+/// where no settings say which one is the helper. Where macOS does not show
+/// it, the screen is locked instead.
+///
+/// # Errors
+///
+/// Returns macOS switch-request failures. The caller must coordinate the
+/// physical switch with the person.
+pub fn to_any() -> Result<Value> {
+    Ok(handed_over_to_any(leave()?))
+}
+
+/// Hand the screen over now. Whether the login window is what the person
+/// sees, else the lock screen.
+fn leave() -> Result<bool> {
+    let uid = nix::unistd::getuid().as_raw();
+    hand_over(show_login_window(uid)?, lock_screen, || left(uid))
+}
+
 /// Where the person finds `name` at the login window, which can open with
 /// only their own account in view.
 pub fn where_to_find(name: &str) -> String {
     format!("If only your own account shows there, move the pointer over it to see {name}.")
+}
+
+/// [`where_to_find`] where the account to choose is not known.
+pub const WHERE_TO_FIND_ANY: &str =
+    "If only one account shows there, move the pointer over it to see the others.";
+
+/// What a switch to no account in particular reports, as [`handed_over`].
+fn handed_over_to_any(shown: bool) -> Value {
+    if shown {
+        json!({
+            "ok": true,
+            "loginWindow": true,
+            "next": format!("At the login window, choose the account and log in. {WHERE_TO_FIND_ANY}"),
+        })
+    } else {
+        json!({
+            "ok": true,
+            "locked": true,
+            "next": "On the lock screen, click Switch User, choose the account and log in.",
+        })
+    }
 }
 
 /// What a switch to the account people know as `name` reports: the login

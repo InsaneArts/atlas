@@ -2,7 +2,7 @@ import AtlasService
 
 /// Every `atlas` command the app runs, so each argument list is written, and tested, once.
 public enum Action: Sendable, Equatable {
-  /// Lock the screen to switch to this account (the helper, or back).
+  /// Show the login window to switch to this account (the helper, or back).
   case switchTo(String)
   /// Lock this account's screen, with no account named to switch to.
   case lockScreen

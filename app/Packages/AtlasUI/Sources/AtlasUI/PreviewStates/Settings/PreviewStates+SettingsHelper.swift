@@ -17,7 +17,7 @@
         canCheck: true,
         canRecover: true,
         canLogOut: true,
-        switchHelp: "Lock your screen so you can log in to the helper"
+        switchHelp: "Open the login window so you can log in to the helper"
       )
     )
 

@@ -296,11 +296,11 @@ fn offer_lock(name: &str, uid: u32) -> Result<()> {
     Ok(())
 }
 
-/// When init locked the screen for the person to switch to the helper.
+/// When init handed the screen over for the person to switch to the helper.
 static LOCKED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// Note in the login timing that the helper reached `step` (`answering`,
-/// `hidden`) this long after init locked the screen for it.
+/// `hidden`) this long after init handed the screen over for it.
 fn mark_since_lock(step: &str) {
     if let Some(locked) = LOCKED.get() {
         atlas_core::user::login_log::mark(&format!(
@@ -551,7 +551,7 @@ async fn start_helper(
     Ok(())
 }
 
-/// Have the person log in to the helper, offering to lock the screen so
+/// Have the person log in to the helper, offering the login window so
 /// they can switch to it, and wait until they have.
 async fn log_in_once(
     client: &Client,

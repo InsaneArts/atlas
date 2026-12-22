@@ -185,7 +185,7 @@
       controls: PanelControls(
         main: PanelMainButton(
           title: "Switch to the Helper…",
-          help: "Lock your screen so you can log in to the helper",
+          help: "Open the login window so you can log in to the helper",
           event: .askSwitch
         )
       )

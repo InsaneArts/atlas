@@ -224,6 +224,22 @@ fn a_switch_says_where_the_person_chooses_the_account() {
             "next": "On the lock screen, click Switch User, choose Atlas and log in.",
         })
     );
+    assert_eq!(
+        handed_over_to_any(true),
+        json!({
+            "ok": true,
+            "loginWindow": true,
+            "next": "At the login window, choose the account and log in. If only one account shows there, move the pointer over it to see the others.",
+        })
+    );
+    assert_eq!(
+        handed_over_to_any(false),
+        json!({
+            "ok": true,
+            "locked": true,
+            "next": "On the lock screen, click Switch User, choose the account and log in.",
+        })
+    );
 }
 
 #[test]
