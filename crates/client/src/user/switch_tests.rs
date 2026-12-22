@@ -212,7 +212,7 @@ fn a_switch_says_where_the_person_chooses_the_account() {
             "ok": true,
             "loginWindow": true,
             "choose": "Atlas",
-            "next": "At the login window, choose Atlas and log in.",
+            "next": "At the login window, choose Atlas and log in. If only your own account shows there, move the pointer over it to see Atlas.",
         })
     );
     assert_eq!(

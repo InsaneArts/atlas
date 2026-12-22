@@ -542,6 +542,12 @@ pub fn to(account: &Account) -> Result<Value> {
     ))
 }
 
+/// Where the person finds `name` at the login window, which can open with
+/// only their own account in view.
+pub fn where_to_find(name: &str) -> String {
+    format!("If only your own account shows there, move the pointer over it to see {name}.")
+}
+
 /// What a switch to the account people know as `name` reports: the login
 /// window was `shown`, else the screen locked.
 fn handed_over(name: &str, shown: bool) -> Value {
@@ -550,7 +556,10 @@ fn handed_over(name: &str, shown: bool) -> Value {
             "ok": true,
             "loginWindow": true,
             "choose": name,
-            "next": format!("At the login window, choose {name} and log in."),
+            "next": format!(
+                "At the login window, choose {name} and log in. {}",
+                where_to_find(name)
+            ),
         })
     } else {
         json!({

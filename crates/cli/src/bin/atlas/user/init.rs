@@ -263,6 +263,10 @@ fn offer_lock(name: &str, uid: u32) -> Result<()> {
     // Checked before asking: a new login waits while another could hang it.
     atlas_client::user::switch::check(&account)?;
 
+    say(&format!(
+        "  {}",
+        atlas_client::user::switch::where_to_find(name)
+    ));
     if prompt::confirm(
         &format!("Show the login window now so you can switch to {name}?"),
         true,

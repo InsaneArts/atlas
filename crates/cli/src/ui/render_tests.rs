@@ -796,9 +796,13 @@ fn switching_lists_accounts_or_says_what_to_choose() {
 
     let shown = show(
         View::Switch,
-        json!({"ok": true, "loginWindow": true, "choose": "Helper"}),
+        json!({"ok": true, "loginWindow": true, "choose": "Helper",
+               "next": "At the login window, choose Helper and log in."}),
     );
-    assert_eq!(shown.out, "✓ Login window shown. Choose Helper and log in.");
+    assert_eq!(
+        shown.out,
+        "✓ At the login window, choose Helper and log in."
+    );
 }
 
 #[test]

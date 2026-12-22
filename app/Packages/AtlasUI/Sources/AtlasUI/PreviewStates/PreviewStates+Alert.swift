@@ -28,7 +28,7 @@
     static let alertSwitch = AlertCardState<AlertChoice>(
       title: "Switch to the helper?",
       message:
-        "The login window opens so you can log in to the helper. Everything here keeps running, and you can switch back any time.",
+        "The login window opens so you can log in to the helper. If only your own account shows, move the pointer over it. Everything here keeps running, and you can switch back any time.",
       buttons: [
         AlertCardButton(id: .confirm, title: "Switch", role: .action),
         AlertCardButton(id: .cancel, title: "Cancel", role: .cancel),

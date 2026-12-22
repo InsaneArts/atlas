@@ -1639,7 +1639,7 @@ Global options:
 ```text
 Show the login window so you can switch to the helper.
 
-You log in there; Atlas never sees a password.
+You log in there; Atlas never sees a password. If only your own account shows, move the pointer over it to see the others.
 
 Usage: atlas switch [OPTIONS] [ACCOUNT]
 

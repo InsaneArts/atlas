@@ -1,6 +1,7 @@
 //! Switching this Mac to the user desktop: its login window, with the
 //! helper's account to choose.
 use crate::{cli, prompt};
+use atlas_cli::ui::progress::say;
 use atlas_core::error::{Code, Error, Result};
 use serde_json::{Value, json};
 
@@ -35,10 +36,14 @@ pub(crate) fn switch_on_this_mac(
 
     if !args.yes {
         let question = match &target {
-            Some(account) => format!(
-                "Show the login window so you can switch to {}?",
-                account.real_name.as_deref().unwrap_or(&account.name)
-            ),
+            Some(account) => {
+                let name = account.real_name.as_deref().unwrap_or(&account.name);
+                if atlas_cli::ui::interactive() {
+                    say(&atlas_client::user::switch::where_to_find(name));
+                }
+
+                format!("Show the login window so you can switch to {name}?")
+            }
             None => "Lock the screen now?".to_owned(),
         };
 

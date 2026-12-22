@@ -2191,7 +2191,7 @@ if (typeof document !== 'undefined') {
   const ALERTS = {
     switch: {
       title: 'Switch to the helper?',
-      body: 'The login window opens. Choose the helper there to use it yourself. Atlas never sees a password.',
+      body: 'The login window opens. Choose the helper there to use it yourself. If only your own account shows, move the pointer over it. Atlas never sees a password.',
       confirm: 'Switch',
       tool: 'switch_helper',
     },
