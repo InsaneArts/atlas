@@ -505,11 +505,7 @@ pub fn stop(output: &Path) -> Result<Option<u16>> {
         listed(),
         me,
         exe.file_name().unwrap_or_default(),
-        |process| match atlas_core::process::arguments(process.instance.pid) {
-            Ok(arguments) => Ok(Some(arguments)),
-            Err(_) if process.instance.ended() => Ok(None),
-            Err(error) => Err(error),
-        },
+        arguments_of,
     )?;
 
     // Each finishes what changes the helper first (a Recover can take most
@@ -554,6 +550,46 @@ pub fn stop_located(output: Result<PathBuf>) -> Result<Option<u16>> {
             let me = i32::try_from(std::process::id()).unwrap_or(-1);
             elsewhere(unlocated, listed(), me, name)
         }
+    }
+}
+
+/// The command line of `process`; none once it is gone.
+fn arguments_of(process: &atlas_core::process::Info) -> Result<Option<Vec<String>>> {
+    match atlas_core::process::arguments(process.instance.pid) {
+        Ok(arguments) => Ok(Some(arguments)),
+        Err(_) if process.instance.ended() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Refuse while a menu bar runs that no settings lead to, as before setup.
+/// Any other Atlas command is none, such as those the setup window runs.
+///
+/// # Errors
+///
+/// Returns a menu bar error when one runs or that can't be told.
+pub fn none_serves() -> Result<()> {
+    let exe = std::env::current_exe()?;
+    let me = i32::try_from(std::process::id()).unwrap_or(-1);
+    let serving = menu_bars(
+        listed(),
+        me,
+        exe.file_name().unwrap_or_default(),
+        arguments_of,
+    )?;
+    refuse_serving(&serving)
+}
+
+fn refuse_serving(serving: &[(u16, atlas_core::process::Instance)]) -> Result<()> {
+    match serving.first() {
+        None => Ok(()),
+        Some((_, process)) => Err(Error::new(
+            Code::Menubar,
+            format!(
+                "The menu bar runs without settings as process {}",
+                process.pid
+            ),
+        )),
     }
 }
 

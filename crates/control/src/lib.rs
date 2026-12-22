@@ -297,7 +297,7 @@ impl Controller {
         let blocked = || {
             Error::new(
                 Code::Busy,
-                "An earlier helper still has work or a Stop recorded. Restore its settings before updating.",
+                "An earlier helper still has work or a Stop recorded. Run atlas init to set it up again, then update.",
             )
         };
         let retained = |name: &str| name.ends_with(".lock") && name != "update.lock";

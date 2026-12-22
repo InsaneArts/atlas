@@ -352,12 +352,13 @@ async fn settings_changed_while_checking_stop_refuse_the_swap() {
 async fn finishing_an_update_needs_settings_that_load() {
     let dir = tempfile::tempdir().unwrap();
     let missing = dir.path().join("config.toml");
-    let finished = update_finish(&missing, None, false).await.unwrap();
+    let finish = async |settings| update_finish_using(settings, None, false, Client::new).await;
+    let finished = finish(&missing).await.unwrap();
     assert_eq!(finished, json!({"ok": true, "next": "atlas init"}));
 
     let broken = dir.path().join("broken.toml");
     std::fs::write(&broken, "helper_uid = [").unwrap();
-    let error = update_finish(&broken, None, false).await.unwrap_err();
+    let error = finish(&broken).await.unwrap_err();
     assert_eq!(error.code, "config-invalid", "{}", error.error);
 }
 
@@ -588,6 +589,36 @@ fn finishing_an_update_moves_the_menu_bar_onto_the_new_version_or_keeps_the_prev
 }
 
 #[test]
+fn only_a_window_left_open_before_setup_must_be_opened_again() {
+    let fresh = json!({"helper": {"next": "atlas init"}});
+    assert!(left_open(&fresh, || true));
+    assert!(!left_open(&fresh, || false));
+    let restarted = json!({"helper": {"next": "atlas init"}, "menubarRestarted": true});
+    assert!(!left_open(&restarted, || true));
+    assert!(!left_open(&json!({"helper": {"ok": true}}), || true));
+}
+
+#[test]
+fn what_the_activity_keeps_may_change_during_an_update_but_not_the_helper() {
+    let root = tempfile::tempdir().unwrap();
+    let settings = root.path().join("settings.toml");
+    let example = include_str!("../../../../../examples/config.toml");
+    fs::write(&settings, example).unwrap();
+    let mut expected = Config::load(&settings).unwrap();
+    require_settings(&settings, Some(&expected)).unwrap();
+
+    expected.activity.keep_days += 1;
+    require_settings(&settings, Some(&expected)).unwrap();
+    assert!(require_settings(&settings, None).is_err());
+
+    let mut moved = expected.clone();
+    moved.output_dir = root.path().join("elsewhere");
+    assert!(require_settings(&settings, Some(&moved)).is_err());
+    expected.helper_uid += 1;
+    assert!(require_settings(&settings, Some(&expected)).is_err());
+}
+
+#[test]
 fn an_update_does_not_take_unloadable_settings_for_no_menu_bar() {
     use atlas_core::test_support::{TestChild, message, permitted};
     if std::env::var_os("ATLAS_ANOTHER_ATLAS").is_some() {
@@ -612,7 +643,10 @@ fn an_update_does_not_take_unloadable_settings_for_no_menu_bar() {
     );
     other.expect("running");
     let running = stop_menubar(&broken);
+    // Before setup it is another command, such as the setup window's.
+    let fresh = stop_menubar(&dir.path().join("missing.toml"));
     other.permit("done");
+    assert_eq!(fresh.unwrap(), None);
     assert!(other.wait().success());
     let error = running.expect_err("where the menu bar keeps its records is unknown");
     assert_eq!(error.code, Code::Menubar);

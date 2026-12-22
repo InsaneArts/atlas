@@ -38,6 +38,13 @@ async fn admit(
             client.require_going().await?;
             Ok(Some(client))
         }
+        // Settings named on purpose are never a fresh installation's.
+        Err(missing)
+            if missing.code == Code::Config
+                && config != paths.home.join(atlas_core::config::SETTINGS) =>
+        {
+            Err(Config::load(config).err().unwrap_or(missing))
+        }
         Err(missing) if missing.code == Code::Config => {
             preflight(config, paths, None).await?;
             Ok(None)
@@ -59,13 +66,13 @@ pub(super) async fn run(
         return atlas_client::update::newer(&atlas_client::update::Source::from_env(args.version));
     }
 
+    super::dispatch::as_yourself("update")?;
     let home = atlas_core::config::home()?;
     let paths = SetupPaths {
         home: &home,
         request: None,
     };
     let client = admit(config, paths, make_client()).await?;
-    super::dispatch::as_yourself("update")?;
     let source = atlas_client::update::Source::from_env(args.version);
 
     // Nothing else may control the helper while its app is replaced: no
@@ -149,6 +156,10 @@ pub(super) async fn run(
             spinner.set("Restarting the menu bar…");
             report["menubarRestarted"] = json!(restart_menubar(&executable, config, port));
         }
+        if left_open(&report, window_open) {
+            report["reopen"] = json!(true);
+            report["next"] = json!("Quit and open Atlas again, then run atlas init");
+        }
     } else if report["helper"]["failedStep"] == "menubar" {
         report["next"] = json!(QUIT_MENU_BAR);
     } else {
@@ -156,6 +167,21 @@ pub(super) async fn run(
     }
 
     Ok(report)
+}
+
+/// Whether setup's window, as `open` finds one, still runs the replaced app.
+/// A menu bar just restarted runs the new one in a process of the same name.
+fn left_open(report: &Value, open: impl FnOnce() -> bool) -> bool {
+    report["helper"]["next"] == "atlas init" && report["menubarRestarted"] != true && open()
+}
+
+/// Whether an Atlas window of this account is open.
+fn window_open() -> bool {
+    atlas_core::process::of_user(nix::unistd::getuid().as_raw()).is_ok_and(|processes| {
+        processes
+            .iter()
+            .any(|process| !process.zombie && process.name == "AtlasApp")
+    })
 }
 
 /// What the person does when a menu bar may still run from the previous app.
@@ -181,8 +207,12 @@ fn restart_menubar(executable: &std::path::Path, config: &std::path::Path, port:
 
 /// Stop the menu bar of the settings at `config`. Settings that don't say
 /// where its records are leave it known not to run only when no other
-/// Atlas process runs.
+/// Atlas process runs. Before setup there are no settings, and other
+/// Atlas commands are the setup window's own.
 fn stop_menubar(config: &std::path::Path) -> Result<Option<u16>> {
+    if matches!(set_up(config), Ok(None)) {
+        return atlas_cli::menubar::none_serves().map(|()| None);
+    }
     let output = Config::load(config)
         .and_then(Client::new)
         .and_then(|client| client.output_dir().map(std::path::Path::to_path_buf));
@@ -246,9 +276,15 @@ fn move_menubar(
     }
 }
 
-/// The controller and idleness checks only cover the settings we started with.
+/// The controller and idleness checks only cover the helper and records we
+/// started with. What the activity keeps may change meanwhile.
 fn require_settings(config: &Path, expected: Option<&Config>) -> Result<()> {
-    if set_up(config)?.as_ref() != expected {
+    let same = match (set_up(config)?, expected) {
+        (None, None) => true,
+        (Some(now), Some(then)) => now.same_helper(then) && now.output_dir == then.output_dir,
+        _ => false,
+    };
+    if !same {
         return Err(Error::new(
             Code::Update,
             "Atlas settings changed during the update. Run atlas update again.",

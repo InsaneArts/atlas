@@ -445,7 +445,7 @@ pub(super) enum Command {
     Switch(Switch),
     /// Update Atlas, checking its signature first.
     ///
-    /// Verifies the release's checksum, Developer ID signature and version, then moves the helper onto it. Defers while another session or a background job is active; --allow-disrupt permits interrupting it.
+    /// Verifies the release's checksum, Developer ID signature and version, then moves the helper onto it. Before setup, it replaces only the app. Defers while another session or a background job is active; --allow-disrupt permits interrupting it.
     Update(Update),
     /// Set Atlas up, step by step (safe to run again).
     ///

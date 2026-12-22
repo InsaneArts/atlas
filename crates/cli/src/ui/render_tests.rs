@@ -422,6 +422,28 @@ fn results_without_a_view_are_summarised_not_dumped() {
 }
 
 #[test]
+fn an_update_says_when_it_refreshed_the_agent_plugins() {
+    for (agents, said) in [
+        (json!([]), "the helper runs it now"),
+        (
+            json!([{"agent": "Codex", "ok": false, "error": "no answer"}]),
+            "the helper runs it now",
+        ),
+        (
+            json!([{"agent": "Claude Code", "ok": true, "error": null}]),
+            "the helper runs it now · agent plugins refreshed",
+        ),
+    ] {
+        let shown = show(
+            View::Update,
+            json!({"ok": true, "updated": true, "to": "Atlas-0.3.0-macos.zip",
+                   "helper": {"ok": true, "completedSteps": [], "agents": {"agents": agents}}}),
+        );
+        assert_eq!(shown.out, format!("✓ Updated Atlas to 0.3.0\n  {said}"));
+    }
+}
+
+#[test]
 fn an_update_before_setup_says_to_set_up() {
     let shown = show(
         View::Update,
@@ -431,6 +453,16 @@ fn an_update_before_setup_says_to_set_up() {
     assert_eq!(
         shown.out,
         "✓ Updated Atlas to 0.3.0\n  Run atlas init to set up the helper."
+    );
+    // One resumed has no version to name.
+    let shown = show(
+        View::Update,
+        json!({"ok": true, "updated": true, "resumed": true, "reopen": true,
+               "helper": {"ok": true, "next": "atlas init"}}),
+    );
+    assert_eq!(
+        shown.out,
+        "✓ Finished the earlier update\n  Quit and open Atlas again: its window still runs the old version.\n  Run atlas init to set up the helper."
     );
 }
 

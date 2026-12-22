@@ -1068,6 +1068,15 @@ fn a_menu_bar_whose_records_are_unknown_runs_while_any_other_atlas_does() {
 }
 
 #[test]
+fn a_menu_bar_no_settings_lead_to_is_never_taken_for_absent() {
+    let running = atlas_core::process::Instance::new(60, [1, 0]);
+    refuse_serving(&[]).unwrap();
+    let error = refuse_serving(&[(8123, running)]).unwrap_err();
+    assert_eq!(error.code, Code::Menubar);
+    assert!(error.error.ends_with("process 60"), "{error}");
+}
+
+#[test]
 fn only_a_menu_bar_known_not_to_run_is_reported_absent() {
     use atlas_core::process::{Info, Instance};
     use std::io::ErrorKind;
