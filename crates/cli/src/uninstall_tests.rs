@@ -253,7 +253,8 @@ fn removable(dir: &Path, loaded: bool) -> Found {
 
 /// Carry out the rest of a teardown of `found`, with what reaches beyond
 /// `dir` stood in for: its outcome, the effects it reached, and what it
-/// said it removed.
+/// said it removed. No other process runs Atlas unless the test lists one,
+/// so a child another test is starting is never taken for a menu bar.
 fn rest_of(dir: &Path, found: &Found) -> (Result<()>, Vec<&'static str>, Vec<Value>) {
     let settings = dir.join("settings");
     let mut live = Live {
@@ -269,7 +270,15 @@ fn rest_of(dir: &Path, found: &Found) -> (Result<()>, Vec<&'static str>, Vec<Val
         progress: &silent,
         ask: &agree,
     };
+    let unlisted = crate::menubar::LISTED.with(|listing| {
+        let unlisted = listing.borrow().is_none();
+        listing.borrow_mut().get_or_insert_default();
+        unlisted
+    });
     let (outcome, reached) = stand_in::standing_in(|| live.rest());
+    if unlisted {
+        crate::menubar::LISTED.with(|listing| listing.borrow_mut().take());
+    }
     (outcome, reached, live.removed)
 }
 
