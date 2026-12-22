@@ -114,6 +114,17 @@ fn a_command_under_way_says_what_it_is_doing() {
         "opening a link…"
     );
     assert_eq!(started(&Doing::new("close")), "closing the apps…");
+    for (app, shown) in [
+        (None, "the apps"),
+        (Some("TextEdit"), "TextEdit"),
+        (Some("com.apple.TextEdit"), "com.apple.TextEdit"),
+        (Some("/Users/me/Secret/Probe.app/"), "Probe"),
+        (Some("/Users/me/target/probe"), "probe"),
+        (Some("/Users/me/pay list.xlsx"), "the apps"),
+        (Some("Pay.xlsx"), "the apps"),
+    ] {
+        assert_eq!(started(&Doing::closing(app)), format!("closing {shown}…"));
+    }
     assert_eq!(started(&Doing::new("run")), "running a command…");
     assert_eq!(
         started(&Doing::new("install").app(Some("Probe"))),

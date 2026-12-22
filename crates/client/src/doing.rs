@@ -176,6 +176,24 @@ impl Doing {
         self
     }
 
+    /// The app a close names: also by its bundle identifier, told from a
+    /// file's name by its two dots, or by the path of a program with no
+    /// extension. Anything else may name a file and is left out.
+    pub fn closing(app: Option<&str>) -> Self {
+        let mut doing = Self::new("close").app(app);
+        if let (None, Some(app)) = (&doing.app, app) {
+            let program = app.rsplit_once('/').map(|(_, last)| last);
+            doing.app = match program {
+                Some(program) if !program.is_empty() && !program.contains('.') => {
+                    Some(bounded(program))
+                }
+                Some(_) => None,
+                None => bundle_id(app).filter(|id| id.matches('.').count() >= 2),
+            };
+        }
+        doing
+    }
+
     /// The control it named, such as a button's title.
     pub fn label(mut self, label: Option<&str>) -> Self {
         self.label = label

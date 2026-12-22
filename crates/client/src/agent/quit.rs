@@ -2,8 +2,8 @@
 //! still the one listed, and waited for until none is left; closing one app
 //! or every app also removes the copies `open` made of them.
 use crate::{
-    app_selection::{Closing, Process, atlas_bundle_in, selected},
-    client::{AppList, Client},
+    app_selection::{Closing, Process, atlas_bundle_in, close_command, selected},
+    client::{AppList, AppRow, Client},
     handoff, task,
 };
 use atlas_control::Ownership;
@@ -184,11 +184,11 @@ pub(super) async fn close_in(
     copies: &handoff::Copies,
 ) -> Result<Value> {
     if let Closing::App(app) = closing
-        && app.contains('/')
+        && (app.trim().is_empty() || (app.contains('/') && !app.starts_with('/')))
     {
         return Err(Error::new(
             Code::Usage,
-            "close takes the app's name as atlas apps lists it, not a path",
+            "Give close the app's display name, bundle file name, bundle ID or full path",
         ));
     }
 
@@ -196,32 +196,43 @@ pub(super) async fn close_in(
     let started = Instant::now();
     let atlas = atlas_bundle_in(&client.desktop());
     let apps = client.running_apps().await?;
-    let processes = selected(&apps, closing, atlas.as_deref());
-    // Keep only identity, before the app disappears from the running list.
-    let identity = match closing {
-        Closing::App(name) => super::target::named_app(&apps, name).map(|app| {
-            (
-                app.name().map(str::to_owned),
-                app.bundle_id().map(str::to_owned),
-            )
-        }),
+    let given = closing;
+    let real = match closing {
+        Closing::App(app) => real_path(app, &apps),
         Closing::All => None,
     };
-
-    // The helper's session and Atlas's own services are never closed.
-    if let Closing::App(app) = closing
-        && processes.iter().any(|process| process.protected)
-    {
-        return Err(Error::new(
-            Code::Input,
-            format!("Atlas does not close {app}: it is part of macOS or of Atlas"),
-        ));
-    }
+    let closing = real.as_deref().map_or(closing, Closing::App);
+    let processes = selected(&apps, closing, atlas.as_deref());
+    // The helper's session and Atlas's own services are never closed, and
+    // a name two apps answer to closes neither.
+    let identity = if let Closing::App(app) = closing {
+        if processes.iter().any(|process| process.protected) {
+            return Err(Error::new(
+                Code::Input,
+                format!("Atlas does not close {app}: it is part of macOS or of Atlas"),
+            ));
+        }
+        let rows: Vec<&AppRow> = apps
+            .rows()
+            .iter()
+            .filter(|running| running.chosen_by(app))
+            .collect();
+        refuse_several(app, &rows)?;
+        // Keep the app's identity before it disappears from the running list.
+        rows.first().map(|row| {
+            (
+                row.name().map(str::to_owned),
+                row.bundle_id().map(str::to_owned),
+            )
+        })
+    } else {
+        None
+    };
 
     // What runs in the helper once the apps are gone, from the list that
     // proved it; with nothing to quit, what ran already.
     let (after, quit) = if processes.is_empty() {
-        (apps, Vec::new())
+        (None, Vec::new())
     } else {
         // One app is closed once no process of its name is left (a relaunch
         // counts); everything once each process signalled is gone, whatever
@@ -250,15 +261,41 @@ pub(super) async fn close_in(
                 ));
             }
         };
-        (quit.after, quit.signalled)
+        (Some(quit.after), quit.signalled)
     };
 
-    let names = match closing {
-        Closing::App(app) => vec![app.to_owned()],
-        Closing::All => names_by_quit(&processes, &quit, true),
+    let closed_apps = match closing {
+        Closing::App(app) if processes.is_empty() => handoff::ClosedApps::Named(app.to_owned()),
+        _ => handoff::ClosedApps::Running {
+            by_path: matches!(closing, Closing::App(app) if app.starts_with('/')),
+            apps: apps
+                .rows()
+                .iter()
+                .filter(|row| match closing {
+                    // None of its processes is left, also of one that quit
+                    // before Atlas could ask it to.
+                    Closing::App(_) => processes.iter().any(|process| process.pid == row.pid()),
+                    Closing::All => quit.contains(&row.pid()),
+                })
+                .cloned()
+                .collect(),
+        },
     };
-    let removed = remove_copies(client, copies, &names, &after);
-    let reply = closed(closing, &processes, &quit, names, removed);
+    let removed = remove_copies(
+        client,
+        copies,
+        ownership,
+        closed_apps,
+        after.unwrap_or(apps),
+    )
+    .await?;
+    if let Closing::App(app) = given
+        && processes.is_empty()
+        && (removed.folders.is_empty() || !removed.failed.is_empty() || !removed.unclear.is_empty())
+    {
+        return Err(not_running(app, &removed));
+    }
+    let reply = closed(given, &processes, &quit, removed);
 
     if let Some((name, bundle_id)) = identity {
         client
@@ -268,27 +305,122 @@ pub(super) async fn close_in(
     Ok(reply)
 }
 
-/// Remove the copies of `names`, once `after` proved those apps gone.
-fn remove_copies(
+/// Where the path `app` leads when no app in `apps` runs from it as given:
+/// `open` follows links too.
+fn real_path(app: &str, apps: &AppList) -> Option<String> {
+    if !app.starts_with('/') || apps.rows().iter().any(|row| row.chosen_by(app)) {
+        return None;
+    }
+    let real = std::fs::canonicalize(app).ok()?;
+    real.into_os_string().into_string().ok()
+}
+
+/// Never signal two different apps that answer to the same name.
+fn refuse_several(app: &str, rows: &[&AppRow]) -> Result<()> {
+    let Some((first, others)) = rows.split_first() else {
+        return Ok(());
+    };
+    // A path already is one bundle's or one program's.
+    if app.starts_with('/') || others.iter().all(|row| first.closes_with(row)) {
+        return Ok(());
+    }
+
+    // Two builds can share every name, so only a path always tells them apart.
+    let paths = sorted(rows.iter().filter_map(|row| row.path()).map(str::to_owned));
+    let next = if paths.is_empty() {
+        "Run atlas apps --all --json and choose a unique bundle file name or bundle ID.".to_owned()
+    } else {
+        let commands: Vec<_> = paths.iter().map(|path| close_command(path)).collect();
+        format!("Close one by its path: {}", commands.join(" or "))
+    };
+    let named = sorted(
+        rows.iter()
+            .filter_map(|row| row.bundle_id())
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned),
+    );
+    Err(Error::new(
+        Code::Input,
+        format!("{app} names more than one running app, so none was closed"),
+    )
+    .with("bundleIds", json!(named))
+    .with("paths", json!(paths))
+    .with("next", json!(next)))
+}
+
+/// No app was running and copy cleanup was incomplete or had nothing to do.
+fn not_running(app: &str, removed: &handoff::Removed) -> Error {
+    let mut error = Error::new(Code::Input, format!("{app} is not running in the helper"))
+        .with("app", json!(app))
+        .with("closed", json!(false))
+        .with("removed", json!(removed.folders));
+    if removed.kept_others > 0 {
+        error = error.with("keptOthers", json!(removed.kept_others));
+    }
+    if !removed.in_use.is_empty() {
+        error = error.with("inUse", json!(removed.in_use));
+    }
+    if !removed.unclear.is_empty() {
+        error = error.with("copies", json!(removed.unclear));
+    }
+    if !removed.failed.is_empty() {
+        return error.with("failed", json!(removed.failed)).with(
+            "next",
+            json!("Atlas could not remove its copies. Run the same close again."),
+        );
+    }
+    if !removed.unclear.is_empty() {
+        let commands: Vec<_> = removed
+            .unclear
+            .iter()
+            .map(|path| close_command(path))
+            .collect();
+        return error.with(
+            "next",
+            json!(format!(
+                "Atlas kept copies of different apps with that name. Remove one by its path: {}",
+                commands.join(" or ")
+            )),
+        );
+    }
+    error.with(
+        "next",
+        json!(if !removed.in_use.is_empty() {
+            "An app that may use its copies still runs. Run atlas apps --all --json to see it, then close it first."
+        } else if app.starts_with('/') {
+            "Atlas may have opened a copy of it. Run atlas apps --all --json to see the path each app runs from."
+        } else {
+            "Run atlas apps to see the names of the apps running there."
+        }),
+    )
+}
+
+/// Inspect bundle metadata and remove copies off the runtime. Move
+/// exclusion into the worker so cancellation cannot release it mid-scan.
+async fn remove_copies(
     client: &Client,
     copies: &handoff::Copies,
-    names: &[String],
-    after: &AppList,
-) -> handoff::Removed {
-    // A copy is never removed while an app of its names runs: an app that
-    // came back, or another one, may be running from it. An agent's close
-    // keeps the copies another agent session made.
-    let session = client.host_session.as_ref().map(|session| session.key());
-    let mut removed = handoff::Removed::default();
-    for name in names {
-        let gone = copies.remove_of_app(name, after.rows(), session);
-        removed.folders.extend(gone.folders);
-        removed.kept_others += gone.kept_others;
-        removed.failed.extend(gone.failed);
-    }
-    task::settle_copies_gone(client, removed.tokens());
-
-    removed
+    ownership: Ownership,
+    closed: handoff::ClosedApps,
+    after: AppList,
+) -> Result<handoff::Removed> {
+    let client = client.clone();
+    let copies = copies.clone();
+    tokio::task::spawn_blocking(move || {
+        let _ownership = ownership;
+        let session = client.host_session.as_ref().map(|session| session.key());
+        let removed = copies.remove_of_app(&closed, after.rows(), session);
+        task::settle_copies_gone(&client, removed.tokens());
+        removed
+    })
+    .await
+    .map_err(|cause| {
+        Error::new(
+            Code::Io,
+            "Atlas could not finish checking copies after close",
+        )
+        .with_source(cause)
+    })
 }
 
 /// The reply to a close: what it closed, skipped and removed.
@@ -296,7 +428,6 @@ fn closed(
     closing: Closing<'_>,
     processes: &[Process],
     signalled: &[u64],
-    names: Vec<String>,
     removed: handoff::Removed,
 ) -> Value {
     let mut reply = json!({
@@ -306,6 +437,9 @@ fn closed(
     });
     if removed.kept_others > 0 {
         reply["keptOthers"] = json!(removed.kept_others);
+    }
+    if !removed.in_use.is_empty() {
+        reply["inUse"] = json!(removed.in_use);
     }
     // The app closed: a copy that would not go is said, not dropped.
     if !removed.failed.is_empty() {
@@ -320,6 +454,7 @@ fn closed(
             }
         }
         Closing::All => {
+            let names = names_by_quit(processes, signalled, true);
             reply["closed"] = json!(!names.is_empty());
             reply["apps"] = json!(names);
             let skipped = names_by_quit(processes, signalled, false);

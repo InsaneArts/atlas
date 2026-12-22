@@ -137,7 +137,7 @@ impl Policy {
             Command::Close { app, .. } => Self::helper(
                 Change,
                 View::Close,
-                Some(Doing::new("close").app(app.as_deref())),
+                Some(Doing::closing(app.as_deref())),
                 Kind::Close,
             ),
             Command::Cleanup(cleanup) if cleanup.apply => {
