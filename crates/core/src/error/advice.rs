@@ -319,7 +319,7 @@ pub fn fix(code: Code) -> Option<&'static str> {
         Code::Io => "Check the path and its permissions, then try again.",
         Code::LeaseLost => "Control was taken back. Take a screenshot before trying again.",
         Code::LoggedOut => {
-            "Log in to it once, then switch back: atlas switch locks the screen for that."
+            "Log in to it once, then switch back: atlas switch shows the login window for that."
         }
         Code::Logout => {
             "Look at the helper in the viewer. If it is still logged in, run atlas restart."

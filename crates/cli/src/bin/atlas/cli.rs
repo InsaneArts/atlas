@@ -443,9 +443,9 @@ pub(super) enum Command {
         #[arg(value_enum)]
         state: Option<OnOff>,
     },
-    /// Lock the screen so you can switch to the helper.
+    /// Show the login window so you can switch to the helper.
     ///
-    /// You log in on the lock screen; Atlas never sees a password.
+    /// You log in there; Atlas never sees a password.
     Switch(Switch),
     /// Update Atlas, checking its signature first.
     ///
@@ -967,7 +967,7 @@ pub(super) enum ElementState {
 
 #[derive(clap::Args)]
 pub(super) struct Switch {
-    /// The account you will choose on the lock screen (the helper by default).
+    /// The account you will choose at the login window (the helper by default).
     pub(super) account: Option<String>,
     /// Just lock the screen.
     #[arg(long, conflicts_with = "account")]
@@ -975,7 +975,7 @@ pub(super) struct Switch {
     /// List the accounts you can switch to.
     #[arg(long)]
     pub(super) list: bool,
-    /// Lock without asking first.
+    /// Go ahead without asking first.
     #[arg(long)]
     pub(super) yes: bool,
 }

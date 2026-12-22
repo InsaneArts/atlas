@@ -36,7 +36,7 @@ pub(crate) fn switch_on_this_mac(
     if !args.yes {
         let question = match &target {
             Some(account) => format!(
-                "Lock the screen so you can switch to {}?",
+                "Show the login window so you can switch to {}?",
                 account.real_name.as_deref().unwrap_or(&account.name)
             ),
             None => "Lock the screen now?".to_owned(),

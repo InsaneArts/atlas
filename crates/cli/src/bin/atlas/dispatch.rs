@@ -946,9 +946,9 @@ fn settings(
     Ok(reply)
 }
 
-/// Lock the screen so the person can switch to the helper (or an account
-/// named). macOS asks for that account's password on the lock screen; there
-/// is nothing to choose here beyond whether to lock now.
+/// Show the login window so the person can switch to the helper (or an
+/// account named). macOS asks for that account's password there; there
+/// is nothing to choose here beyond whether to go there now.
 fn switch(config: &Path, args: cli::Switch) -> Result<Value> {
     // Without settings there is no desktop, and the accounts are this Mac's.
     let Ok(config) = Config::load(config) else {

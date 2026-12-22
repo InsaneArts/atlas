@@ -171,6 +171,11 @@ pub(super) fn switch(value: &Value) -> String {
     }
 
     match value["choose"].as_str() {
+        Some(name) if value["loginWindow"] == true => format!(
+            "{} Login window shown. Choose {} and log in.",
+            style::ok(),
+            text::printable(name)
+        ),
         Some(name) => format!(
             "{} Screen locked. Click Switch User and choose {}.",
             style::ok(),

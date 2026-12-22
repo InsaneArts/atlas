@@ -20,7 +20,7 @@ struct HelperDoneScreen: View {
         HeroDisc(kind: .success)
       }
       StatusSlot(note: note)
-      Note(text: "Locks this account and opens the lock screen.")
+      Note(text: "Leaves this account logged in, for you to log back in to your own.")
         .padding(.top, OnboardingLayout.Rhythm.status)
     }
   }

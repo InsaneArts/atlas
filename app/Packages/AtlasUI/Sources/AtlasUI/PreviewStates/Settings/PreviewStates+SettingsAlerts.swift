@@ -77,7 +77,7 @@
       state.alert = AlertCardState(
         title: "Switch to the helper?",
         message:
-          "Your screen locks so you can log in to the helper. Everything here keeps running, and you can switch back any time.",
+          "The login window opens so you can log in to the helper. Everything here keeps running, and you can switch back any time.",
         buttons: [
           AlertCardButton(id: .confirm, title: "Switch", role: .action),
           AlertCardButton(id: .cancel, title: "Cancel", role: .cancel),

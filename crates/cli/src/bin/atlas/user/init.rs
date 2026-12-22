@@ -250,9 +250,9 @@ fn ready() {
     }
 }
 
-/// Lock the screen for the person, if they want, so they can switch to
-/// the helper `name` (user ID `uid`); otherwise say how. Refused with
-/// `not-ready`, and nothing locked, while a new login could hang.
+/// Show the login window for the person, if they want, so they can switch
+/// to the helper `name` (user ID `uid`); otherwise say how. Refused with
+/// `not-ready`, and nothing shown, while a new login could hang.
 fn offer_lock(name: &str, uid: u32) -> Result<()> {
     let account = atlas_client::user::switch::Account {
         name: name.to_owned(),
@@ -264,24 +264,28 @@ fn offer_lock(name: &str, uid: u32) -> Result<()> {
     atlas_client::user::switch::check(&account)?;
 
     if prompt::confirm(
-        &format!("Lock the screen now so you can switch to {name}?"),
+        &format!("Show the login window now so you can switch to {name}?"),
         true,
         "switch accounts yourself",
     )? {
         match atlas_client::user::switch::to(&account) {
-            Ok(_) => {
+            Ok(reply) => {
                 let _ = LOCKED.set(std::time::Instant::now());
-                done(
-                    "Screen locked",
-                    &format!("click Switch User and choose {name}"),
-                );
+                if reply["loginWindow"] == true {
+                    done("Login window shown", &format!("choose {name} and log in"));
+                } else {
+                    done(
+                        "Screen locked",
+                        &format!("click Switch User and choose {name}"),
+                    );
+                }
             }
             Err(error) if error.code == Code::NotReady => return Err(error),
-            Err(error) => skipped("Screen not locked", &error.error),
+            Err(error) => skipped("Login window not shown", &error.error),
         }
     } else {
         say(&format!(
-            "  To switch: Apple menu › Lock Screen, then Switch User and choose {name}."
+            "  To switch later, run atlas switch and choose {name}."
         ));
     }
 

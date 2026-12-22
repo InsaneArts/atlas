@@ -45,7 +45,7 @@ struct SwitchScreen: View {
   static func steps(_ state: OnboardingSwitchScreenState) -> [StepList.Step] {
     let opening = openStep(opensByItself: state.opensByItself, showsManualOpening: state.showsManualOpening)
     return [
-      StepList.Step(title: state.logInTitle, detail: "Pick it on the lock screen", state: state.progress.logIn),
+      StepList.Step(title: state.logInTitle, detail: "Pick it at the login window", state: state.progress.logIn),
       StepList.Step(title: opening.title, detail: opening.detail, state: state.progress.openAtlas),
       StepList.Step(
         title: "Allow Atlas twice, then switch back",

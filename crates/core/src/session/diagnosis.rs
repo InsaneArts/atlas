@@ -260,7 +260,7 @@ pub const START_INPUT: &str = "Run atlas start-input.";
 
 /// The doctor's step for a logged-out helper.
 pub const LOGGED_OUT: &str = "The helper is logged out (after a restart or a log-out). Log in \
-     to it once, then switch back: atlas switch locks the screen for that.";
+     to it once, then switch back: atlas switch shows the login window for that.";
 
 impl Absence {
     /// Its name in a report, as the overview reads it.

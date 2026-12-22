@@ -354,8 +354,8 @@ struct PanelControllerTests {
     controller.watch(open: false)
   }
 
-  @Test("switching locks the screen for the helper the service reports and says what to do next")
-  func switchingLocksTheScreen() async {
+  @Test("switching goes to the helper the service reports and says what to do next")
+  func switchingGoesToTheHelper() async {
     let service = ScriptedService()
     service.reply = ["overview": ["mode": "loggedOut", "account": "atlas", "accountName": "Atlas"]]
     let commands = ScriptedCommands(["switch": #"{"ok": true}"#])

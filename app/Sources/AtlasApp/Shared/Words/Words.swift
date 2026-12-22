@@ -60,8 +60,8 @@ enum Words {
   static let readyAgain = "The helper is ready again."
   /// Once recovery restarted the helper, which ended any control.
   static let recovered = "The helper was recovered. Take control again when ready."
-  /// While the screen locks so the person can switch accounts, from the panel or the setup window.
-  static let locking = "Locking the screen…"
+  /// While the login window comes up so the person can switch accounts, from the panel or the setup window.
+  static let locking = "Opening the login window…"
 
   /// An agent's name.
   ///

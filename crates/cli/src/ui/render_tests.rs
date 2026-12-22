@@ -793,6 +793,12 @@ fn switching_lists_accounts_or_says_what_to_choose() {
         locked.out,
         "✓ Screen locked. Click Switch User and choose Helper."
     );
+
+    let shown = show(
+        View::Switch,
+        json!({"ok": true, "loginWindow": true, "choose": "Helper"}),
+    );
+    assert_eq!(shown.out, "✓ Login window shown. Choose Helper and log in.");
 }
 
 #[test]
