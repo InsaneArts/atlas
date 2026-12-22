@@ -308,10 +308,166 @@ async fn a_job_stop_waits_without_control() {
         taken
     });
     assert!(taken.is_ok(), "another agent acts while the stop waits");
+    let reply = reply.unwrap();
     assert_eq!(reply["state"], "ended", "{reply}");
     assert_eq!(reply["how"], "stopped");
     assert_eq!(reply["checkedAgainst"], "helper");
     assert!(*shows.lock().unwrap() >= 3);
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Observation {
+    Refused,
+    Disconnected,
+    Mismatch,
+    Running,
+    MissingEnd,
+}
+
+/// A stop was acknowledged before the helper lost track of job history.
+/// Interrupt one read too, then either keep refusing or report the end.
+async fn wait_after_unobserved_shows(recovered: bool, failure: Observation) -> Result<Value> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().unwrap();
+    let client = agent(client_in(dir.path()), "job-stop");
+    let polls = AtomicUsize::new(0);
+    let heard = stand_in(&client.config.socket_path, move |request| {
+        if request["action"] == "stop" {
+            return Some(json!({"ok": true, "op": "job", "action": "stop",
+                "job": job_view(ID, "stopping"), "signalled": "SIGTERM"}));
+        }
+        if matches!(failure, Observation::Running | Observation::MissingEnd) {
+            let state = if failure == Observation::Running {
+                "running"
+            } else {
+                "ended"
+            };
+            return Some(json!({"ok":true, "op":"job","action":"show","job":job_view(ID,state)}));
+        }
+        if failure == Observation::Mismatch {
+            let mut wrong = json!(ended_row(ID));
+            wrong["start"] = json!([1761650000, 123457]);
+            return Some(json!({"ok":true, "op":"job","action":"show","job":wrong}));
+        }
+        if failure == Observation::Disconnected {
+            return None;
+        }
+        match polls.fetch_add(1, Ordering::Relaxed) {
+            2 => None,
+            n if n >= 3 && recovered => Some(json!({"ok": true, "op": "job",
+                "action": "show", "job": ended_row(ID)})),
+            _ => Some(json!({"ok": false, "code": "job", "reason": "unobserved",
+                "error": "Incomplete process history", "uncertain": false})),
+        }
+    });
+    let found = Found {
+        expected: viewed(&job_view(ID, "running")).expected().unwrap(),
+        owner: None,
+        checked: Checked::Helper,
+    };
+    let ownership = client.controller.acquire_beside_commands().unwrap();
+    let acknowledged = stop_held(&client, &id(), &found.expected, Duration::ZERO)
+        .await
+        .unwrap();
+    drop(ownership);
+    let result = waited_for(&client, &id(), Duration::ZERO, &acknowledged, found).await;
+
+    let requests = heard.lock().unwrap();
+    assert!(requests.len() >= 5);
+    assert_eq!(requests[0]["action"], "stop");
+    assert!(
+        requests[1..]
+            .iter()
+            .all(|request| request["action"] == "show")
+    );
+    assert!(client.controller.pending().unwrap().is_empty());
+    let record = Store::at(client.output_dir().unwrap())
+        .load(client.task.as_ref().unwrap().key())
+        .unwrap();
+    assert_eq!(record.job(&id()).unwrap().ended(), recovered);
+    result
+}
+
+#[tokio::test]
+async fn an_acknowledged_stop_preserves_the_helpers_unobserved_refusal_on_timeout() {
+    let error = wait_after_unobserved_shows(false, Observation::Refused)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, Code::Job);
+    assert_eq!(refusal_of(&error), Some(JobRefusal::Unobserved));
+    assert_eq!(error.error, "Incomplete process history");
+    assert_eq!(error.details["id"], ID);
+    assert_eq!(error.details["signal"], "SIGTERM");
+    assert_eq!(error.details["checkedAgainst"], "helper");
+    assert!(!error.details.contains_key("state"));
+    assert!(error.details["waitedMs"].as_u64().unwrap() >= atlas_core::time::ms(BEYOND_GRACE));
+    assert!(!error.uncertain, "the stop itself was acknowledged");
+}
+
+#[tokio::test]
+async fn a_readable_end_after_unobserved_and_interrupted_shows_confirms_the_stop() {
+    let reply = wait_after_unobserved_shows(true, Observation::Refused)
+        .await
+        .unwrap();
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["state"], "ended");
+    assert_eq!(reply["how"], "stopped");
+    assert!(reply.get("reason").is_none());
+}
+
+#[tokio::test]
+async fn failed_or_mismatched_observations_do_not_confirm_that_a_job_is_still_stopping() {
+    for (failure, reason) in [
+        (Observation::Running, JobRefusal::Unobserved),
+        (Observation::MissingEnd, JobRefusal::Unobserved),
+        (Observation::Disconnected, JobRefusal::Unobserved),
+        (Observation::Mismatch, JobRefusal::Identity),
+    ] {
+        let error = wait_after_unobserved_shows(false, failure)
+            .await
+            .unwrap_err();
+        assert_eq!(refusal_of(&error), Some(reason));
+        assert_eq!(error.details["signal"], "SIGTERM");
+        assert!(!error.details.contains_key("state"));
+        assert!(!error.uncertain);
+    }
+}
+
+#[tokio::test]
+async fn a_stop_acknowledging_another_process_keeps_the_original_mutation_pending() {
+    for (flag, state) in [
+        ("alreadyEnded", "ended"),
+        ("alreadyStopping", "stopping"),
+        ("signalled", "stopping"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let client = agent(client_in(dir.path()), "job-stop");
+        let expected = viewed(&job_view(ID, "running")).expected().unwrap();
+        let mut row = if state == "ended" {
+            json!(ended_row(ID))
+        } else {
+            job_view(ID, state)
+        };
+        row["start"] = json!([1761650000, 123457]);
+        let heard = stand_in(&client.config.socket_path, move |_| {
+            let mut reply = json!({"ok":true,"op":"job","action":"stop","job": row});
+            reply[flag] = if flag == "signalled" {
+                json!("SIGTERM")
+            } else {
+                json!(true)
+            };
+            Some(reply)
+        });
+        let _control = client.controller.acquire_beside_commands().unwrap();
+        let error = stop_held(&client, &id(), &expected, Duration::ZERO)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, Code::Protocol);
+        assert!(error.uncertain);
+        assert_eq!(heard.lock().unwrap().len(), 1);
+        assert_eq!(client.controller.pending().unwrap().len(), 1);
+    }
 }
 
 #[tokio::test]
@@ -340,6 +496,105 @@ async fn another_tasks_job_is_refused_without_its_key() {
         .await
         .unwrap_err();
     assert_eq!(error.details["reason"], "unknown");
+}
+
+#[tokio::test]
+async fn cleanup_keeps_a_recognizable_running_job_beside_an_unreadable_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = client_in(dir.path());
+    let session = Key::parse("aaaaaaaaaaaa").unwrap();
+    let mut live = job_view(ID, "running");
+    live["session"] = json!(session);
+    live["task"] = json!("bbbbbbbbbbbb");
+    stand_in(&client.config.socket_path, move |_| {
+        Some(json!({
+            "ok":true,"op":"job","action":"show","checkedSupervision":true,
+            "jobs":[live,{"id":"cccccccccccc","state":"unknown","error":"unreadable"}]
+        }))
+    });
+    let listed = of_session(&client, &session, None).await.unwrap();
+    assert!(listed.incomplete.is_some());
+    assert_eq!(listed.jobs.len(), 1);
+    assert_eq!(listed.jobs[0].id, id());
+}
+
+#[tokio::test]
+async fn cleanup_cannot_exclude_work_from_an_unreadable_or_inconsistent_job_list() {
+    let session = Key::parse("aaaaaaaaaaaa").unwrap();
+    for row in [
+        json!({"id":ID,"state":"unknown","error":"unreadable"}),
+        job_view(ID, "ended"),
+        job_view(ID, "starting"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let client = client_in(dir.path());
+        stand_in(&client.config.socket_path, move |_| {
+            Some(
+                json!({"ok":true,"op":"job","action":"show","checkedSupervision":true,"jobs":[row]}),
+            )
+        });
+        let listing = of_session(&client, &session, None).await.unwrap();
+        assert!(listing.incomplete.is_some());
+        assert!(listing.jobs.is_empty());
+    }
+    for proof in [None, Some(false), Some(true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let client = client_in(dir.path());
+        stand_in(&client.config.socket_path, move |_| {
+            let mut reply = json!({"ok":true,"op":"job","action":"show","jobs":[]});
+            if let Some(proof) = proof {
+                reply["checkedSupervision"] = json!(proof);
+            }
+            Some(reply)
+        });
+        let listed = of_session(&client, &session, None).await.unwrap();
+        assert_eq!(listed.incomplete.is_none(), proof == Some(true));
+    }
+}
+
+#[tokio::test]
+async fn cleanup_cannot_finish_a_job_without_evidence_of_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = agent(client_in(dir.path()), "job-stop");
+    let task = client.task.as_ref().unwrap().key();
+    let mut row = job_view(ID, "ended");
+    row["task"] = json!(task);
+    stand_in(&client.config.socket_path, move |_| {
+        Some(json!({"ok":true,"op":"job","action":"show","job":row}))
+    });
+    let error = show_for_cleanup(&client, task, &id()).await.unwrap_err();
+    assert_eq!(refusal_of(&error), Some(JobRefusal::Unobserved));
+}
+
+#[tokio::test]
+async fn cleanup_accepts_an_ended_job_only_for_the_original_task_or_recorded_identity() {
+    for (recorded, changed) in [(true, true), (false, true), (true, false), (false, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let client = agent(client_in(dir.path()), "job-stop");
+        let task = client.task.as_ref().unwrap().key();
+        let mut row = json!(ended_row(ID));
+        row["task"] = json!(task);
+        if recorded {
+            note(&client, None, entry(&viewed(&row)).unwrap()).unwrap();
+            if changed {
+                row["start"] = json!([1761650000, 123457]);
+            }
+        } else if changed {
+            row["task"] = json!("aaaaaaaaaaaa");
+        }
+        let heard = stand_in(&client.config.socket_path, move |_| {
+            Some(json!({"ok":true,"op":"job","action":"show","job":row}))
+        });
+        let result = show_for_cleanup(&client, task, &id()).await;
+        if changed {
+            assert_eq!(refusal_of(&result.unwrap_err()), Some(JobRefusal::Identity));
+        } else {
+            assert_eq!(result.unwrap().state(), Some(JobState::Ended));
+        }
+        let requests = heard.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["action"], "show");
+    }
 }
 
 #[tokio::test]
@@ -508,7 +763,7 @@ fn the_stop_reply_says_what_was_left() {
     assert_eq!(reply["left"][0]["pid"], 4377);
     assert_eq!(
         reply["next"],
-        "These processes are still running; Atlas did not stop them."
+        "Processes recorded outside the job's group may still be running."
     );
 
     let mut stopping = job_view(ID, "stopping");
@@ -1030,7 +1285,7 @@ async fn a_job_no_tasks_record_lists_is_checked_against_the_helper() {
 }
 
 #[test]
-fn a_stop_says_what_still_runs_after_the_jobs_leader_went_whatever_group_it_is_in() {
+fn a_stop_preserves_older_process_records_without_a_group_after_the_leader_is_gone() {
     let mut gone = job_view(ID, "ended");
     gone["how"] = json!("leader-gone");
     gone["left"] = json!([{"pid": 4313, "name": "sleep"}]);
@@ -1038,8 +1293,29 @@ fn a_stop_says_what_still_runs_after_the_jobs_leader_went_whatever_group_it_is_i
     assert_eq!(reply["left"], gone["left"]);
     assert_eq!(
         reply["next"],
-        "The job's first process ended, so Atlas did not stop these processes. They are still running."
+        "Atlas sent no further signals to the group once its leader was gone. The recorded processes may still be running."
     );
+}
+
+#[test]
+fn a_stop_preserves_earlier_signals_and_each_group_recorded_for_the_same_pid() {
+    let mut gone = job_view(ID, "ended");
+    gone["how"] = json!("leader-gone");
+    gone["signal"] = json!("SIGTERM");
+    gone["left"] = json!([
+        {"pid": 4313, "name": "sleep", "pgid": 4316},
+        {"pid": 4313, "name": "sleep", "pgid": 4314},
+        {"pid": 4315, "name": "node", "pgid": 4312}
+    ]);
+    gone["remaining"] = json!(3);
+    let reply = stopped(&id(), &shown(&gone), Duration::ZERO);
+    assert_eq!(reply["left"], gone["left"]);
+    assert_eq!(reply["signal"], "SIGTERM");
+    assert_eq!(reply["next"], LEADER_GONE);
+    let listed = listed_view(&shown(&gone));
+    assert_eq!(listed["left"], gone["left"]);
+    assert_eq!(listed["remaining"], 3);
+    assert_eq!(listed["signal"], "SIGTERM");
 }
 
 #[test]
@@ -1079,12 +1355,73 @@ async fn sign_in_admits(jobs: Vec<Value>) -> Result<()> {
 
 fn ended(left: Value) -> Value {
     let mut view = job_view(ID, "ended");
+    view["boot"] = json!("6A1E0000-0000-0000-0000-000000000000");
     view["how"] = json!("leader-gone");
     view["endedAt"] = json!(30);
     view["left"] = left;
     // No group of this account's is the job's own here.
     view["pgid"] = json!(null);
     view
+}
+
+#[test]
+fn an_exclusive_command_refuses_a_survivor_count_that_disagrees_with_the_job_list() {
+    let mut row = ended(json!([{"pid": 4313, "pgid":4312, "name":"sleep"}]));
+    row["pgid"] = json!(4312);
+    row["remaining"] = json!(1);
+    assert!(viewed(&row).ended_in(60001));
+    row["remaining"] = json!(2);
+    assert!(!viewed(&row).ended_in(60001));
+}
+
+#[test]
+fn a_verified_previous_boot_never_assigns_a_reused_pid_to_an_old_job() {
+    let uid = nix::unistd::getuid().as_raw();
+    let pid = nix::unistd::getpid().as_raw();
+    let mut row = ended(json!([{"pid":pid, "pgid":pid, "name":"fixture"}]));
+    row["uid"] = json!(uid);
+    row["pgid"] = row["pid"].clone();
+    assert!(verified_idle(&[shown(&row)], uid));
+    assert!(!verified_idle(&[shown(&row)], uid + 1));
+    row["boot"] = json!("truncated");
+    assert!(!verified_idle(&[shown(&row)], uid));
+    row["boot"] = json!(atlas_core::process::boot().unwrap());
+    assert!(!verified_idle(&[shown(&row)], uid));
+}
+
+#[test]
+fn an_ended_job_needs_a_canonical_boot_identity() {
+    let mut job = viewed(&ended(json!([{"pid": 4313, "pgid":4312, "name":"sleep"}])));
+    job.pgid = job.pid;
+    assert!(job.ended_in(60001));
+    let boot = job.boot.clone();
+    job.boot.truncate(35);
+    assert!(!job.ended_in(60001));
+    job.boot = boot.to_ascii_lowercase();
+    assert!(!job.ended_in(60001));
+}
+
+#[test]
+fn an_older_daemons_empty_list_cannot_prove_idleness() {
+    let mut reply = json!({"ok":true,"op":"job","action":"show","jobs":[]});
+    assert!(shown_from(&reply).unwrap().is_empty());
+    assert_eq!(complete_from(&reply).unwrap_err().code, Code::Protocol);
+    for value in [json!(false), json!("true"), Value::Null] {
+        reply["checkedSupervision"] = value;
+        assert_eq!(complete_from(&reply).unwrap_err().code, Code::Protocol);
+    }
+    reply["checkedSupervision"] = json!(true);
+    assert!(complete_from(&reply).unwrap().is_empty());
+}
+
+#[test]
+fn an_exclusive_command_needs_an_explicit_list_of_survivors_even_for_an_ended_job() {
+    let mut reply = json!({"ok": true, "op":"job", "action": "show", "jobs": [ended(json!([]))]});
+    reply["checkedSupervision"] = json!(true);
+    assert_eq!(complete_from(&reply).unwrap().len(), 1);
+    reply["jobs"][0].as_object_mut().unwrap().remove("left");
+    assert!(shown_from(&reply).is_ok());
+    assert_eq!(complete_from(&reply).unwrap_err().code, Code::Protocol);
 }
 
 #[tokio::test]

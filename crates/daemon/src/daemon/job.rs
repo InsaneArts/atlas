@@ -68,6 +68,9 @@ const UNREADABLE: &str = "Atlas cannot tell whether this job's process is runnin
 const INCOMPLETE: &str =
     "Atlas could not read every background job record; a job may still be running.";
 
+const HISTORY_FULL: &str =
+    "A job exceeded the process history limit. Atlas cannot rule out surviving work on this boot.";
+
 /// What the daemon holds of the jobs it supervises.
 struct State {
     store: Store,
@@ -84,9 +87,6 @@ struct State {
     unresolved: usize,
     /// Whether the last count could account for every record.
     complete: bool,
-    /// The jobs the records named when they were last counted, read again
-    /// by their IDs when a scan leaves them out.
-    known: HashSet<JobId>,
     /// Whether one is stopping, so it is looked at more often.
     stopping: bool,
     pruned: Option<Instant>,
@@ -103,25 +103,68 @@ impl State {
         record.state == JobState::Launched && !self.launching.contains(&record.id)
     }
 
+    fn supervising(&self, id: &JobId) -> bool {
+        self.children.contains_key(id)
+            || self.presession.contains_key(id)
+            || self.launching.contains(id)
+    }
+
+    fn contradicts_supervision(&self, found: &Found) -> bool {
+        matches!(found, Found::Record(record) if record.state == JobState::Ended && self.supervising(&record.id))
+    }
+
+    /// A cleanup treats an unknown job as gone. A gap in a known job's
+    /// record, or an end contradicted by a live launcher, proves no such thing.
+    fn read_job(&mut self, id: &JobId) -> std::result::Result<Found, Value> {
+        let Some(found) = self.store.read(id) else {
+            return Err(if self.store.known.contains(id) || self.supervising(id) {
+                refusal(JobRefusal::Unobserved, INCOMPLETE, id)
+            } else {
+                unknown(id)
+            });
+        };
+        self.store.known.insert(id.clone());
+        if self.contradicts_supervision(&found) {
+            return Err(refusal(JobRefusal::Unobserved, INCOMPLETE, id));
+        }
+        Ok(found)
+    }
+
     /// Every record a scan finds, with those of the jobs known before and
     /// of the leaders held here that it left out read again by their IDs,
     /// and whether the scan could account for every record. Every job
     /// found is still checked by its record and a fresh look before
     /// anything is done to it.
-    fn inventory(&self) -> Scan {
+    fn inventory(&mut self) -> Scan {
         let mut scan = self.store.scan();
         let listed: HashSet<&JobId> = scan.found.iter().map(Found::id).collect();
         let omitted: HashSet<&JobId> = self
+            .store
             .known
             .iter()
             .chain(self.children.keys())
+            .chain(self.presession.keys())
+            .chain(self.launching.iter())
             .filter(|id| !listed.contains(id))
             .collect();
-        let reread: Vec<Found> = omitted
-            .into_iter()
-            .filter_map(|id| self.store.read(id))
-            .collect();
-        scan.found.extend(reread);
+        for id in omitted {
+            match self.store.read(id) {
+                Some(record) => scan.found.push(record),
+                None => scan.complete = false,
+            }
+        }
+        // Such a scan can still stop trustworthy live jobs, but cannot
+        // authorize pruning, a clean census, or an all-clear Stop All.
+        if scan
+            .found
+            .iter()
+            .any(|found| self.contradicts_supervision(found))
+        {
+            scan.complete = false;
+        }
+        self.store
+            .known
+            .extend(scan.found.iter().map(|found| found.id().clone()));
         scan
     }
 }
@@ -200,7 +243,6 @@ impl Jobs {
                 running: 0,
                 unresolved: 0,
                 complete: false,
-                known: HashSet::new(),
                 stopping: false,
                 pruned: None,
                 launching: HashSet::new(),
@@ -322,21 +364,31 @@ impl Jobs {
             Ok(state) => state,
             Err(error) => return json!(error),
         };
-        let mut record = match state.store.read(id) {
-            None => return unknown(id),
-            Some(Found::Unreadable(_)) => return refusal(JobRefusal::Unknown, UNREADABLE, id),
-            Some(Found::Record(record)) => *record,
+        let mut record = match state.read_job(id) {
+            Err(reply) => return reply,
+            Ok(Found::Unreadable(_)) => return refusal(JobRefusal::Unknown, UNREADABLE, id),
+            Ok(Found::Record(record)) => *record,
         };
+        if record.expected().as_ref() != Some(expect) {
+            return refused_by(&Verdict::Identity, id);
+        }
         match record.state {
-            JobState::Ended => return already_ended(&record),
+            JobState::Ended => {
+                // A task may stop a saved job directly without a prior listing.
+                if state
+                    .store
+                    .refresh_survivors(&mut record, self.uid, &self.boot, &*self.kernel, None)
+                    .is_err()
+                {
+                    return refused_by(&Verdict::Unknown, id);
+                }
+                return already_ended(&record, &self.boot);
+            }
             JobState::Starting | JobState::Launched => {
                 return refusal(JobRefusal::Unknown, "The job has not finished starting", id);
             }
             JobState::Stopping => return stop_reply(&record, StopCameTo::AlreadyStopping(true)),
             JobState::Running => {}
-        }
-        if record.expected().as_ref() != Some(expect) {
-            return refused_by(&Verdict::Identity, id);
         }
 
         let processes = self.processes();
@@ -348,12 +400,13 @@ impl Jobs {
             How::Exited,
             processes.as_deref(),
         ) {
-            return already_ended(&record);
+            return already_ended(&record, &self.boot);
         }
         if !verdict.signals() {
             return refused_by(&verdict, id);
         }
 
+        self.note_seen(&mut record, processes.as_deref());
         let grace_ms = atlas_core::time::ms(grace);
         let before = record.clone();
         record.state = JobState::Stopping;
@@ -376,7 +429,7 @@ impl Jobs {
                     How::Exited,
                     processes.as_deref(),
                 ) {
-                    return already_ended(&record);
+                    return already_ended(&record, &self.boot);
                 }
                 state.store.put(&before);
                 refused_by(&verdict, id)
@@ -413,6 +466,15 @@ impl Jobs {
                     continue;
                 }
             };
+            if matches!(record.state, JobState::Ended | JobState::Stopping) {
+                self.note_known(&mut state, &mut record, processes.as_deref());
+                if record.state == JobState::Ended {
+                    if record.unresolved(&self.boot) {
+                        unobserved.push(NamedJob { id: record.id });
+                    }
+                    continue;
+                }
+            }
             if state.left_launched(&record) {
                 self.found_again(&mut state, &mut record, processes.as_deref());
             }
@@ -437,8 +499,15 @@ impl Jobs {
                 record.state,
                 record.stopping.as_ref().and_then(|stop| stop.refused),
             ) {
+                (JobState::Ended, _) if record.unresolved(&self.boot) => {
+                    unobserved.push(NamedJob { id: record.id });
+                }
                 (JobState::Ended, _) => ended += 1,
-                (_, Some(JobRefusal::Unobserved)) => unobserved.push(NamedJob { id: record.id }),
+                // A failed descendant check can defer completion without
+                // starting a stop. No signal or stop is pending for that job.
+                (JobState::Running, _) | (_, Some(JobRefusal::Unobserved)) => {
+                    unobserved.push(NamedJob { id: record.id });
+                }
                 (_, Some(reason)) => refused.push(RefusedJob {
                     id: record.id,
                     reason,
@@ -470,21 +539,23 @@ impl Jobs {
             Ok(state) => state,
             Err(error) => return json!(error),
         };
-        let processes = self.processes();
-        let now = now_ms();
         let reads = match id {
-            Some(id) => match state.store.read(id) {
-                Some(read) => vec![read],
-                None => return unknown(id),
+            Some(id) => match state.read_job(id) {
+                Ok(read) => vec![read],
+                Err(reply) => return reply,
             },
             None => {
-                let scan = state.store.scan();
+                let scan = state.inventory();
                 if !scan.complete {
                     return JobFailure::new(JobRefusal::Unobserved, INCOMPLETE).into_value();
                 }
                 scan.found
             }
         };
+        let processes = self.processes();
+        let now = now_ms();
+        let mut unobserved = false;
+        let mut overflow = false;
         let mut views = Vec::new();
         for read in reads {
             match read {
@@ -494,15 +565,58 @@ impl Jobs {
                     error: UNREADABLE.to_owned(),
                 })),
                 Found::Record(mut record) => {
-                    self.look(&mut state, &mut record, processes.as_deref(), None, now);
+                    if record.state == JobState::Ended {
+                        if state
+                            .store
+                            .refresh_survivors(
+                                &mut record,
+                                self.uid,
+                                &self.boot,
+                                &*self.kernel,
+                                processes.as_deref(),
+                            )
+                            .is_err()
+                        {
+                            // Keep observations for the rest of this census too.
+                            unobserved = true;
+                        }
+                    } else {
+                        self.look(&mut state, &mut record, processes.as_deref(), None, now);
+                    }
+                    overflow |= record.unresolved(&self.boot);
                     views.push(Shown::Job(Box::new(record.view())));
                 }
+            }
+        }
+        if unobserved || overflow {
+            let reason = if overflow { HISTORY_FULL } else { INCOMPLETE };
+            return JobFailure::new(JobRefusal::Unobserved, reason).into_value();
+        }
+        if id.is_none() {
+            // A missing or stale record cannot turn a supervised child
+            // into an empty job inventory.
+            let active: HashSet<_> = views
+                .iter()
+                .filter(|view| view.state() != Some(JobState::Ended))
+                .filter_map(Shown::id)
+                .collect();
+            if state
+                .children
+                .keys()
+                .chain(state.presession.keys())
+                .chain(state.launching.iter())
+                .any(|id| !active.contains(id))
+            {
+                return JobFailure::new(JobRefusal::Unobserved, INCOMPLETE).into_value();
             }
         }
         views.sort_by_key(Shown::started_at);
         JobReply::Show(match id {
             Some(_) => Showing::One { job: views.pop() },
-            None => Showing::Every { jobs: views },
+            None => Showing::Every {
+                jobs: views,
+                checked_supervision: true,
+            },
         })
         .into_value()
     }

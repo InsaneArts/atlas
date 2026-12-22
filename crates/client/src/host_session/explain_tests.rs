@@ -505,3 +505,36 @@ fn nothing_but_refusals_is_changed() {
     let other = Err(Error::new(Code::Input, "Check the action"));
     assert!(reply(other, || None, None).unwrap_err().details.is_empty());
 }
+
+#[test]
+fn an_exclusive_command_names_the_reserving_session_after_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let client = client(dir.path());
+    let codex = session(Host::Codex, "benchmark");
+    recorded(&client, &codex);
+    let running = client.controller.clone().labelled(Some(&codex));
+    let dispatch = running.acquire(false).unwrap();
+    let command = running.quarantine_exclusive().unwrap();
+    drop(dispatch);
+    let refused = client
+        .controller
+        .clone()
+        .waiting(std::time::Duration::from_millis(25))
+        .acquire_beside_commands()
+        .map(|_| json!({}));
+    let error = reply(refused, || Some(client.clone()), None).unwrap_err();
+    assert_eq!(error.code, "busy");
+    assert_eq!(error.details["running"], "command");
+    assert!(error.details.contains_key("waited"));
+    assert_eq!(error.details["heldBy"]["session"], codex.key().as_str());
+    let marker = atlas_core::files::locked(running.marker_lock_path()).unwrap();
+    let refused = client
+        .controller
+        .acquire_beside_commands()
+        .map(|_| json!({}));
+    let error = reply(refused, || Some(client.clone()), None).unwrap_err();
+    assert_eq!(error.code, "busy");
+    assert!(!error.details.contains_key("heldBy"));
+    drop(marker);
+    running.clear_if(&command).unwrap();
+}

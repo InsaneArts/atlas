@@ -63,6 +63,7 @@ pub(crate) enum Mutation<'a> {
         asking: Option<Value>,
     },
     Run {
+        exclusive: bool,
         argv: Vec<String>,
         timeout: Duration,
         pin: Option<SessionPin>,
@@ -111,8 +112,16 @@ impl Mutation<'_> {
                 }
                 request
             }
-            Self::Run { argv, timeout, pin } => {
-                let mut request = json!({"op": "run", "argv": argv, "timeoutMs": ms(*timeout)});
+            Self::Run {
+                argv,
+                timeout,
+                pin,
+                exclusive,
+            } => {
+                let mut request = json!({"op":"run","argv":argv,"timeoutMs":ms(*timeout)});
+                if *exclusive {
+                    request["exclusive"] = json!(true);
+                }
                 if let Some(pin) = pin {
                     request["session"] = json!(pin);
                 }
@@ -190,14 +199,14 @@ impl Mutation<'_> {
             Self::JobStart { uid, .. } => {
                 matches!(JobReply::deserialize(reply), Ok(JobReply::Start { job }) if job_started(*uid, &job))
             }
-            Self::JobStop { id, .. } => match JobReply::deserialize(reply) {
+            Self::JobStop { id, expected, .. } => match JobReply::deserialize(reply) {
                 Ok(JobReply::Stop(Stopped { job, came_to })) => {
                     let confirmed = match came_to {
-                        StopCameTo::Signalled(signal) => signal == "SIGTERM",
-                        StopCameTo::AlreadyEnded(ended) => ended,
-                        StopCameTo::AlreadyStopping(stopping) => stopping,
+                        StopCameTo::Signalled(signal) => signal == "SIGTERM" && job.stopping(),
+                        StopCameTo::AlreadyEnded(ended) => ended && job.confirmed_end(),
+                        StopCameTo::AlreadyStopping(stopping) => stopping && job.stopping(),
                     };
-                    id.as_str() == job.id.as_str() && confirmed
+                    **id == job.id && job.expected().as_ref() == Some(*expected) && confirmed
                 }
                 _ => false,
             },
@@ -291,7 +300,14 @@ impl Client {
         let started = Instant::now();
         self.controller.interrupt().check()?;
         let command = release.is_some();
-        let agent = self.actor == Actor::Agent && self.doing.is_some();
+        let exclusive = matches!(
+            mutation,
+            Mutation::Run {
+                exclusive: true,
+                ..
+            }
+        );
+        let agent = exclusive || (self.actor == Actor::Agent && self.doing.is_some());
         let (agent_command, stop_before) = match mutation {
             Mutation::Run { .. } => (agent, agent),
             Mutation::JobStart { .. } | Mutation::JobStop { .. } => (false, agent),
@@ -328,7 +344,9 @@ impl Client {
             .unwrap_or_default();
         let mut request = mutation.request();
         request["change"] = json!(change);
-        let sent = self.send(connection, &request, claim.as_ref()).await?;
+        let sent = self
+            .send(connection, &request, claim.as_ref(), exclusive)
+            .await?;
 
         drop(authorization);
         // A command an agent started lets go of control once its request is
@@ -337,7 +355,7 @@ impl Client {
         drop(release);
 
         let reply = if agent_command {
-            self.run_to_its_end(sent, &request, command, &mut claim, started)
+            self.run_to_its_end(sent, &request, command, &mut claim, started, exclusive)
                 .await
         } else {
             self.answer_or_ask(sent, &mutation, &change, started).await
@@ -457,7 +475,15 @@ impl Client {
             return Ok(None);
         }
 
-        let claim = if command {
+        let claim = if matches!(
+            mutation,
+            Mutation::Run {
+                exclusive: true,
+                ..
+            }
+        ) {
+            self.controller.quarantine_exclusive()
+        } else if command {
             self.controller.quarantine_command()
         } else {
             self.controller.quarantine()
@@ -473,11 +499,13 @@ impl Client {
         connection: transport::Pending,
         request: &Value,
         claim: Option<&Pending>,
+        exclusive: bool,
     ) -> Result<transport::Pending> {
         let interrupt = self.controller.interrupt();
         let sent = {
             let _sending = interrupt.sending();
             match interrupt.check() {
+                Ok(()) if exclusive && self.stop_marked() => Err(Error::stopped()),
                 Ok(()) => connection.dispatch(request).await,
                 Err(stop) => Err(stop),
             }
@@ -573,9 +601,10 @@ impl Client {
         command: bool,
         claim: &mut Option<Pending>,
         started: Instant,
+        exclusive: bool,
     ) -> Result<Value> {
         let interrupt = self.controller.interrupt();
-        let _ = self.record_start(request).await;
+        let _ = self.record_start(request, exclusive).await;
         let ended = tokio::select! {
             biased;
             reply = sent.finish() => reply,
@@ -647,6 +676,11 @@ impl Client {
             ));
         }
 
+        if request["exclusive"] == true {
+            // A failed settlement must become recoverable before a stalled
+            // activity writer can delay the caller.
+            drop(claim.take());
+        }
         if self
             .record(request, &reply, started.elapsed())
             .await

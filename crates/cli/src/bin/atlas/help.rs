@@ -104,6 +104,7 @@ const GROUPS: &[(&str, &[Entry])] = &[
                 "run",
                 &[
                     "atlas run -- /bin/sh -c 'ls \"$HOME/atlas-work\"'",
+                    "atlas run --exclusive --timeout 600 -- ./run-ui-tests.sh",
                     "atlas run --timeout 300 -- xcodebuild test-without-building -xctestrun Tests.xctestrun",
                 ],
             ),

@@ -513,3 +513,115 @@ fn a_cleanup_still_waits_for_a_command_that_runs() {
     let _command = running.quarantine_command().unwrap();
     assert_eq!(other.acquire_for_cleanup().unwrap_err().code, "busy");
 }
+
+#[test]
+fn an_exclusive_command_keeps_agents_out_but_the_person_can_take_control_and_stop() {
+    let directory = tempfile::tempdir().unwrap();
+    let (running, other) = pair(directory.path());
+    let dispatch = running.acquire(false).unwrap();
+    let command = running.quarantine_exclusive().unwrap();
+    assert_eq!(
+        other
+            .require_admission(Beside::Commands, false)
+            .unwrap_err()
+            .code,
+        Code::Busy,
+        "even a missed wait probe cannot permit another agent"
+    );
+    assert!(other.require_known_beside(Beside::Commands).is_ok());
+    assert!(
+        !marked(&running).contains(&command.to_string()),
+        "an older reader sees no ordinary command"
+    );
+    assert!(other.acquire_for_person(Beside::Commands).is_err());
+    drop(dispatch);
+    for refusal in [
+        other.acquire_beside_commands(),
+        other.acquire(false),
+        other.acquire(true),
+        other.acquire_for_person(Beside::Nothing),
+    ] {
+        assert_eq!(refusal.unwrap_err().code, Code::Busy);
+    }
+    let person = other.acquire_for_person(Beside::Commands).unwrap();
+    assert_eq!(
+        running.acquire_beside_commands().unwrap_err().holder,
+        Some(Holder::Person)
+    );
+    other.note_stop(true).unwrap();
+    assert!(running.stop_noted());
+    drop(person);
+    let waiting = other.clone().heeding_stop().waiting(Duration::from_secs(2));
+    assert_eq!(
+        waiting.acquire_beside_commands().unwrap_err().code,
+        Code::Stopped
+    );
+    other.note_stop(false).unwrap();
+    assert!(other.acquire_beside_commands().is_err());
+    running.clear_if(&command).unwrap();
+    drop(command);
+    assert!(other.acquire(false).is_ok());
+}
+
+#[test]
+fn a_waiter_sees_the_reservation_without_taking_the_lock_the_person_needs() {
+    let directory = tempfile::tempdir().unwrap();
+    let (running, other) = pair(directory.path());
+    let dispatch = running.acquire(false).unwrap();
+    let _reservation = running.quarantine_exclusive().unwrap();
+    // With the lock held, only a look made before trying it names the command.
+    let refused = other.acquire_beside_commands().unwrap_err();
+    assert_eq!(refused.code, Code::Busy);
+    assert_eq!(refused.details["running"], "command");
+    drop(dispatch);
+}
+
+#[test]
+fn a_waiter_takes_its_turn_when_the_exclusive_command_finishes() {
+    let directory = tempfile::tempdir().unwrap();
+    let (running, other) = pair(directory.path());
+    let dispatch = running.acquire(false).unwrap();
+    let reservation = running.quarantine_exclusive().unwrap();
+    drop(dispatch);
+    fs::write(&running.person, "stale").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let waiter = other
+        .waiting(Duration::from_secs(2))
+        .on_wait(move |event| tx.send(event).unwrap());
+    let worker = std::thread::spawn(move || waiter.acquire_beside_commands());
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        WaitEvent::Began
+    );
+    assert!(running.acquire_for_person(Beside::Commands).is_ok());
+    running.clear_if(&reservation).unwrap();
+    drop(reservation);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        WaitEvent::Ended
+    );
+    assert!(worker.join().unwrap().is_ok());
+}
+
+#[test]
+fn an_exclusive_command_cannot_overlap_an_ordinary_command_or_bypass_an_abandoned_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let (running, other) = pair(directory.path());
+    let first = running.quarantine_command().unwrap();
+    let error = other.acquire(false).unwrap_err();
+    assert_eq!(error.code, Code::Busy);
+    assert_eq!(error.details["running"], "command");
+    running.clear_if(&first).unwrap();
+    drop(first);
+    let dispatch = running.acquire(false).unwrap();
+    let pending = running.quarantine_exclusive().unwrap();
+    drop(dispatch);
+    drop(pending);
+    assert_eq!(
+        other.acquire_beside_commands().unwrap_err().code,
+        Code::Uncertain
+    );
+    assert_eq!(other.acquire(false).unwrap_err().code, Code::Uncertain);
+    let _recovery = other.acquire(true).unwrap();
+    other.clear().unwrap();
+}

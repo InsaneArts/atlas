@@ -35,7 +35,7 @@ pub(super) enum Quitted {
 /// How stopping a job came out.
 pub(super) struct JobEnd {
     ended: bool,
-    /// What left its group and still ran.
+    /// Processes and groups observed outside the job or after its leader was gone.
     left: Vec<Left>,
 }
 
@@ -96,12 +96,16 @@ pub(super) trait Hands {
     fn intact(&self, collection: &Collection) -> Intact;
     /// Background job `id` as the helper shows it now, read without
     /// control.
-    async fn job(&self, id: &JobId) -> Result<Shown>;
+    async fn job(&self, task: &Key, id: &JobId) -> Result<Shown>;
     /// The jobs the helper's own records give to `session`'s work (to
     /// `task` only, when there is one) that may still run, so a job its
     /// task's record never noted is stopped too. None when the helper
     /// cannot say.
-    async fn jobs_of(&self, session: &Key, task: Option<&Key>) -> Result<Vec<Job>>;
+    async fn jobs_of(
+        &self,
+        session: &Key,
+        task: Option<&Key>,
+    ) -> Result<crate::jobs::Inventory<Job>>;
     /// Stop job `id` of `task` by its identity, under the control the
     /// cleanup holds, and wait for it to end: the helper's word on it then.
     async fn stop_job(&self, task: &Key, id: &JobId) -> Result<JobEnd>;
@@ -359,8 +363,12 @@ fn helper_erred(error: Error) -> Outcome {
 /// saying why, while it cannot be read or names a job no step stops yet,
 /// which the next cleanup plans.
 async fn find_jobs(hands: &impl Hands, receipt: &Receipt, session: &Key) -> Outcome {
-    let listed = match hands.jobs_of(session, receipt.task.as_ref()).await {
-        Ok(listed) => listed,
+    let listed = match hands
+        .jobs_of(session, receipt.task.as_ref())
+        .await
+        .and_then(crate::jobs::Inventory::complete)
+    {
+        Ok(jobs) => jobs,
         Err(error) => {
             return Outcome::failed(Reason::Daemon).with(CameTo::failed(&format!(
                 "The helper's list of this task's background jobs could not be read ({}), so \
@@ -372,9 +380,10 @@ async fn find_jobs(hands: &impl Hands, receipt: &Receipt, session: &Key) -> Outc
     let unstopped: Vec<&Job> = listed
         .iter()
         .filter(|job| {
-            !receipt.steps.iter().any(
-                |entry| matches!(&entry.step, Step::StopJob { job: known, .. } if *known == job.id),
-            )
+            !receipt.steps.iter().any(|entry| {
+                !entry.state.finished()
+                    && matches!(&entry.step, Step::StopJob { job: known, .. } if *known == job.id)
+            })
         })
         .collect();
     if unstopped.is_empty() {
@@ -534,7 +543,7 @@ fn collected_at(collection: &Collection) -> u64 {
 /// already ended it, and stopped by its identity otherwise. A job the
 /// helper has no record of is gone.
 async fn stop_job(hands: &impl Hands, task: &Key, id: &JobId) -> Outcome {
-    let shown = match hands.job(id).await {
+    let shown = match hands.job(task, id).await {
         Ok(shown) => shown,
         Err(error)
             if error.code == Code::Job

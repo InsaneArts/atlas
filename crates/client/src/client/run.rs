@@ -44,6 +44,8 @@ enum Mode {
     /// An agent's own recorded command, under control taken beside other
     /// agents' input and let go once its request reaches the helper.
     Beside,
+    /// A recorded command with a reservation against other agents until it ends.
+    Exclusive,
     /// A recorded change under control the caller holds.
     Owned,
     /// A step of a change the caller has recorded as pending itself.
@@ -171,20 +173,44 @@ impl Client {
     /// Run argv in the verified hidden helper as `run` says.
     pub(crate) async fn run(&self, argv: Vec<String>, run: Run<'_>) -> Result<Value> {
         check_run(&argv, run.timeout)?;
+        let exclusive = matches!(run.mode, Mode::Exclusive);
         let taken = match run.mode {
-            Mode::Held => Some(self.controller.acquire(false)?),
+            Mode::Held | Mode::Exclusive => Some(self.controller.acquire(false)?),
             Mode::Beside => Some(self.controller.acquire_beside_commands()?),
             Mode::Owned | Mode::Pending | Mode::Inspect => None,
         };
 
         let pin = match run.pin {
             Some(verified) => Some(verified.pin()?),
+            None if exclusive => {
+                if self.stop_marked() {
+                    return Err(Error::stopped());
+                }
+                let verified = self.verify().await?;
+                let pin = verified.pin()?;
+                if verified.observation.native.held {
+                    return Err(Error::stopped());
+                }
+                if !verified
+                    .observation
+                    .has_capability(atlas_core::protocol::EXCLUSIVE_RUN)
+                {
+                    return Err(Error::new(
+                        Code::Daemon,
+                        "The helper does not support exclusive commands. Update Atlas and restart the helper.",
+                    ));
+                }
+                self.controller.require_no_run_left()?;
+                crate::jobs::require_quiet(self, verified.session.epoch.uid).await?;
+                Some(pin)
+            }
             None => {
                 self.identity().await?;
                 None
             }
         };
         let mutation = Mutation::Run {
+            exclusive,
             argv,
             timeout: run.timeout,
             pin,
@@ -194,7 +220,7 @@ impl Client {
             // Control taken for a held run stays held until the command
             // ends; one beside others lets go of it once its request is sent.
             Mode::Held | Mode::Owned => self.mutate(mutation, run.lease, None, None).await,
-            Mode::Beside => self.mutate(mutation, None, None, taken).await,
+            Mode::Beside | Mode::Exclusive => self.mutate(mutation, None, None, taken).await,
             Mode::Pending => self.run_unrecorded(&mutation).await,
             Mode::Inspect => self.run_unrecorded(&mutation).await.map_err(Error::certain),
         }
@@ -213,6 +239,24 @@ impl Client {
     /// reply; unknown execution stays pending.
     pub async fn run_beside(&self, argv: Vec<String>, timeout: Duration) -> Result<Value> {
         self.run(argv, Run::new(Mode::Beside, timeout)).await
+    }
+
+    /// Run a command while every other command, the same session's included,
+    /// waits to act. The person can still take control or stop agents. Reads
+    /// remain available.
+    ///
+    /// # Errors
+    ///
+    /// In addition to ordinary command failures, refuses commands or jobs
+    /// already running and any leftover processes that may interfere.
+    pub async fn run_exclusive(&self, argv: Vec<String>, timeout: Duration) -> Result<Value> {
+        if self.actor != super::Actor::Agent {
+            return Err(Error::new(
+                Code::BadRequest,
+                "Only an agent can reserve a command",
+            ));
+        }
+        self.run(argv, Run::new(Mode::Exclusive, timeout)).await
     }
 
     /// Execute argv in the verified hidden helper as a recorded mutation

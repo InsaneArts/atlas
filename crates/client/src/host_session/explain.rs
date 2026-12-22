@@ -183,7 +183,10 @@ fn held_by(client: &Client, names: &BTreeMap<Key, String>) -> Vec<(&'static str,
 /// Whose command started with `run` still runs, from the pending changes:
 /// the first one a host session claimed.
 fn running_for(client: &Client, names: &BTreeMap<Key, String>) -> Vec<(&'static str, Value)> {
-    let causes = client.controller.pending_causes().unwrap_or_default();
+    let causes = client
+        .controller
+        .pending_causes_within(Duration::ZERO)
+        .unwrap_or_default();
     let Some(session) = causes
         .iter()
         .filter(|cause| cause.command)

@@ -372,22 +372,23 @@ pub(super) enum Command {
     /// The command starts in the helper's home and finds programs where
     /// readiness looks for them: the helper's .local/bin and .cargo/bin,
     /// Homebrew, /usr/local/bin and the system folders. It is stopped after
-    /// --timeout seconds (20 unless given, at most 600). Other agents may
-    /// act while it runs; recovery, restart and updates answer busy until
-    /// it ends. Atlas exits 1 when the command's exit code is not 0 or it
+    /// --timeout seconds (20 unless given, at most 600). Other commands can
+    /// act while it runs unless you add --exclusive. Recovery, restart and
+    /// updates cannot proceed until the command ends. Atlas exits 1 when the command's exit code is not 0 or it
     /// was stopped, with the reply still ok. For a server or worker that
     /// must keep running, use atlas job start.
-    Run(Run),
+    Run(AgentRun),
     /// Keep a server or worker running in the helper, and stop it.
     ///
     /// A job starts in the helper's home like run, in a session and process
     /// group of its own, and keeps running after this command returns, for
     /// up to --timeout seconds. Atlas also ends it when the person stops
-    /// agents and when the helper comes on screen. Stopping checks that it
-    /// is still the same process, then ends its group and says what is left.
-    /// A process the job starts that calls setsid leaves the job's group and
-    /// session. Atlas never stops it. If Atlas did not see it before its
-    /// parent exited, it may also be missing from reports.
+    /// agents and when the helper comes on screen. Atlas verifies the job's
+    /// leader before each signal to its process group. A descendant that
+    /// calls setsid leaves that group and session. Atlas can miss it if
+    /// its parent exits first. The left list records processes seen outside
+    /// the group or in it after the leader was gone. The same PID can appear
+    /// in several groups, and a recorded process may have exited since.
     Job {
         #[command(subcommand)]
         command: JobCommand,
@@ -991,6 +992,17 @@ pub(super) struct Update {
     /// Only say whether a newer release is out; install nothing.
     #[arg(long, conflicts_with_all = ["allow_unnotarized", "force"])]
     pub(super) check: bool,
+}
+
+#[derive(clap::Args)]
+pub(super) struct AgentRun {
+    /// Reserve the helper against every other Atlas action, this session's
+    /// too, until exit. Refuses active commands and jobs. Reads, Take Control
+    /// and Stop stay available.
+    #[arg(long)]
+    pub(super) exclusive: bool,
+    #[command(flatten)]
+    pub(super) run: Run,
 }
 
 #[derive(clap::Args)]

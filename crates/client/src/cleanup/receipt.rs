@@ -201,8 +201,8 @@ pub(super) struct CameTo {
     /// they are in the helper: their sources are never removed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) not_kept: Vec<NotKept>,
-    /// The processes that left a stopped job's group and still ran, which
-    /// were never signalled.
+    /// The job's recorded process and group observations, including
+    /// processes that may since have exited.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) left: Vec<atlas_core::protocol::Left>,
 }
@@ -301,7 +301,7 @@ pub(super) enum Reason {
     Identity,
     /// Failed: part of a job runs as another account.
     OtherAccount,
-    /// Blocked: the helper could not be reached, or cannot keep jobs.
+    /// A failed listing can be retried. A blocked stop waits for the helper.
     Daemon,
     /// Blocked: an earlier action's outcome is unknown, so the step waits
     /// for recovery.
@@ -317,6 +317,7 @@ impl Reason {
             | Self::InUse
             | Self::Io
             | Self::Helper
+            | Self::Daemon
             | Self::NeedsStep
             | Self::OutputNotKept
             | Self::StillStopping
@@ -330,8 +331,7 @@ impl Reason {
             | Self::Unreadable
             | Self::Stopped
             | Self::Identity
-            | Self::OtherAccount
-            | Self::Daemon => false,
+            | Self::OtherAccount => false,
         }
     }
 }

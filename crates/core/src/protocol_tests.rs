@@ -108,6 +108,7 @@ fn requests_parse_into_operations() {
     assert_eq!(
         parse(br#"{"op":"run","argv":["/bin/echo","hi"],"timeoutMs":3000}"#),
         Ok(Request::Run {
+            exclusive: false,
             argv: vec!["/bin/echo".into(), "hi".into()],
             timeout: Duration::from_millis(3000),
             pin: None
@@ -569,6 +570,36 @@ fn a_job_expectation_has_exactly_its_fields() {
 }
 
 #[test]
+fn a_group_still_matters_when_a_child_keeps_only_the_real_or_saved_helper_uid() {
+    let mut child = crate::process::info(std::process::id() as i32)
+        .unwrap()
+        .unwrap();
+    child.uid = 0;
+    child.pgid = 100;
+    for (real, saved) in [(503, 0), (0, 503), (503, 503), (0, 0)] {
+        child.ruid = real;
+        child.svuid = saved;
+        let mut checked = Vec::new();
+        let live = job::groups_may_run([99, 99, 100].into_iter(), 503, |group| {
+            checked.push(group);
+            Ok(if group == 100 {
+                vec![child.clone()]
+            } else {
+                Vec::new()
+            })
+        });
+        assert_eq!(checked, [99, 100]);
+        assert_eq!(live, real == 503 || saved == 503);
+    }
+    assert!(job::groups_may_run([100].into_iter(), 503, |_| {
+        Err(crate::error::Error::new(
+            crate::error::Code::State,
+            "lookup failed",
+        ))
+    }));
+}
+
+#[test]
 fn job_ids_and_keys_are_exact() {
     assert!(JobId::parse("7c2e91a04b3f").is_some());
     for id in [
@@ -762,4 +793,13 @@ fn a_sound_request_reads_or_sets_whether_the_helper_is_muted() {
         refused(r#"{"op":"sound","muted":"yes"}"#)["error"],
         "\"muted\" must be true or false"
     );
+}
+
+#[test]
+fn exclusive_commands_require_a_valid_session_pin() {
+    let invalid = parse(br#"{"op":"run","argv":[],"session":0}"#).unwrap_err();
+    assert_eq!(invalid["error"], r#"run requires a non-empty "argv" array"#);
+    assert!(parse(br#"{"op":"run","argv":["true"],"exclusive":true}"#).is_err());
+    assert!(parse(br#"{"op":"run","argv":["true"],"exclusive":1}"#).is_err());
+    assert!(matches!(parse(br#"{"op":"run","argv":["true"],"session":{"securitySessionId":42,"displayId":7},"exclusive":true}"#),Ok(Request::Run{exclusive:true,pin:Some(_),..})));
 }

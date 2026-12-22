@@ -153,6 +153,8 @@ impl<'de> Deserialize<'de> for Failure {
 pub(crate) enum Step {
     /// A command began: what it does shows while it runs.
     Start,
+    /// A command whose Stop watcher must never wait on the log lock.
+    ReservedStart,
     /// The request ended, as its reply says.
     End,
 }
@@ -402,6 +404,24 @@ fn append_using(
     row: &Row,
     write: impl FnOnce(&mut fs::File, &[u8]) -> std::io::Result<()>,
 ) -> Result<()> {
+    append_with(directory, row, FileExt::lock_exclusive, write)
+}
+
+pub(crate) fn try_append_start(directory: &Path, row: &Row) -> Result<()> {
+    append_with(
+        directory,
+        row,
+        FileExt::try_lock_exclusive,
+        |file, bytes| file.write_all(bytes),
+    )
+}
+
+fn append_with(
+    directory: &Path,
+    row: &Row,
+    take: impl FnOnce(&fs::File) -> std::io::Result<()>,
+    write: impl FnOnce(&mut fs::File, &[u8]) -> std::io::Result<()>,
+) -> Result<()> {
     let lock = open_lock_file(&directory.join(LOCK), LockOpen::WriteNonblocking)?;
     if !lock.metadata()?.is_file() {
         return Err(Error::new(
@@ -410,7 +430,7 @@ fn append_using(
         ));
     }
     let lock = atlas_core::files::LockFile(lock);
-    FileExt::lock_exclusive(&lock.0)?;
+    take(&lock.0)?;
 
     let path = directory.join(FILE);
     let mut file = open_log(&path)?;

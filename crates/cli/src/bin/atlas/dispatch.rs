@@ -408,12 +408,16 @@ async fn carry_out(
         Command::Collect { files, max_size } => {
             atlas_client::collect::collect(&client()?, &files, max_size).await
         }
-        // Control is held only while the command starts: other agents may
-        // act while it runs.
-        Command::Run(args) => client()?
-            .run_beside(args.argv, Duration::from_secs(args.timeout))
-            .await
-            .map(with_output),
+        Command::Run(args) => {
+            let client = client()?;
+            let timeout = Duration::from_secs(args.run.timeout);
+            if args.exclusive {
+                client.run_exclusive(args.run.argv, timeout).await
+            } else {
+                client.run_beside(args.run.argv, timeout).await
+            }
+            .map(with_output)
+        }
         Command::Restart => restart(&client()?).await,
         Command::Logout { force, yes } => logout(&client()?, force, yes).await,
     }

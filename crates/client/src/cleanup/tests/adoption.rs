@@ -138,10 +138,16 @@ fn ended_neighbour(directory: &Path) -> (Client, HostSession) {
 #[tokio::test]
 async fn an_agent_adopts_a_session_that_has_ended() {
     let directory = tempfile::tempdir().unwrap();
-    let (client, neighbour) = ended_neighbour(directory.path());
+    let (mut client, neighbour) = ended_neighbour(directory.path());
+    let (peer, helper) =
+        crate::test_support::Helper::client(directory.path(), client.config.helper_uid);
+    client.transport = peer.transport;
     let scope = Scope::of(&client, Some(neighbour.key()), None).unwrap();
 
-    let reply = apply_scope(&client, &scope).await.unwrap();
+    let reply = helper.serve(apply_scope(&client, &scope), |request| {
+        (request["op"]=="job" && request["action"]=="show")
+            .then(|| json!({"ok":true,"op":"job","action":"show","jobs":[],"checkedSupervision":true}))
+    }).await.unwrap();
     assert_eq!((&reply["ok"], &reply["steps"]), (&json!(true), &json!([])));
     assert_eq!(reply["left"][0]["app"], "TextEdit");
 }

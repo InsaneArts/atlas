@@ -33,6 +33,8 @@ enum Mark {
     Change,
     /// A command an agent started with `run`, which others act beside.
     Command,
+    /// The person alone may act beside this command.
+    Exclusive,
 }
 
 /// What is pending, as one read under the marker lock finds it.
@@ -42,7 +44,7 @@ pub(super) enum Unsettled {
     Nothing,
     /// Only commands agents started with `run`, each still running under
     /// its own claim.
-    Commands,
+    Commands { reserved: bool },
     /// An outcome nothing may settle yet, or one not known to be a command.
     Unknown,
 }
@@ -62,13 +64,20 @@ impl Controller {
         }
 
         let pending = pending(&self.marker)?;
-        let marked = self.commands();
-        let running = |generation: &String| self.running_command(&marked, generation);
-        Ok(if !pending.is_empty() && pending.iter().all(running) {
-            Unsettled::Commands
-        } else {
-            Unsettled::Unknown
-        })
+        let marks: Vec<String> = commands::read(&self.commands);
+        let mut reserved = false;
+        if pending.is_empty() {
+            return Ok(Unsettled::Unknown);
+        }
+        for token in pending {
+            if !marks.iter().any(|mark| commands::generation(mark) == token) || !self.held(&token) {
+                return Ok(Unsettled::Unknown);
+            }
+            reserved |= marks
+                .iter()
+                .any(|m| commands::reserved(m) == Some(token.as_str()));
+        }
+        Ok(Unsettled::Commands { reserved })
     }
 
     fn marker_exists(&self) -> Result<bool> {
@@ -250,11 +259,7 @@ impl Controller {
     /// that opens without following a link.
     fn open_claim(&self, generation: &str) -> Option<(PathBuf, LockFile)> {
         let live = self.live(generation)?;
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(&live)
-            .ok()?;
+        let file = atlas_core::files::try_open_plain(&live).ok()??;
         Some((live, LockFile(file)))
     }
 
@@ -262,7 +267,26 @@ impl Controller {
     /// the list beside the marker names them; whether each still runs is
     /// the reader's to check.
     pub(super) fn commands(&self) -> Vec<String> {
-        commands::read(&self.commands)
+        let marks: Vec<String> = commands::read(&self.commands);
+        marks
+            .into_iter()
+            .map(|mark| match commands::reserved(&mark) {
+                Some(token) => token.to_owned(),
+                None => mark,
+            })
+            .collect()
+    }
+
+    /// Whether a live exclusive command holds the helper. Read without the
+    /// controller lock this only schedules a wait; admission reads it again
+    /// under the lock. Never queue behind an abandoned command, which needs
+    /// recovery instead.
+    pub(super) fn reserved(&self) -> bool {
+        let marks: Vec<String> = commands::read(&self.commands);
+        marks
+            .iter()
+            .filter_map(|m| commands::reserved(m))
+            .any(|token| self.held(token))
     }
 
     /// Whether some live mutation, in any process, still holds the claim.
@@ -291,6 +315,16 @@ impl Controller {
     /// Returns the failure to write the claim or its marker.
     pub fn quarantine_command(&self) -> Result<Pending> {
         self.quarantine_marked(&token(), Mark::Command)
+    }
+
+    /// Record a command whose claim reserves the helper against agents.
+    /// The caller holds controller exclusion from preflight through dispatch.
+    ///
+    /// # Errors
+    ///
+    /// Refuses if the claim or reservation cannot be recorded.
+    pub fn quarantine_exclusive(&self) -> Result<Pending> {
+        self.quarantine_marked(&token(), Mark::Exclusive)
     }
 
     /// Record a pending mutation under a generation the caller chose, so it
@@ -347,7 +381,7 @@ impl Controller {
         // Marked before the marker names it: a mark the marker does not
         // name means nothing, and a command that cannot be marked never
         // starts. So many already run that another is refused.
-        if mark == Mark::Command {
+        if mark != Mark::Change {
             let marked = self.commands();
             let running = pending
                 .iter()
@@ -358,13 +392,18 @@ impl Controller {
                     "{RUNNING_COMMANDS_MAX} commands agents started are already running in the helper. Wait for one to end."
                 )));
             }
-            commands::mark(&self.commands, generation, &pending)?;
+            commands::mark(
+                &self.commands,
+                generation,
+                &pending,
+                mark == Mark::Exclusive,
+            )?;
         }
         replace_private(&self.marker, &serde_json::to_vec(&pending)?)?;
         if let Some(label) = &self.label {
             // Whose change it is, for display only; a lost note loses a label.
             let _ = by_generation::note(&self.causes, generation, &label.key, &pending);
-            if mark == Mark::Command
+            if mark != Mark::Change
                 && let Some(note) = Note::now(Some(label))
             {
                 let _ = by_generation::note(&self.running, generation, &note, &pending);

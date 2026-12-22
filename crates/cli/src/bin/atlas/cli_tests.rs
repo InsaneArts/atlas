@@ -758,3 +758,19 @@ fn elements_take_several_names_a_page_and_values_or_everything() {
         Err(clap::error::ErrorKind::ArgumentConflict)
     );
 }
+
+#[test]
+fn only_an_agents_run_can_reserve_the_helper() {
+    let parsed = |args: &[&str]| match parse(args).unwrap().command.unwrap() {
+        Command::Run(args) => args,
+        _ => panic!("expected run"),
+    };
+    let plain = parsed(&["run", "--", "tool", "--exclusive"]);
+    assert!(!plain.exclusive);
+    assert_eq!(plain.run.argv, ["tool", "--exclusive"]);
+    let held = parsed(&["run", "--exclusive", "--timeout", "600", "--", "tool"]);
+    assert!(held.exclusive);
+    assert_eq!(held.run.timeout, 600);
+    assert_eq!(held.run.argv, ["tool"]);
+    assert!(parse(&["environment", "run", "--exclusive", "--", "tool"]).is_err());
+}

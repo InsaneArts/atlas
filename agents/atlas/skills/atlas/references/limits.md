@@ -213,7 +213,7 @@ output, so its end may be missing. `pid` is the command's process.
 A command is stopped after 20 seconds; `--timeout SECONDS` allows up to 600.
 If the helper stops while it runs, it fails with the code `restart`; if the
 helper comes on screen, the command is stopped with `on-console`. Both are
-uncertain. Other agents can act while it runs; recovery, restart and updates
+uncertain. By default other agents can act while it runs. Recovery, restart and updates
 answer `busy` until it ends. At most 8 commands agents started run at once;
 one more answers `busy` until one ends. A command must end within its
 `--timeout`; for a server or worker that must keep running, use a background
@@ -221,6 +221,13 @@ job (below), never `nohup … &`, which Atlas cannot find or stop. Atlas ends a
 command it started when the person stops agents, when the helper comes on
 screen and at its timeout. Keep `--timeout`, plus any wait, under your shell
 tool's time limit (see Time limits).
+
+For focus-sensitive work, use `atlas run --exclusive --timeout 600 -- ./run-ui-tests.sh`.
+The usual wait limit applies. An active command, job or surviving process group
+can prevent the test from starting. Until it ends, any other command can read
+the desktop but must wait to act, this session's included: do not send input
+beside it. Take Control and Stop remain available to the person.
+Apps can still change focus. A lost reply can still require recovery.
 
 Never send keys or clicks from inside `run` (`osascript` with System Events,
 `cliclick` and the like): use Atlas's own commands, which check where input
@@ -232,7 +239,8 @@ agents see, so pass `--app` to keyboard commands.
 A command that changes the helper waits its turn while another Atlas command,
 usually another agent's, is changing it: up to 30 seconds, or `--wait SECONDS`
 (0 to 600; `ATLAS_WAIT` sets it for every command; 0 answers `busy` at once).
-Waiting commands go in the order they began. It never waits for the person:
+This includes waiting behind an exclusive command. Waiting commands go
+in the order they began. Atlas never waits for the person:
 with `holder: person`, or after a Stop, the answer comes at once. Nor does it
 wait for a slot among running commands: `busy` with `running: "command"` and
 no `waited` comes at once, and a longer `--wait` does not change that.
@@ -318,12 +326,17 @@ once. It keeps running after the command, and after your session, for up
 to `--timeout` (an hour unless given, at most a day). `atlas job list`
 shows this task's jobs, `atlas job log ID` the end of a job's output, and
 `atlas job stop ID` ends it: TERM, then KILL after `--grace` seconds. Stop
-every job you started before you finish. `left` lists processes that
-left the job's group and still run; Atlas does not stop them, so say so in
-your report. Atlas also ends jobs when the person stops agents or the
-helper comes on screen. A job whose first process is gone ends
-`how: leader-gone`: Atlas signals nothing of it, and `left` lists what
-still runs. A job never sends keys or clicks itself; use Atlas's commands
+every job you started before you finish. Atlas also ends jobs when the
+person stops agents or the helper comes on screen.
+
+Report any entries in `left` as process history. Atlas records processes
+seen outside the job's group or in it after the leader was gone. A PID
+can appear in several groups. The processes may since have exited.
+With `how: leader-gone`, Atlas sent no further signals once the leader was
+gone. Earlier signals may have reached the group. Never use a saved PID
+to stop a process yourself.
+
+A job never sends keys or clicks itself. Use Atlas's commands
 for that. After a lost session, `atlas job list --all` shows every job,
 and `atlas job stop ID --task KEY` stops one of an earlier task
 (`atlas job log ID --task KEY` reads its output). `mismatch` on a job

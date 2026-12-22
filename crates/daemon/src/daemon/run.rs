@@ -346,6 +346,8 @@ impl Output {
 /// Why a command was ended before it finished.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Cancel {
+    /// The person stopped agents during a reservation.
+    Person,
     /// The client hung up.
     Left,
     /// The daemon is stopping.
@@ -357,6 +359,7 @@ pub(super) enum Cancel {
 impl Cancel {
     fn reply(self) -> Value {
         let (code, message) = match self {
+            Self::Person => (Code::Stopped, "The person stopped agents"),
             Self::Left => (Code::Transport, "The client went away"),
             Self::Stopping => (Code::Restart, "The helper stopped while the command ran"),
             Self::OnConsole => (

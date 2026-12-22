@@ -1,5 +1,5 @@
-/// A process that left a stopped background job's group and still ran, which Atlas never signals: its command name, as
-/// the helper's kernel keeps it.
+/// The command name from one process observation saved with a job. A process can be recorded in multiple groups
+/// and may have exited since the observation.
 public struct CleanupProcess: Decodable, Equatable, Sendable {
   /// Its command name, such as "sleep"; empty when the service gives none.
   public var name: String

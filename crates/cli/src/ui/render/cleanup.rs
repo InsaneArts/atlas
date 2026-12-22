@@ -100,6 +100,7 @@ fn step(step: &Value) -> String {
             text::printable(step["app"].as_str().unwrap_or("the app"))
         ),
         Some("check-outputs") => "Check the copies of collected files are still kept".to_owned(),
+        Some("find-jobs") => "Check for background jobs".to_owned(),
         Some("stop-job") => format!(
             "Stop background job {} ({})",
             step["id"].as_str().unwrap_or("?"),
@@ -132,6 +133,9 @@ fn step(step: &Value) -> String {
             atlas_client::environment::HELD_DAYS
         ),
         (Some("kept"), Some(reason)) => format!(" · kept: {reason}"),
+        (Some("failed"), _) if step["do"] == "find-jobs" && step["reason"] == "daemon" => {
+            " · Atlas couldn't verify every background job. Check the helper's Atlas version and try again.".to_owned()
+        }
         (Some("failed"), Some(reason)) if step["retry"] == true => {
             format!(" · couldn't: {reason}; try again")
         }
@@ -152,7 +156,7 @@ fn step(step: &Value) -> String {
             style::dim(format!("not kept here, so kept in the helper: {source}"))
         ));
     }
-    if let Some(left) = super::remaining_processes(&step["left"]) {
+    if let Some(left) = super::process_history(&step["left"]) {
         line.push_str(&format!("\n     {}", style::dim(left)));
     }
     line

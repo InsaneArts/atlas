@@ -166,6 +166,55 @@ async fn a_job_only_the_helpers_record_knows_is_stopped_too() {
 }
 
 #[tokio::test]
+async fn a_partial_inventory_stops_the_helpers_known_job_but_waits_for_a_complete_list() {
+    let place = Place::new();
+    let key = session("partial-list");
+    let task = default_task(&key);
+    let fake = Fake::at(&place.root);
+    let id = atlas_core::protocol::JobId::new();
+    fake.daemon_jobs.borrow_mut().push(plan::Job {
+        id: id.clone(),
+        task: task.key().clone(),
+        name: "worker".into(),
+    });
+    fake.partial.set(true);
+    let reply = place.apply(&fake, &own(&key)).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(kinds(&reply), ["find-jobs", "stop-job"]);
+    assert_eq!(states(&reply), ["failed", "done"]);
+    assert!(fake.logged().contains(&format!("stop job {id}")));
+    fake.partial.set(false);
+    fake.daemon_jobs.borrow_mut().clear();
+    let retry = place.apply(&fake, &own(&key)).await;
+    assert_eq!(retry["receipt"], reply["receipt"]);
+    assert_eq!(states(&retry), ["done", "done"]);
+    assert_eq!(
+        fake.logged()
+            .iter()
+            .filter(|line| **line == format!("stop job {id}"))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_job_list_cannot_complete_an_otherwise_empty_cleanup() {
+    let place = Place::new();
+    let key = session("unlisted-alone");
+    let fake = Fake::at(&place.root);
+    fake.unlisted.set(true);
+    let reply = place.apply(&fake, &own(&key)).await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    assert_eq!(kinds(&reply), ["find-jobs"]);
+    assert_eq!(states(&reply), ["failed"]);
+    fake.unlisted.set(false);
+    let retry = place.apply(&fake, &own(&key)).await;
+    assert_eq!(retry["ok"], true);
+    assert_eq!(retry["receipt"], reply["receipt"]);
+    assert_eq!(states(&retry), ["done"]);
+}
+
+#[tokio::test]
 async fn a_job_list_that_cannot_be_read_holds_every_removal_back_until_it_can() {
     let place = Place::new();
     let key = session("unlisted");
@@ -209,6 +258,49 @@ async fn a_job_list_that_cannot_be_read_holds_every_removal_back_until_it_can() 
     assert_eq!(reply["ok"], true, "{reply}");
     assert!(fake.logged().contains(&format!("stop job {unknown}")));
     assert!(fake.logged().contains(&format!("undo {plan}")));
+}
+
+#[tokio::test]
+async fn a_job_that_reappears_must_stop_before_retrying_a_dependent_removal() {
+    let place = Place::new();
+    let key = session("job-reappears");
+    let task = default_task(&key);
+    let plan = plan_claimed(&place, &task);
+    let id = job_started(&place, &task, "worker");
+    let fake = Fake::at(&place.root);
+    fake.unlisted.set(true);
+    fake.jobs.borrow_mut().insert(
+        id.to_string(),
+        json!({"id":id,"state":"ended","how":"stopped","left":[]}),
+    );
+    let first = place.apply(&fake, &own(&key)).await;
+    assert_eq!(states(&first), ["failed", "done", "failed"]);
+    fake.jobs.borrow_mut().clear();
+    fake.unlisted.set(false);
+    fake.daemon_jobs.borrow_mut().push(plan::Job {
+        id: id.clone(),
+        task: task.key().clone(),
+        name: "worker".into(),
+    });
+    fake.job_stops
+        .borrow_mut()
+        .insert(id.to_string(), Ok(json!({"ok":false,"state":"stopping"})));
+    let second = place.apply(&fake, &own(&key)).await;
+    assert_eq!(first["receipt"], second["receipt"]);
+    assert_eq!(states(&second), ["done", "failed", "failed"]);
+    assert_eq!(second["steps"][1]["reason"], "still-stopping");
+    assert!(!fake.logged().contains(&format!("undo {plan}")));
+    let last = place.apply(&fake, &own(&key)).await;
+    assert_eq!(first["receipt"], last["receipt"]);
+    assert_eq!(states(&last), ["done", "done", "done"]);
+    let log = fake.logged();
+    assert_eq!(
+        log.iter()
+            .filter(|line| **line == format!("stop job {id}"))
+            .count(),
+        2
+    );
+    assert!(log.contains(&format!("undo {plan}")));
 }
 
 #[tokio::test]

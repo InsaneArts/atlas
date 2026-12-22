@@ -16,6 +16,7 @@ use tokio::io::AsyncBufReadExt;
 
 fn run() -> Mutation<'static> {
     Mutation::Run {
+        exclusive: false,
         argv: vec!["true".to_owned()],
         timeout: Duration::from_secs(1),
         pin: None,
@@ -289,6 +290,7 @@ fn each_mutation_sends_its_exact_request() {
         ),
         (
             Mutation::Run {
+                exclusive: false,
                 argv: vec!["true".to_owned()],
                 timeout: Duration::from_millis(1500),
                 pin: None,
@@ -297,6 +299,7 @@ fn each_mutation_sends_its_exact_request() {
         ),
         (
             Mutation::Run {
+                exclusive: false,
                 argv: vec!["true".to_owned()],
                 timeout: Duration::from_secs(1),
                 pin: Some(pin),
