@@ -50,6 +50,8 @@ extension CleanupStep {
     case leaderGone = "leader-gone"
     /// An earlier action's outcome is unknown, so the step waits for recovery.
     case uncertain
+    /// The preview could not tell whether the window is open, so the cleanup checks again before closing it.
+    case unchecked
     /// A reason this app does not know.
     case unknown
 

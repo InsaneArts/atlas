@@ -69,7 +69,7 @@ extension ViewerPresenter {
     let closing = windows.filter { !$0.alreadyGone && $0.keep == nil }.count
     if closing > 0 { lines.append(ViewerWords.closesWindows(closing)) }
     for window in windows where !window.alreadyGone {
-      if let reason = window.keep { lines.append(ViewerWords.keepsWindow(window.window, reason: reason)) }
+      if let reason = window.keep { lines.append(ViewerWords.windowPreview(window.window, reason: reason)) }
     }
     if windows.contains(where: \.alreadyGone) { lines.append(ViewerWords.windowsAlreadyClosed) }
     if !kinds(.findJobs).isEmpty { lines.append(ViewerWords.checksJobs) }

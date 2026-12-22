@@ -238,6 +238,13 @@ impl Launch {
                 let same = row
                     .bundle_id()
                     .is_some_and(|other| id.eq_ignore_ascii_case(other));
+                // The install may run a second program of its own.
+                let inside = row
+                    .executable()
+                    .is_some_and(|path| Path::new(path).starts_with(&self.path));
+                if same && !here && inside {
+                    continue;
+                }
                 if here != same {
                     return Err(Error::new(Code::Input,
                         "Another copy of the installed app may be running. Check atlas apps before opening it.")
@@ -261,8 +268,8 @@ fn unverified(id: &Token) -> Error {
 }
 
 /// Return the install and the PIDs seen at selection, before any handoff.
-/// Only a complete inventory can rule out a task-owned filename, display
-/// name or bundle ID. Never fall back to Launch Services on a bad claim.
+/// Never fall back to Launch Services for a name that means an install
+/// Atlas cannot verify. Other names are the ordinary open's.
 pub(crate) async fn installed_path(
     client: &Client,
     app: &str,
@@ -282,34 +289,38 @@ pub(crate) async fn installed_path(
             _ => None,
         })
         .collect();
-    let name = environment::installs::stem(app);
-    if let Some((id, _, _)) = installs.iter().find(|(_, _, state)| *state != State::Made) {
-        return Err(unverified(id));
+    if installs.is_empty() {
+        return Ok(None);
     }
+    let name = environment::installs::stem(app);
+    let labelled = |label: &str| same_text(&bounded(name), label);
     let ids: Vec<_> = installs.iter().map(|(id, _, _)| id.clone()).collect();
     let answer = environment::install_states(client, &ids, Some(app)).await?;
+    if answer.len() != ids.len() {
+        return Err(unverified(&ids[0]));
+    }
     let mut selected = None;
-    for (id, label, _) in installs {
+    for (id, label, state) in installs {
         let Some(found) = answer.iter().find(|row| row.install_id == id.as_str()) else {
             return Err(unverified(&id));
         };
-        let Some(recorded) = &found.recorded else {
-            return Err(unverified(&id));
-        };
+        // An install that changed, moved or was never confirmed cannot be
+        // opened, but only a name that may mean it waits for that.
+        let named = found.matches(app);
+        if !named && !labelled(&label) {
+            continue;
+        }
         // Versions through 0.1.5 stripped repeated extensions for the
         // task label. Only the complete worker filename can select it.
-        if answer.len() != ids.len()
+        if !named
+            || state != State::Made
             || found.aliases.is_none()
-            || (bounded(&recorded.app) != label
-                && bounded(recorded.app.trim_end_matches(".app")) != label)
+            || found.recorded.as_ref().is_none_or(|recorded| {
+                bounded(&recorded.app) != label
+                    && bounded(recorded.app.trim_end_matches(".app")) != label
+            })
         {
             return Err(unverified(&id));
-        }
-        if !found.matches(app) {
-            if same_text(&bounded(name), &label) {
-                return Err(unverified(&id));
-            }
-            continue;
         }
         if selected.is_some() {
             return Err(Error::new(

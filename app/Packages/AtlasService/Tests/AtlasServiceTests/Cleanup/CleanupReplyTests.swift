@@ -89,7 +89,7 @@ struct CleanupReplyTests {
       """
     )
     #expect(preview.steps.map(\.alreadyGone) == [true, false, false, false, false])
-    #expect(preview.steps.map(\.keep) == [nil, .notShown, .sharedWindow, .unknown, nil])
+    #expect(preview.steps.map(\.keep) == [nil, .notShown, .sharedWindow, .unchecked, nil])
   }
 
   @Test("an apply's steps read how far each got, and why")

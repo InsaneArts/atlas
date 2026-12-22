@@ -427,10 +427,13 @@ async fn apply(
     let own_scope = (scope.session.clone(), scope.task.clone());
     // Recovery may only stop jobs and check collected outputs. An unreadable
     // browser claim cannot prevent containment. Unknown is fixed at admission.
-    let protected = if hands.unknown() {
-        windows::Protection::default()
+    let (protected, unread) = if hands.unknown() {
+        (windows::Protection::default(), None)
     } else {
-        windows::protected(output, scope, &receipt.steps).await?
+        match windows::protected(output, scope, &receipt.steps).await {
+            Ok(protected) => (protected, None),
+            Err(error) => (windows::Protection::unread(), Some(error)),
+        }
     };
     run::run(
         hands,
@@ -443,6 +446,18 @@ async fn apply(
     .await?;
     receipts.save(&mut receipt)?;
     let _ = note(&tasks, &covered, &receipt, None);
+    // A job or output step left unfinished, or the person's Stop, says more
+    // than the claims do.
+    let contained_unfinished = receipt
+        .steps
+        .iter()
+        .any(|entry| entry.step.contained() && !entry.state.finished());
+    if let Some(error) = unread
+        && !contained_unfinished
+        && !hands.stopped()
+    {
+        return Err(error);
+    }
 
     let running = running_named(hands, loaded, None).await;
     Ok(reply::applied(

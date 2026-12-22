@@ -304,6 +304,94 @@ async fn a_job_that_reappears_must_stop_before_retrying_a_dependent_removal() {
 }
 
 #[tokio::test]
+async fn another_tasks_damaged_record_never_keeps_this_tasks_job_running() {
+    let place = Place::new();
+    let key = session("damaged-neighbour");
+    let task = default_task(&key);
+    let copy = place.copy(Some(&key));
+    place.claim(&task, Owned::Copy { id: copy.clone() });
+    let plan = plan_claimed(&place, &task);
+    let job = job_started(&place, &task, "web");
+    let fake = Fake::at(&place.root);
+    let damaged = place
+        .output
+        .join("tasks")
+        .join(format!("{}.json", session("damaged-peer")));
+    std::fs::write(&damaged, b"broken").unwrap();
+
+    let scope = own(&key);
+    let refused = apply(
+        &fake,
+        &place.output,
+        &scope,
+        &place.loaded(&scope),
+        Actor::Agent,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, atlas_core::error::Code::State);
+    let stop = format!("stop job {job}");
+    assert!(fake.logged().contains(&stop));
+    assert!(!fake.logged().contains(&format!("undo {plan}")));
+    assert!(place.folder(&copy).exists(), "nothing is removed");
+
+    // Readable again, the same cleanup finishes without stopping it twice.
+    std::fs::rename(&damaged, place.output.join("damaged-fixture")).unwrap();
+    let reply = place.apply(&fake, &scope).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(fake.logged().contains(&format!("undo {plan}")));
+    assert!(!place.folder(&copy).exists());
+    let stops = fake.logged().iter().filter(|line| **line == stop).count();
+    assert_eq!(stops, 1);
+}
+
+#[tokio::test]
+async fn beside_a_damaged_record_an_unfinished_job_stop_or_the_persons_stop_is_still_said() {
+    for case in ["lost", "unreachable", "stopped"] {
+        let place = Place::new();
+        let key = session("damaged-unknown");
+        let task = default_task(&key);
+        let copy = place.copy(Some(&key));
+        place.claim(&task, Owned::Copy { id: copy.clone() });
+        let job = job_started(&place, &task, "web");
+        let fake = Fake::at(&place.root);
+        let lost = Error::new(Code::Transport, "The reply was lost");
+        match case {
+            "lost" => drop(
+                fake.job_stops
+                    .borrow_mut()
+                    .insert(job.to_string(), Err(lost.uncertain())),
+            ),
+            "unreachable" => drop(
+                fake.job_stops
+                    .borrow_mut()
+                    .insert(job.to_string(), Err(lost)),
+            ),
+            _ => fake.stopped.set(true),
+        }
+        let damaged = format!("{}.json", session("damaged-peer"));
+        std::fs::write(place.output.join("tasks").join(damaged), b"broken").unwrap();
+
+        let reply = place.apply(&fake, &own(&key)).await;
+        assert_eq!(reply["ok"], false, "{reply}");
+        assert_eq!(reply["uncertain"], case == "lost", "{reply}");
+        let stop = reply["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|step| step["do"] == "stop-job")
+            .unwrap();
+        let state = match case {
+            "lost" => "uncertain",
+            _ => "blocked",
+        };
+        assert_eq!(stop["state"], state, "{reply}");
+        assert!(place.folder(&copy).exists(), "nothing is removed");
+    }
+}
+
+#[tokio::test]
 async fn while_an_outcome_is_unknown_only_jobs_stop_and_copies_are_checked() {
     let place = Place::new();
     let key = session("unknown-outcome");

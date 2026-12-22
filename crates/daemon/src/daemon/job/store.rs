@@ -2,7 +2,7 @@
 //! log a job, beside its socket. A record that cannot be written is kept in
 //! memory instead, so what the daemon decided is never lost with it.
 use super::{
-    observe::{Kernel, from_census, survivors},
+    observe::{Kernel, from_census, gone, survivors},
     record::Record,
 };
 use atlas_core::{
@@ -211,8 +211,10 @@ impl Store {
 
     /// Retain verified groups even when another lookup defers completion.
     /// Retry a previously failed write on the next observation.
-    pub(super) fn remember(&mut self, record: &mut Record, live: Vec<Left>) {
-        if record.remember(live) || self.unwritten.contains_key(&record.id) {
+    pub(super) fn remember(&mut self, record: &mut Record, live: Vec<Left>, kernel: &dyn Kernel) {
+        if record.remember(live, |left| gone(left, kernel))
+            || self.unwritten.contains_key(&record.id)
+        {
             self.put(record);
         }
     }
@@ -230,7 +232,7 @@ impl Store {
         let mut live = from_census(record, uid, boot, processes);
         let result = survivors(record, uid, boot, kernel, &mut live);
         let observed = !live.is_empty();
-        self.remember(record, live);
+        self.remember(record, live, kernel);
         result.map(|()| observed)
     }
 

@@ -36,8 +36,7 @@ unsafe fn record(dictionary: CFRetained<CFDictionary>) -> CFRetained<Record> {
     unsafe { CFRetained::cast_unchecked(dictionary) }
 }
 
-/// Read the app names from the exact Info.plist bytes verified by the
-/// install worker. A malformed dictionary cannot rule out an alias.
+/// Read the app names from an Info.plist's bytes. A malformed dictionary cannot rule out an alias.
 pub fn bundle_names(bytes: &[u8]) -> Option<Vec<String>> {
     use objc2_core_foundation::{CFData, CFPropertyListCreateWithData};
     let data = CFData::from_bytes(bytes);

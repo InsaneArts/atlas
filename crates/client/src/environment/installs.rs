@@ -46,6 +46,8 @@ const APPLICATIONS: &str = "Applications";
 /// Where installs taken away are held, in the install store: each in a
 /// private folder of its own, named by its install ID.
 const HELD: &str = "held";
+/// The file of an install's folder that keeps its other names.
+const NAMES: &str = "names.json";
 /// Only a move to the extensionless holding layout needs a new record
 /// version. Earlier builds must leave such moves and their pruning alone.
 const BUNDLE_LAYOUT: u32 = 2;
@@ -308,6 +310,23 @@ impl Store {
             &serde_json::to_vec(install)?,
             0o600,
         )
+    }
+
+    /// Keep the bundle and display names install `id` came with that its
+    /// file name does not say, so it is still known by them once moved or
+    /// changed. Beside the record, which earlier builds must still read.
+    fn save_names(&self, id: &str, names: &[String]) -> Result<()> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let path = self.folder(id).join(NAMES);
+        atomic_write(&path, &serde_json::to_vec(names)?, 0o600)
+    }
+
+    /// The names [`Self::save_names`] kept, when there are any that read.
+    fn names(&self, id: &str) -> Option<Vec<String>> {
+        let bytes = read_limited(&self.folder(id).join(NAMES), MAX_RECORD).ok()?;
+        serde_json::from_slice(&bytes).ok()
     }
 
     /// The install's own staging folder, made when missing.
@@ -653,6 +672,9 @@ fn place(
     if let Some(bundle_id) = &record.bundle_id {
         record.before = side_effects(home, bundle_id).into_iter().collect();
     }
+    let mut names = print::aliases(&staged_folder).unwrap_or_default();
+    names.retain(|name| !atlas_core::name::same_text(name, record.app()));
+    store.save_names(&record.id, &names)?;
     record.print = Some(print);
     record.set_phase(InstallPhase::Placing);
     store.save(record)?;
@@ -1097,6 +1119,9 @@ fn state_of(
         }),
         ..InstallState::of(id, InstallSeen::Recorded(record.phase), Some(false))
     };
+    if launch.is_some() {
+        said.aliases = store.and_then(|store| store.names(id));
+    }
     let destination = home.join(APPLICATIONS).join(&record.name);
     let Some(print) = record.print.as_ref().filter(|_| record.phase.placed()) else {
         return said;
@@ -1105,7 +1130,9 @@ fn state_of(
         return said;
     };
     if let Some(name) = launch {
-        said.aliases = print::aliases(&folder, print);
+        if let Some(now) = print::aliases(&folder) {
+            said.aliases.get_or_insert_default().extend(now);
+        }
         if !said.matches(name) {
             return said;
         }

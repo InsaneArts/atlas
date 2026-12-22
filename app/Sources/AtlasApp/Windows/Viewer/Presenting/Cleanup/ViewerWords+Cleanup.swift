@@ -114,14 +114,15 @@ extension ViewerWords {
   /// A preview includes at least one window that has already closed.
   static let windowsAlreadyClosed = "Clears records of browser windows that already closed"
 
-  /// The preview's explanation for leaving a browser window open.
+  /// The preview's explanation for leaving a browser window open, or for closing it only if it still is.
   ///
   /// - Parameters:
   ///   - number: The window's number, if known.
-  ///   - reason: Why Atlas keeps it.
+  ///   - reason: Why Atlas keeps it, or that it could not check it.
   /// - Returns: The line for the confirmation.
-  static func keepsWindow(_ number: Int?, reason: CleanupStep.Reason) -> String {
+  static func windowPreview(_ number: Int?, reason: CleanupStep.Reason) -> String {
     let window = number.map { "window \($0)" } ?? "a browser window"
+    if reason == .unchecked { return "Closes \(window) if it is still open" }
     let why = stepReason(reason) ?? "Atlas cannot confirm ownership"
     return "Leaves \(window) open because \(why)"
   }
@@ -296,7 +297,7 @@ extension ViewerWords {
     case .otherAccount: "part of the job runs as another account"
     case .daemon: "Atlas couldn't reach the helper"
     case .leaderGone: "the job's first process is gone"
-    case .uncertain, .unknown, nil: nil
+    case .uncertain, .unchecked, .unknown, nil: nil
     }
   }
 

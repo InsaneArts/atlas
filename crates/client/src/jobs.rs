@@ -592,9 +592,16 @@ pub async fn require_none(client: &Client) -> Result<()> {
     require_idle(client, shown_all(client).await, None)
 }
 
-/// Require a complete inventory from the verified account before inferring that no other command could act.
-pub(crate) async fn require_quiet(client: &Client, uid: u32) -> Result<()> {
-    require_idle(client, complete_inventory(client).await, Some(uid))
+/// Require a complete inventory from the verified account before inferring
+/// that no other task's command could act. A job this command's own task
+/// started, such as the server whose page it opens, is no one else's.
+pub(crate) async fn require_quiet_beside_own(client: &Client, uid: u32) -> Result<()> {
+    let own = client.task.as_ref().map(|task| task.key());
+    let others = complete_inventory(client).await.map(|mut jobs| {
+        jobs.retain(|row| own.is_none() || row.job().is_none_or(|job| job.task.as_ref() != own));
+        jobs
+    });
+    require_idle(client, others, Some(uid))
 }
 
 fn require_idle(client: &Client, inventory: Result<Vec<Shown>>, uid: Option<u32>) -> Result<()> {

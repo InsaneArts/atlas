@@ -11,7 +11,7 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
   public var app: String?
   /// The number of the window a close-window step closes, as `atlas windows` lists it; nil for every other kind.
   public var window: Int?
-  /// Why a preview leaves a window open or defers a step. The receipt reports the actual outcome separately.
+  /// Why a preview leaves a window open or defers a step, or that it could not check the window. The receipt reports the actual outcome separately.
   public var keep: Reason?
   /// How far it got; nil for a step that has not run.
   public var state: CleanupStepState?
@@ -45,7 +45,7 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
   ///   - apps: The apps a quit step quits; none by default.
   ///   - app: The app an install, a copy or a window belongs to; none by default.
   ///   - window: The number of the window a close-window step closes; none by default.
-  ///   - keep: Why the preview leaves a window open or defers a step, if known.
+  ///   - keep: Why the preview leaves a window open, defers a step or could not check it, if known.
   ///   - state: How far it got; nil, not run, by default.
   ///   - reason: Why it was kept, failed or did not run; none by default.
   ///   - retry: Whether running again may get it done; not by default.
@@ -129,7 +129,7 @@ public struct CleanupStep: Decodable, Equatable, Sendable {
       if container.lenientBool(.shown) == false {
         keep = .notShown
       } else if container.lenientBool(.present) != true || container.lenientBool(.shown) != true {
-        keep = .unknown
+        keep = .unchecked
       }
     }
     held = container.lenientText(.held)

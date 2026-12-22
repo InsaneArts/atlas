@@ -249,7 +249,7 @@ pub(super) async fn open_in(
             // A name and a conflicting bundle cannot identify the handler.
             (Some(browser), Some(id)) if !browser.eq_ignore_ascii_case(id) => None,
             (Some(browser), _) => Some(browser),
-            _ => bundle.or(named.filter(|_| targets.is_empty())),
+            _ => bundle.or(requested.filter(|_| targets.is_empty())),
         };
         task::WindowUse::Open(handler.map(str::to_owned))
             .protect(client)
@@ -577,7 +577,7 @@ async fn open_before(
     client.controller.require_no_run_left().ok()?;
     tokio::time::timeout(
         WINDOW_LOOKUP,
-        crate::jobs::require_quiet(client, verified.session().epoch.uid),
+        crate::jobs::require_quiet_beside_own(client, verified.session().epoch.uid),
     )
     .await
     .ok()?

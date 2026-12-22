@@ -1366,7 +1366,7 @@ fn a_guard_lost_after_placement_prevents_registration_without_forgetting_the_ins
 }
 
 #[test]
-fn launch_names_use_the_original_plist_without_changing_the_version_one_record() {
+fn an_install_answers_to_its_names_even_changed_or_moved_but_then_never_opens() {
     let homes = Homes::new();
     let id = id();
     let source = homes.app("Probe.app.app");
@@ -1376,7 +1376,11 @@ fn launch_names_use_the_original_plist_without_changing_the_version_one_record()
     install_unregistered(&homes.home, &id, &source, "Probe.app.app").unwrap();
     let record = json!(homes.record(&id));
     assert_eq!(record["version"], 1);
-    assert!(record.get("aliases").is_none());
+    assert!(
+        record.get("names").is_none(),
+        "earlier builds still read it"
+    );
+    assert_eq!(homes.store().names(&id).unwrap(), ["Bundle", "Shown"]);
     let read = |name: &str| {
         let listed = states(
             &homes.home,
@@ -1421,7 +1425,27 @@ fn launch_names_use_the_original_plist_without_changing_the_version_one_record()
         fs::Permissions::from_mode(0o700),
     )
     .unwrap();
-    fs::write(destination.join("Contents/Info.plist"), original).unwrap();
-    assert!(read("Shown").aliases.is_none());
+    let placed = destination.join("Contents/Info.plist");
+    let updated = fs::read_to_string(&placed).unwrap() + "\n";
+    fs::write(&placed, updated).unwrap();
+    let known = |name: &str| {
+        let state = read(name);
+        assert!(state.launch_path(&homes.home).is_none(), "{name}");
+        state.matches(name)
+    };
+    assert!(known("Shown"), "an update keeps its names");
+    let renamed = original.replace(
+        "</dict>",
+        "<key>CFBundleName</key><string>Renamed</string></dict>",
+    );
+    fs::write(&placed, renamed).unwrap();
+    assert!(known("Shown") && known("Renamed") && !known("Other"));
+    fs::remove_file(&placed).unwrap();
+    assert!(known("Shown") && !known("Renamed"));
+    fs::write(&placed, original).unwrap();
+    let moved = destination.with_extension("moved");
+    fs::rename(&destination, &moved).unwrap();
+    assert!(known("Shown") && known("Bundle") && !known("Other"));
+    fs::rename(&moved, &destination).unwrap();
     assert!(read("Probe.app.app").launch_path(&homes.home).is_none());
 }

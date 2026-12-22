@@ -233,14 +233,6 @@ async fn a_claimed_install_requires_one_matching_verified_record_before_opening(
         id: id.clone(),
         app: "Probe".into(),
     };
-    claims.claim(&owned, State::Intent).unwrap();
-    assert_eq!(
-        installed_path(&client, "Probe", Path::new("/Users/helper"))
-            .await
-            .unwrap_err()
-            .code,
-        Code::Input
-    );
     claims.claim(&owned, State::Made).unwrap();
 
     let row = json!({
@@ -316,6 +308,84 @@ async fn a_claimed_install_requires_one_matching_verified_record_before_opening(
             .unwrap(),
         None
     );
+}
+
+#[tokio::test]
+async fn an_install_that_cannot_be_verified_only_refuses_names_that_may_mean_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let (client, helper, task) = tasked(directory.path());
+    let claims = Claims::in_store(Tasks::at(client.output_dir().unwrap()), task);
+    let id = Token::new();
+    let owned = Owned::Install {
+        id: id.clone(),
+        app: "Probe".into(),
+    };
+    // As the helper answers for an app that updated itself in place, and
+    // for one whose install Atlas never saw finish.
+    for (state, phase) in [(State::Made, "installed"), (State::Intent, "placing")] {
+        claims.claim(&owned, state).unwrap();
+        let row = json!({"installId": id, "phase": phase, "verified": true, "app": "Probe",
+            "bundleId": "dev.example.probe", "aliases": ["Shown"], "present": true,
+            "unchanged": false, "path": "/Users/helper/Applications/Probe.app",
+            "processes": [], "unproven": []});
+        let worker = Some(json!({"ok": true, "installs": [row]}));
+        for (name, refused) in [
+            ("Calculator", false),
+            ("Probe", true),
+            ("probe.app", true),
+            ("shown", true),
+            ("DEV.example.probe", true),
+        ] {
+            let found = helper
+                .serve(
+                    installed_path(&client, name, Path::new("/Users/helper")),
+                    |request| answer(request, &worker),
+                )
+                .await;
+            match found {
+                Ok(found) => assert!(!refused && found.is_none(), "{phase} {name}"),
+                Err(error) => {
+                    assert!(refused, "{phase} {name}: {error}");
+                    assert_eq!(error.details["installId"], json!(id));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_second_program_inside_the_install_is_not_another_copy() {
+    let launch = Launch {
+        path: "/Users/helper/Applications/Probe.app".into(),
+        id: Token::new(),
+        root: serde_json::from_value(json!({"device": 1, "inode": 2})).unwrap(),
+        executable: "/Users/helper/Applications/Probe.app/Contents/MacOS/Probe".into(),
+        bundle_id: Some("dev.example.probe".into()),
+    };
+    let running = |programs: &[&str]| {
+        let apps: Vec<Value> = programs
+            .iter()
+            .enumerate()
+            .map(|(n, program)| {
+                json!({"pid": n + 1, "name": "Probe", "bundleId": "dev.example.probe",
+                    "executable": program})
+            })
+            .collect();
+        let apps = AppList::decode(json!({"ok": true, "apps": apps})).unwrap();
+        launch
+            .running(&apps)
+            .map(|rows| rows.iter().map(|row| row.pid()).collect::<Vec<_>>())
+    };
+    let main = "/Users/helper/Applications/Probe.app/Contents/MacOS/Probe";
+    let second = "/Users/helper/Applications/Probe.app/Contents/MacOS/Window";
+    assert_eq!(running(&[main, second]).unwrap(), [1]);
+    assert!(running(&[second]).unwrap().is_empty());
+    for other in [
+        "/Applications/Probe.app/Contents/MacOS/Probe",
+        "/Users/helper/Applications/Probe.app.old/Contents/MacOS/Probe",
+    ] {
+        assert!(running(&[main, other]).is_err(), "{other}");
+    }
 }
 
 #[tokio::test]

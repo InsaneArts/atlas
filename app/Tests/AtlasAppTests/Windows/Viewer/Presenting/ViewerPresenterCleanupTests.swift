@@ -156,12 +156,14 @@ struct ViewerPresenterCleanupTests {
         CleanupStep(number: 1, kind: .closeWindow, window: 7, alreadyGone: true),
         CleanupStep(number: 2, kind: .closeWindow, window: 8, keep: .sharedWindow),
         CleanupStep(number: 3, kind: .closeWindow, window: 9),
+        CleanupStep(number: 4, kind: .closeWindow, window: 10, keep: .unchecked),
       ]
     )
     #expect(
       ViewerPresenter.cleanupSteps(mixed) == [
         "Closes 1 browser window it opened",
         "Leaves window 8 open because someone else may be using the window",
+        "Closes window 10 if it is still open",
         "Clears records of browser windows that already closed",
       ]
     )

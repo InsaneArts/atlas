@@ -21,9 +21,19 @@ use std::{
 pub(super) struct Protection {
     pub(super) kept: BTreeMap<u32, Reason>,
     owners: BTreeMap<u64, BTreeSet<atlas_core::process::Start>>,
+    /// The window claims could not be read, so only job and output steps
+    /// may run; the rest stay pending.
+    pub(super) unread: bool,
 }
 
 impl Protection {
+    pub(super) fn unread() -> Self {
+        Self {
+            unread: true,
+            ..Self::default()
+        }
+    }
+
     /// A prior window owner can veto a quit when an app no longer
     /// identifies itself. A proved new process at the same PID cannot.
     pub(super) fn owns_window(&self, pid: u64, apps: &crate::client::AppList) -> bool {

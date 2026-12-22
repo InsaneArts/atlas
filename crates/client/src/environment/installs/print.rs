@@ -296,16 +296,17 @@ fn file_digest(folder: &fs::File, name: &CStr) -> Printed<Option<String>> {
         .map_err(Unprinted::read)
 }
 
-/// Names from the original Info.plist, including for old records. Read
-/// only its bounded bytes when ruling out unrelated installs by name.
-pub(super) fn aliases(root: &fs::File, print: &BundlePrint) -> Option<Vec<String>> {
+/// Names from the bundle's Info.plist as it is now, read from its bounded
+/// bytes. They only tell which install a name means; its print decides
+/// whether it may be opened.
+pub(super) fn aliases(root: &fs::File) -> Option<Vec<String>> {
     use std::io::Read;
     const MAX_INFO: u64 = 8 * 1024 * 1024;
     let contents = open_folder(root, c"Contents").ok()?;
     let info = plain_file(&contents, c"Info.plist").ok()??;
     let mut bytes = Vec::new();
     info.take(MAX_INFO + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > MAX_INFO || atlas_core::digest::bytes_sha256(&bytes) != print.info {
+    if bytes.len() as u64 > MAX_INFO {
         return None;
     }
     atlas_native::native::cf::bundle_names(&bytes)

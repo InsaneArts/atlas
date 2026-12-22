@@ -991,6 +991,32 @@ async fn a_changed_or_unverified_browser_window_is_never_claimed() {
     }
 }
 
+#[tokio::test]
+async fn a_page_from_the_tasks_own_running_server_is_claimed_but_not_beside_another_tasks_job() {
+    use crate::{
+        host_session::{Host, Key},
+        task::Task,
+    };
+    let session = Key::of(Host::Codex, "browsing");
+    let own = Task::of(&session, Some("probe")).unwrap();
+    let other = Task::of(&session, Some("other")).unwrap();
+    for (task, claimed) in [(own, true), (other, false)] {
+        let opened = open_page(Page {
+            jobs: json!([{"id":"7c2e91a04b3f", "name":"web", "task":task.key(), "session":session, "uid":60001, "boot":"B", "pid":4312, "start":[1761650000, 123456], "pgid":4312,"state":"running","startedAt":10, "endsAt":20, "logResets":0}]),
+            ..Page::new(
+                "Google Chrome",
+                "com.google.Chrome",
+                vec![],
+                vec![shown_window("Google Chrome", 812, 2, 0)],
+            )
+        })
+        .await;
+        assert_eq!(opened.reply["opened"], true);
+        assert_eq!(opened.reply["window"] == 2, claimed);
+        assert_eq!(no_window(&opened.claims), !claimed);
+    }
+}
+
 /// Safari and Firefox put later pages into a window already open, as tabs,
 /// so their windows are never claimed; nor are any for apps that are not
 /// browsers, helpers that cannot list windows off screen, or opens with no
@@ -1119,6 +1145,7 @@ async fn an_open_whose_list_is_refused_copies_prunes_and_launches_nothing() {
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 enum Probe {
     Normal,
+    NoBundleId,
     Chromium,
     Browser(BrowserCase),
     Namesake,
@@ -1193,9 +1220,9 @@ async fn open_installed_probe(case: Probe) -> (Vec<Value>, Result<Value>, Vec<cr
         "Shown"
     };
     let bundle = if matches!(case, Probe::Chromium | Probe::Browser(_)) {
-        "com.google.Chrome"
+        Some("com.google.Chrome")
     } else {
-        "dev.probe"
+        (case != Probe::NoBundleId).then_some("dev.probe")
     };
     let targets = if matches!(case, Probe::Chromium | Probe::Browser(_) | Probe::Namesake) {
         vec!["https://example.org/".to_owned()]
@@ -1426,7 +1453,7 @@ async fn open_installed_probe(case: Probe) -> (Vec<Value>, Result<Value>, Vec<cr
         }
         if success {
             assert_eq!(rows[0].app.as_deref(), Some(shown));
-            assert_eq!(rows[0].bundle_id.as_deref(), Some(bundle));
+            assert_eq!(rows[0].bundle_id.as_deref(), bundle);
         }
     }
 
@@ -1625,6 +1652,14 @@ async fn an_app_the_task_installed_opens_from_its_install_never_another_copy_of_
             .any(|owned| matches!(owned, crate::task::Owned::Launch { .. })),
         "the install's own cleanup quits it: {claims:?}"
     );
+}
+
+/// Opening it shares no browser window another task claimed.
+#[tokio::test]
+async fn an_install_with_no_bundle_id_opens_from_its_install() {
+    let (launched, opened, _) = open_installed_probe(Probe::NoBundleId).await;
+    assert_eq!(opened.unwrap()["path"], PROBE_INSTALL);
+    assert_eq!(launched, [json!(["/usr/bin/open", "-a", PROBE_INSTALL])]);
 }
 
 #[tokio::test]

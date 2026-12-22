@@ -161,7 +161,8 @@ pub(super) trait Hands {
 /// after it ends, and `settled` with each step that removed, undid or kept
 /// its thing, which says whether its task records took it. A Stop between
 /// steps blocks the rest; a signal leaves them pending; a step whose
-/// outcome is not known ends the run.
+/// outcome is not known ends the run. While window claims cannot be read,
+/// only job and output steps run and every other one stays pending.
 pub(super) async fn run(
     hands: &impl Hands,
     receipt: &mut Receipt,
@@ -170,11 +171,12 @@ pub(super) async fn run(
     mut save: impl FnMut(&mut Receipt) -> Result<()>,
     mut settled: impl FnMut(&Step, StepState) -> bool,
 ) -> Result<()> {
+    let contained_only = hands.unknown() || protected.unread;
     let recheck = plan::recheck(&receipt.steps);
     let reopened = !recheck.is_empty()
         && !hands.interrupted()
         && !hands.stopped()
-        && !hands.unknown()
+        && !contained_only
         && current_targets(hands, &recheck, session, protected)
             .await?
             .browser;
@@ -204,7 +206,11 @@ pub(super) async fn run(
             continue;
         }
 
-        let waiting = !hands.unknown()
+        if protected.unread && !receipt.steps[place].step.contained() {
+            continue;
+        }
+
+        let waiting = !contained_only
             && receipt.steps[place]
                 .after
                 .iter()
@@ -215,7 +221,7 @@ pub(super) async fn run(
             continue;
         }
 
-        if reopened && !hands.unknown() && !receipt.steps[place].after.is_empty() {
+        if reopened && !receipt.steps[place].after.is_empty() {
             receipt.steps[place].set(StepState::Failed, Some(Reason::BrowserInUse));
             save(receipt)?;
             continue;
