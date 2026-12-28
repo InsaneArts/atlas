@@ -33,6 +33,7 @@ pub mod idle_time;
 pub mod install_app;
 pub mod jobs;
 mod last_capture;
+pub mod login_record;
 pub mod overview;
 pub mod readiness;
 pub mod screen_tiles;

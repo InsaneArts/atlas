@@ -1,11 +1,12 @@
 //! What doctor sees of the user desktop.
 use crate::doctor::{Observed, sound_warning};
-use atlas_client::{client::Client, console_agents};
+use atlas_client::{client::Client, console_agents, login_record::LoginRecord};
 use serde_json::{Value, json};
 
 /// What doctor sees of the second login `login`, with what this Mac can
-/// tell of it: its account, why it is silent, the logins Atlas can close
-/// and the Apple agents restarting in it.
+/// tell of it: its account, why it is silent, the logins Atlas can close,
+/// the Apple agents restarting in it and whether macOS still lists it as
+/// logged in after its log-out.
 pub(crate) async fn user_report(client: &Client, login: &atlas_core::user::User) -> Observed {
     let uid = login.uid;
     let status = client.status().await;
@@ -20,6 +21,19 @@ pub(crate) async fn user_report(client: &Client, login: &atlas_core::user::User)
             .flatten()
     } else {
         None
+    };
+
+    // A helper that answers is logged in and rightly listed, so nobody
+    // looks. Its log-out while hidden can leave it listed, which the
+    // person's own login goes by until a restart of the Mac clears it.
+    let login_record = match &account {
+        Some(account) if atlas_core::session::silent(&status) => {
+            let name = account.name.clone();
+            tokio::task::spawn_blocking(move || atlas_client::user::login_record::now(uid, &name))
+                .await
+                .unwrap_or(LoginRecord::Unknown)
+        }
+        _ => LoginRecord::Unknown,
     };
 
     let shell_blocked = status["code"] == "blocked";
@@ -102,6 +116,7 @@ pub(crate) async fn user_report(client: &Client, login: &atlas_core::user::User)
         first_steps,
         shell_blocked,
         restarts,
+        login_record,
     }
 }
 

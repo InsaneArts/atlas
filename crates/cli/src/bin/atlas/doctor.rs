@@ -6,6 +6,7 @@ use atlas_client::{
     console_user::Named,
     host_session::{Asker, Recovery},
     idle_time::{IdleTime, Look},
+    login_record::LoginRecord,
 };
 use atlas_core::desktop::Kind;
 use atlas_core::host::{HostSession, Key};
@@ -39,12 +40,14 @@ const RECORDER_TRIES: u64 = 3;
 
 /// What doctor sees of the desktop itself, before the checks every desktop
 /// shares: the report so far, the steps that come before every other,
-/// whether this shell may not reach it, and the Apple jobs restarting in it.
+/// whether this shell may not reach it, the Apple jobs restarting in it,
+/// and whether macOS still lists it as logged in after its log-out.
 pub(crate) struct Observed {
     pub(crate) report: Value,
     pub(crate) first_steps: Vec<String>,
     pub(crate) shell_blocked: bool,
     pub(crate) restarts: Option<Vec<console_agents::Restart>>,
+    pub(crate) login_record: LoginRecord,
 }
 
 /// Read and enrich the report, retaining full facts for people or verbose output.
@@ -54,6 +57,7 @@ pub(super) async fn report(client: &Client, verbose: bool) -> Value {
         mut first_steps,
         shell_blocked,
         restarts,
+        login_record,
     } = match client.desktop().kind() {
         Kind::User(login) => crate::user::doctor::user_report(client, login).await,
     };
@@ -91,6 +95,7 @@ pub(super) async fn report(client: &Client, verbose: bool) -> Value {
     restarting_report(&mut report, restarts.as_deref(), asking, verbose);
     let named = answer_within(LOOK_LIMIT, Named::Unknown, Named::now).await;
     named_report(&mut report, &named, asking);
+    login_record_report(&mut report, &login_record, asking);
     let idle_time = answer_within(IDLE_LOOK_LIMIT, IdleTime::Unknown, || {
         IdleTime::now(Look::Only)
     })
@@ -245,6 +250,25 @@ fn named_report(report: &mut Value, named: &Named, asking: Asker<'_>) {
              service in your own login restart over and over, and a macOS bug makes that \
              slowly slow your whole Mac. To fix it, lock your screen, choose Switch User, then \
              log back in as yourself."
+        )));
+    }
+}
+
+/// Doctor's warning while macOS still lists the helper as logged in after
+/// it has logged out: which account, what that can keep stopped on the
+/// person's Mac, what clears it, and that the next login of the helper can
+/// stop it again. Only the person can restart the Mac, so an agent is not
+/// told.
+fn login_record_report(report: &mut Value, record: &LoginRecord, asking: Asker<'_>) {
+    if asking == Asker::Person
+        && let LoginRecord::Left { name } = record
+        && let Some(warnings) = report["warnings"].as_array_mut()
+    {
+        warnings.push(json!(format!(
+            "macOS still lists the helper ({name}) as logged in, though it has logged out. \
+             That can keep Universal Control stopped on your Mac. If you use Universal \
+             Control, restart your Mac to clear it. Universal Control can stop again when \
+             the helper next logs in."
         )));
     }
 }

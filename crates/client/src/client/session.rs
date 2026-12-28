@@ -1,6 +1,7 @@
 //! Restarting the helper and logging it out, each under a claim of its own
 //! that stays until the outcome is known.
 use super::{Client, Mutation, service::require_accessibility};
+use crate::login_record::LoginRecord;
 use atlas_control::Ownership;
 use atlas_core::{
     desktop::Kind,
@@ -257,6 +258,11 @@ impl Client {
             if let Some(jobs) = &jobs {
                 jobs.say(&mut reply);
             }
+            // The log-out is done whatever macOS's records say of it: one
+            // left behind is told, and an unknown one says nothing.
+            if let LoginRecord::Left { .. } = self.login_record().await {
+                reply["loginRecordLeft"] = json!(true);
+            }
             return Ok(reply);
         }
 
@@ -293,6 +299,15 @@ impl Client {
     async fn desktop_gone(&self, seconds: u64) -> bool {
         match self.desktop().kind() {
             Kind::User(login) => crate::user::session::user_gone(self, login, seconds).await,
+        }
+    }
+
+    /// Whether macOS still lists the helper as logged in, once its login
+    /// has been seen to go: its log-out is made while it is hidden, and
+    /// macOS can then leave its record of that login as it was.
+    async fn login_record(&self) -> LoginRecord {
+        match self.desktop().kind() {
+            Kind::User(login) => crate::user::login_record::after_logout(login).await,
         }
     }
 }
