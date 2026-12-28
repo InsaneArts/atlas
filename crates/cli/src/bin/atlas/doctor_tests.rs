@@ -375,6 +375,59 @@ fn an_agent_is_not_told_to_switch_to_the_login_window() {
     }
 }
 
+#[test]
+fn a_helper_macos_still_lists_after_its_log_out_warns_with_its_name_and_what_clears_it() {
+    let mut report = warned();
+    login_record_report(
+        &mut report,
+        &LoginRecord::Left {
+            name: "atlas".to_owned(),
+        },
+        Asker::Person,
+    );
+
+    assert_eq!(report["ready"], true);
+    assert_eq!(report["checks"], json!([]));
+    let warning = report["warnings"][0].as_str().unwrap().to_owned();
+    assert!(warning.starts_with(
+        "macOS still lists the helper (atlas) as logged in, though it has logged out."
+    ));
+    assert!(warning.contains("If you use Universal Control, restart your Mac to clear it."));
+    assert!(warning.ends_with("Universal Control can stop again when the helper next logs in."));
+    assert_eq!(
+        atlas_client::capability::summary(report)["warnings"][0],
+        *warning
+    );
+}
+
+#[test]
+fn a_helper_macos_rightly_lists_or_an_unknown_record_says_nothing() {
+    for record in [LoginRecord::Clear, LoginRecord::Unknown] {
+        let mut report = warned();
+        login_record_report(&mut report, &record, Asker::Person);
+        assert_eq!(report["warnings"], json!([]), "{record:?}");
+    }
+}
+
+#[test]
+fn an_agent_is_not_told_to_restart_the_mac() {
+    let own = Key::of(Host::Claude, "own");
+    for asking in [
+        asker(Actor::Agent, Some(&own), true),
+        asker(Actor::Agent, None, false),
+    ] {
+        let mut report = warned();
+        login_record_report(
+            &mut report,
+            &LoginRecord::Left {
+                name: "atlas".to_owned(),
+            },
+            asking,
+        );
+        assert_eq!(report["warnings"], json!([]), "{asking:?}");
+    }
+}
+
 #[tokio::test]
 async fn what_macos_answers_in_time_is_what_doctor_goes_by() {
     let named = answer_within(std::time::Duration::from_secs(60), Named::Unknown, || {

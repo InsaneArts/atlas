@@ -231,12 +231,22 @@ pub(super) fn restart(value: &Value) -> String {
     line
 }
 
-pub(super) fn logout(_: &Value) -> String {
-    format!(
+pub(super) fn logout(value: &Value) -> String {
+    let mut lines = vec![format!(
         "{} The helper is logged out  {}",
         style::ok(),
         style::dim("atlas switch to log in to it again")
-    )
+    )];
+
+    if value["loginRecordLeft"] == true {
+        lines.push(format!(
+            "{} macOS still lists the helper as logged in, which can keep Universal Control \
+             stopped on your Mac. If you use Universal Control, restart your Mac to clear it.",
+            style::warn()
+        ));
+    }
+
+    lines.join("\n")
 }
 
 pub(super) fn sound(value: &Value) -> String {

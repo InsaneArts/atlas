@@ -1322,6 +1322,11 @@ const ALLOWED: &[(&str, &[&str], &str)] = &[
         "owner: whether the desktop's session has ended",
     ),
     (
+        "crates/client/src/client/session.rs",
+        &["Client::login_record"],
+        "owner: whether the desktop's login is still on record once it has ended",
+    ),
+    (
         "crates/client/src/client/stop.rs",
         &["Client::service_stop_saved"],
         "owner: the Stop the desktop's input service keeps",
@@ -1538,6 +1543,11 @@ const KEPT: &[(&str, &str, &str)] = &[
         "crates/client/src/idle_time.rs",
         "IdleTime",
         "what a login switch does to the person's Mac",
+    ),
+    (
+        "crates/client/src/login_record.rs",
+        "LoginRecord",
+        "what a log-out of the helper leaves on the person's Mac",
     ),
     (
         "crates/client/src/setup/installed_app.rs",

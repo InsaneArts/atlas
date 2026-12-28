@@ -1776,6 +1776,32 @@ fn a_listing_of_elements_without_frames_keeps_its_place_column() {
 }
 
 #[test]
+fn a_log_out_says_when_macos_still_lists_the_helper_as_logged_in() {
+    let plain = show(
+        View::Logout,
+        json!({"ok": true, "loggedOut": true, "jobsStopped": 0}),
+    );
+    assert_eq!(
+        plain.out,
+        "✓ The helper is logged out  atlas switch to log in to it again"
+    );
+
+    let left = show(
+        View::Logout,
+        json!({"ok": true, "loggedOut": true, "jobsStopped": 0, "loginRecordLeft": true}),
+    );
+    let lines: Vec<&str> = left.out.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", left.out);
+    assert_eq!(lines[0], plain.out);
+    assert_eq!(
+        lines[1],
+        "! macOS still lists the helper as logged in, which can keep Universal Control \
+         stopped on your Mac. If you use Universal Control, restart your Mac to clear it."
+    );
+    assert_eq!(left.err, "");
+}
+
+#[test]
 fn the_helpers_sound_reads_as_muted_heard_or_why_not() {
     let muted = show(
         View::Sound,
